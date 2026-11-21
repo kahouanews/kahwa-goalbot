@@ -59,7 +59,7 @@ approx("stats comp bound width <= 700px", stComp.size * CARD_AR_F * [..."دور�
 const LONG_LG = "دوري أبطال أوروبا لكرة القدم للموسم الحالي والتصفيات"; // 51 chars
 const stLong = statsCardUrl("ht", { ...STATS, lg: LONG_LG });
 const stLongComp = compLayer(stLong, 135);
-check("stats long comp (51 chars) size 28 (min floor, unchanged from old code)", stLongComp?.size, 28);
+check("stats long comp (51 chars) size 20 (2026-11-21 item 56a: min 20 lets CARD_COMP_F shrink it; was 28 pinned at the floor)", stLongComp?.size, 20);
 // min floor binds, so the conservative bound cannot hold by construction;
 // realistic bound uses the measured comp-name factor ceiling (0.47 local):
 approx("stats long comp realistic bound <= 700px", stLongComp.size * 0.47 * [...LONG_LG].length <= 700, true);

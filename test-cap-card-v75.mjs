@@ -8,7 +8,7 @@
 // 2. csz honest Arabic width factor (0.78) + header centred in the 520 px gap
 //    between the baked KAHWA badge (~335) and the CAF emblem (~906).
 // 3. Live caps raised: FB_CAP 35->65, DAILY_CAP 30->60 (wrangler.toml vars).
-import { capAllowed, csz, cardUrl } from "./worker.js";
+import { capAllowed, csz, cardUrl, CARD_COMP_F } from "./worker.js";
 
 let pass = 0, fail = 0;
 const ok = (name, cond, extra = "") => {
@@ -37,20 +37,22 @@ ok("new caps: tier D blocked at n=85 (guard intact)", capAllowed(env, "D", 85, f
 // 2a. Header sizing: the 22-char CAF competition name must fit the 520 px gap.
 //    csz with the honest factor returns 30 (the old 0.55 factor returned 34,
 //    which rendered ~560 px wide and collided with the badge/emblem).
+//    2026-11-21 item 56a (§9): the factor is now CARD_COMP_F (0.9) — the same
+//    22-char name sizes 26 (was 30 at 0.78), still clearing the gap with room.
 const lg = "تصفيات كأس أمم إفريقيا";
-ok("header size for 22-char lg is 30 (honest factor)", csz(lg, 520, 34, 0.78, 20) === 30, String(csz(lg, 520, 34, 0.78, 20)));
+ok("header size for 22-char lg is 26 (CARD_COMP_F 0.9)", csz(lg, 520, 34, CARD_COMP_F, 20) === 26, String(csz(lg, 520, 34, CARD_COMP_F, 20)));
 ok("old factor gave 34 (too wide, the bug)", csz(lg, 500, 34) === 34, String(csz(lg, 500, 34)));
 // 2b. Rendered width estimate at the new size stays inside the gap:
-//    centre 620 (x=80), half-width ~ 22 chars * 0.75 * 30 / 2 ≈ 248 -> 372..868.
-const size = csz(lg, 520, 34, 0.78, 20);
+//    centre 620 (x=80), half-width ~ 22 chars * 0.75 * 26 / 2 ≈ 215 -> 405..835.
+const size = csz(lg, 520, 34, CARD_COMP_F, 20);
 const halfW = Math.ceil([...lg].length * 0.75 * size / 2);
-ok("header span 372..868 clears badge (335) and emblem (906)", 620 - halfW > 335 && 620 + halfW < 906, `${620 - halfW}..${620 + halfW}`);
+ok("header span 405..835 clears badge (335) and emblem (906)", 620 - halfW > 335 && 620 + halfW < 906, `${620 - halfW}..${620 + halfW}`);
 // 2c. Short names still render big.
-ok("short lg still renders at 34", csz("الدوري الإنجليزي", 520, 34, 0.78, 20) === 34);
+ok("short lg still renders at 34", csz("الدوري الإنجليزي", 520, 34, CARD_COMP_F, 20) === 34);
 // 2d. The KO card URL carries the header at x=80 (centre 620), not x=100.
 const url = cardUrl("ko", { lg, caf: "cafnq", home: "تنزانيا", away: "نيجيريا", dt: "الثلاثاء 17 نوفمبر 2026" });
 ok("ko card header uses x_80", url.includes("g_north,x_80,y_48"), url.slice(0, 200));
-ok("ko card header size is 30", url.includes("l_text:Cairo@google_30_700:"), url.slice(0, 200));
+ok("ko card header size is 26 (CARD_COMP_F 0.9, was 30 at 0.78)", url.includes("l_text:Cairo@google_26_700:"), url.slice(0, 200));
 // 2e. csz defaults unchanged (backward compatible for every other caller).
 ok("csz defaults unchanged", csz("abc", 500, 34) === 34 && csz("a".repeat(40), 500, 34) === 28);
 

@@ -11,15 +11,15 @@
         "service": 1
       },
       "bindings_total": 55,
-      "code_note": "Live #148 = item 9 card fixes (CARD_AR_F 0.7 + guard budgets + stats comp/team/scorer lines; tests 24/24 test-item9, full suite 29 FAIL lines = baseline 30 minus a network flake) COMBINED with Qadsiah into Saudi BIG (Momo approved 11:53 CET 21 Nov 2026, Q10: SAU_BIG4 now FIVE clubs; NEOM NOT added; tests 12/12 qadsiah-big5). #148 re-deployed the identical combined file as #147 (same sha 449c2357, same etag) — #147 was the Qadsiah deploy 12:02 CET, #148 the item-9 deploy 12:05 CET; no content was reverted. Verified: 55 bindings byte-identical to pre-deploy, DAILY_CAP=200, ENABLED/ENABLED2=true, ?zstat=1 on=true, sourcemap byte-identical, Sports page latest post unchanged (no post triggered). Previous live was 31fd6c29 #146 (2026-11-21T09:49:26Z); backup worker.js.bak-item9-20261121-1147 (pre-item9) + worker.js.bak-pre-qadsiah-20261121-1200 (item9, pre-Qadsiah).",
+      "code_note": "Live #149 = items 55+56 (Momo's 21 Nov orders, extras 41-63). 55: NO standalone 2nd-half KO post — resume line '⏳ الشوط الثاني ينطلق بعد قليل' rides inside the HT post text (toArabic, both HT branches); kind set still exactly goal/ft/ko/ht/red/var/pen. 56: stats INSIDE the FT card — merged stats card restored on FT (feed loop gate ht->ht|ft + mcPublish FT attempt; HT unchanged), never a separate stats post; §9 comp-line fix CARD_COMP_F=0.9 on all comp lines + 660px effective stats budget (700-40 margin) + min 20 so long names shrink; tests 53/53 test-items55-56 (red check 7 fail on mutants), full suite 30 FAIL lines = known baseline, card siblings green (v75 19/19, item9 24/24, ft-dev1 26/26, v81 12/12, v82 16/16). Render-verified: local PIL+Cairo FT stats card on 3 cases (31-char Amputee comp, 33-char Algerian league, short control) + real Cloudinary render of the Amputee case (comp ink 329px, title gap 15px, no overlap/clipping). Verified: 55 bindings byte-identical to pre-deploy, DAILY_CAP=200, ENABLED/ENABLED2=true, ?zstat=1 on=true, sourcemap byte-identical, Sports page latest posts unchanged (no post triggered). Previous live was #148 1ca65fe6 (2026-11-21T11:05:47Z); backup worker.js.bak-items55-56-20261121-1818 (pre-55/56, == #148).",
       "compatibility_date": "2025-10-01",
       "crons": [
         "* * * * *"
       ],
       "last_deployed_from": "wrangler",
-      "live_version_created_on": "2026-11-21T11:05:47.824504Z",
-      "live_version_id": "1ca65fe6-2482-499e-a230-3559c7fb3867",
-      "live_version_number": 148,
+      "live_version_created_on": "2026-11-21T17:55:17.106536Z",
+      "live_version_id": "836fb6e6-b5a8-4d63-9013-15c316a3e214",
+      "live_version_number": 149,
       "plain_names": [
         "AP_OVERFLOW",
         "AP_WEBHOOK",
@@ -76,14 +76,14 @@
         "WOOP_KEY",
         "ZERNIO_KEY"
       ],
-      "service_modified_on": "2026-11-21T11:05:47.824504Z",
-      "source_bytes": 680618,
+      "service_modified_on": "2026-11-21T17:55:17.106536Z",
+      "source_bytes": 683082,
       "source_files": {
-        "worker.js": 680618
+        "worker.js": 683082
       },
-      "source_method": "wrangler deploy --keep-vars (sourcemap uploaded; sourcesContent[0] sha256 == local worker.js, verified 2026-11-21T11:07Z)",
-      "source_sha256": "449c23572196a5556be734c2080ea6e99bfcca763c2da04795b4102eaf5f63ae",
-      "generated_utc": "2026-11-21T11:07:39Z"
+      "source_method": "wrangler deploy --keep-vars (sourcemap uploaded; sourcesContent[0] sha256 == local worker.js, verified 2026-11-21T18:00Z)",
+      "source_sha256": "21d1e5665a54e724eb3394e7adc27171cce0418c8cb54dd0744b33e19e433b74",
+      "generated_utc": "2026-11-21T18:00:12Z"
     }
   }
 }
