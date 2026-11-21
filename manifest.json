@@ -11,15 +11,15 @@
         "service": 1
       },
       "bindings_total": 55,
-      "code_note": "Live #149 = items 55+56 (Momo's 21 Nov orders, extras 41-63). 55: NO standalone 2nd-half KO post — resume line '⏳ الشوط الثاني ينطلق بعد قليل' rides inside the HT post text (toArabic, both HT branches); kind set still exactly goal/ft/ko/ht/red/var/pen. 56: stats INSIDE the FT card — merged stats card restored on FT (feed loop gate ht->ht|ft + mcPublish FT attempt; HT unchanged), never a separate stats post; §9 comp-line fix CARD_COMP_F=0.9 on all comp lines + 660px effective stats budget (700-40 margin) + min 20 so long names shrink; tests 53/53 test-items55-56 (red check 7 fail on mutants), full suite 30 FAIL lines = known baseline, card siblings green (v75 19/19, item9 24/24, ft-dev1 26/26, v81 12/12, v82 16/16). Render-verified: local PIL+Cairo FT stats card on 3 cases (31-char Amputee comp, 33-char Algerian league, short control) + real Cloudinary render of the Amputee case (comp ink 329px, title gap 15px, no overlap/clipping). Verified: 55 bindings byte-identical to pre-deploy, DAILY_CAP=200, ENABLED/ENABLED2=true, ?zstat=1 on=true, sourcemap byte-identical, Sports page latest posts unchanged (no post triggered). Previous live was #148 1ca65fe6 (2026-11-21T11:05:47Z); backup worker.js.bak-items55-56-20261121-1818 (pre-55/56, == #148).",
+      "code_note": "Live #150 = HT dedupe radical fix (duplicate Nice-PSG HT 21 Nov 18:09/18:12, Momo's order 18:44 CET). Feed path claims ev:ht:fm<fmId> (fmFindMatch, league-filtered, identity only — unresolvable HT still posts via text key); mcPublish claims ev:ht:fm<fmId> + text key ev:sha16(evKey('ht', ar)) for ht (was ft/goal only); 30-min TTL; HT-after-FT stays suppressed (mcht guard + mustCover branch needs liveTime HT). Tests: test-ht-dedupe 25/25 NEW; test-dup-goal-fix 49/49 (harness fix: fresh env per phase + Al Hilal–Al Ittihad fixture for section B); goalbot-fixes 41/41, items55-56 53/53, item9 24/24, qadsiah 12/12, egypt-wiring 125/125. test-cup-final 91/94 — 3 PRE-EXISTING feed-path FT-final dry-run failures, identical on pre-change code (unrelated to this fix). Verified: 55 bindings byte-identical to pre-deploy, DAILY_CAP=200, ENABLED/ENABLED2=true, ?zstat=1 on=true livePostWired=true, sourcemap byte-identical. Previous live was #149 836fb6e6 (2026-11-21T17:55:17Z, items 55+56); backup worker.js.bak-pre-ht-dedupe-20261121-2000 (live #149 bundle as fetched).",
       "compatibility_date": "2025-10-01",
       "crons": [
         "* * * * *"
       ],
       "last_deployed_from": "wrangler",
-      "live_version_created_on": "2026-11-21T17:55:17.106536Z",
-      "live_version_id": "836fb6e6-b5a8-4d63-9013-15c316a3e214",
-      "live_version_number": 149,
+      "live_version_created_on": "2026-11-21T19:07:00Z",
+      "live_version_id": "44766f43-ce63-4255-97a8-0e300e521e45",
+      "live_version_number": 150,
       "plain_names": [
         "AP_OVERFLOW",
         "AP_WEBHOOK",
@@ -82,7 +82,7 @@
         "worker.js": 683082
       },
       "source_method": "wrangler deploy --keep-vars (sourcemap uploaded; sourcesContent[0] sha256 == local worker.js, verified 2026-11-21T18:00Z)",
-      "source_sha256": "21d1e5665a54e724eb3394e7adc27171cce0418c8cb54dd0744b33e19e433b74",
+      "source_sha256": "a7fa4f16459720cfc0e0745a2cb70060e71f754c6568973063ebde3dd7a85c48",
       "generated_utc": "2026-11-21T18:00:12Z"
     }
   }

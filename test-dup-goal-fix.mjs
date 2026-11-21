@@ -76,21 +76,23 @@ const seedMcDay = async (env, fmId) => {
 // There is NO newScore field. ---
 const RONALDO = { type: "Goal", time: 14, timeStr: "14", isHome: false, isGoal: true, player: { name: "Cristiano Ronaldo" }, homeScore: 0, awayScore: 0 };
 const GALENO = { type: "Goal", time: 45, timeStr: "45+1", isHome: true, isGoal: true, player: { name: "Galeno" }, homeScore: 0, awayScore: 1 };
-// Section B replays the same guard with Galeno at 40' (not 45+1') purely so
-// its text-based claims (ev:/minute keys, ±1 tolerance) do not collide with
-// section A's identical Galeno text in this process's module-level
-// CLAIM_MEM — the guard behaviour is minute-agnostic.
-const GALENO40 = { type: "Goal", time: 40, timeStr: "40", isHome: true, isGoal: true, player: { name: "Galeno" }, homeScore: 0, awayScore: 1 };
-const detFor = (events, clockShort, hs, as) => ({
+const detFor = (events, clockShort, hs, as, home = "Al Ahli", away = "Al Nassr FC") => ({
   header: {
     status: { started: true, ongoing: true, finished: false, cancelled: false, liveTime: { short: clockShort, long: clockShort } },
-    teams: [{ name: "Al Ahli", score: hs }, { name: "Al Nassr FC", score: as }],
+    teams: [{ name: home, score: hs }, { name: away, score: as }],
   },
   content: { matchFacts: { events: { events } } },
 });
 const DET1 = detFor([RONALDO], "14'", 0, 1); // phase 1: only Ronaldo, clock 14'
 const DET2 = detFor([GALENO, RONALDO], "HT", 1, 1); // phase 2: NEWEST-FIRST, clock HT
-const DET_B = detFor([GALENO40, RONALDO], "HT", 1, 1); // section B: same shape, Galeno at 40'
+// Section B uses DIFFERENT teams (Al Hilal–Al Ittihad, 2026-11-21 HT dedupe
+// fix): the HT ev: key is score-lines based with no fixture id, so the same
+// teams+score as section A would collide in the module-level CLAIM_MEM and
+// block section B's HT. The stale-guard behaviour is minute-based, so the
+// fixture identity does not change it.
+const BENZEMA14 = { type: "Goal", time: 14, timeStr: "14", isHome: false, isGoal: true, player: { name: "Karim Benzema" }, homeScore: 0, awayScore: 0 };
+const DAWSARI40 = { type: "Goal", time: 40, timeStr: "40", isHome: true, isGoal: true, player: { name: "Salem Al-Dawsari" }, homeScore: 0, awayScore: 1 };
+const DET_B = detFor([DAWSARI40, BENZEMA14], "HT", 1, 1, "Al Hilal", "Al Ittihad");
 const SAUDI_BUNDLE = { leagues: [{ name: "Saudi Pro League", ccode: "KSA", matches: [{ id: 5970153, home: { name: "Al Ahli" }, away: { name: "Al Nassr FC" }, status: { started: true, finished: false } }] }] };
 
 // Fetch router: FotMob details (phase-dependent) + day bundle (mode-
@@ -143,12 +145,19 @@ console.log("== A. incident replay (mustCoverTick, FotMob path) ==");
   check("A6 exactly 1 stable mcgoal marker after phase 1", mcKeys1.length === 1, JSON.stringify(mcKeys1));
 
   phase = 2; // Galeno arrives; FotMob list is now [Galeno, Ronaldo], clock HT
+  // 2026-11-21 (HT dedupe fix): fmDetails caches per-env (fresh per tick in
+  // production) — the test reuses one env across both phases, so clear the
+  // per-invocation cache to model the next tick's fresh env (STATE survives).
+  // Phase 2 now also posts the HT summary (the HT branch is new 2026-11-21):
+  // posts are [Ronaldo, HT, Galeno], and the HT caption names Ronaldo as a
+  // first-half scorer, so A9 checks goal posts only.
+  delete env.__fmDetails;
   const out2 = await mustCoverTick(env);
-  check("A7 phase-2 posts exactly 1 more (Galeno)", posted.length - mark0 === 2, JSON.stringify(out2.map((o) => [o.player, o.posted, o.skip])));
-  const t2 = posted[mark0 + 1] || "";
+  check("A7 phase-2 posts exactly 2 more (HT + Galeno)", posted.length - mark0 === 3, JSON.stringify(out2.map((o) => [o.kind || o.player, o.posted, o.skip])));
+  const t2 = posted[mark0 + 2] || "";
   check("A8 phase-2 text is Galeno, score 1-1", t2.includes("غالينو") && t2.includes("🔸 الأهلي: 1") && t2.includes("🔸 النصر: 1"), t2.slice(0, 120));
-  check("A9 NO second Ronaldo post", !posted.slice(mark0 + 1).some((t) => t.includes("رونالدو")), JSON.stringify(posted.slice(mark0).map((t) => t.slice(0, 40))));
-  check("A10 phase-2 out has no Ronaldo entry (fast-path skip)", out2.length === 1 && out2[0].player === "Galeno" && out2[0].posted === true, JSON.stringify(out2));
+  check("A9 NO second Ronaldo goal post", !posted.slice(mark0 + 1).some((t) => t.startsWith("⚽") && t.includes("رونالدو")), JSON.stringify(posted.slice(mark0).map((t) => t.slice(0, 40))));
+  check("A10 phase-2 out is [HT posted, Galeno posted], no Ronaldo entry", out2.length === 2 && out2[0].kind === "ht" && out2[0].posted === true && out2[1].player === "Galeno" && out2[1].posted === true, JSON.stringify(out2));
   const mcKeys2 = [...env._store.keys()].filter((k) => k.startsWith("mcgoal:5970153:"));
   check("A11 exactly 2 stable mcgoal markers after phase 2", mcKeys2.length === 2, JSON.stringify(mcKeys2));
   check("A12 markers are stable keys, not index keys (:0/:1)", mcKeys2.every((k) => !/:(0|1):/.test(k) && !/:0$/.test(k) && !/:1$/.test(k)), JSON.stringify(mcKeys2));
@@ -166,9 +175,9 @@ console.log("== B. stale guard at HT ==");
   await seedMcDay(env, "5970154");
   const mark0 = posted.length;
   const outB = await mustCoverTick(env);
-  check("B1 Ronaldo (14') skipped stale at HT", outB.some((o) => o.player === "Cristiano Ronaldo" && o.skip === "stale"), JSON.stringify(outB.map((o) => [o.player, o.skip])));
-  check("B2 Galeno (40') still posts at HT", outB.some((o) => o.player === "Galeno" && o.posted === true), JSON.stringify(outB.map((o) => [o.player, o.posted, o.skip])));
-  check("B3 fresh-env HT tick posts 2 (HT summary + Galeno goal — the HT branch is new 2026-11-21; in production Galeno already posted at 40' and its mcgoal marker skips the replay, so a live HT tick posts only the HT)", posted.length - mark0 === 2 && posted[mark0].includes("نهاية الشوط الأول") && posted[mark0 + 1].includes("غالينو"), JSON.stringify(posted.slice(mark0).map((t) => t.slice(0, 60))));
+  check("B1 Benzema (14') skipped stale at HT", outB.some((o) => o.player === "Karim Benzema" && o.skip === "stale"), JSON.stringify(outB.map((o) => [o.player, o.skip])));
+  check("B2 Al-Dawsari (40') still posts at HT", outB.some((o) => o.player === "Salem Al-Dawsari" && o.posted === true), JSON.stringify(outB.map((o) => [o.player, o.posted, o.skip])));
+  check("B3 fresh-env HT tick posts 2 (HT summary + Al-Dawsari goal — the HT branch is new 2026-11-21; in production Al-Dawsari already posted at 40' and its mcgoal marker skips the replay, so a live HT tick posts only the HT)", posted.length - mark0 === 2 && posted[mark0].includes("نهاية الشوط الأول") && posted[mark0 + 1].startsWith("⚽") && posted[mark0 + 1].includes("الهلال"), JSON.stringify(posted.slice(mark0).map((t) => t.slice(0, 60))));
 }
 
 // ---------- (C) Feed + FotMob same-goal collision (one post, not two) ----------
@@ -255,7 +264,7 @@ console.log("== F. source-level ==");
   check("F11 run__0 goal ev: uses 6h TTL", src.includes('claimOnce(env, evK, kind === "goal" ? 6 * 3600 : 30 * 60'));
   check("F12 mcPublish goal evK2 uses 6h TTL", src.includes('claimOnce(env, evK2, kind === "goal" ? 6 * 3600 : 30 * 60'));
   check("F13 mcPublish releases claimKey when evK2 fails", src.includes('if (!(await claimOnce(env, evK2, kind === "goal" ? 6 * 3600 : 30 * 60, "mustcover"))) { await capUndo(env); await unclaim(env, claimKey); return false; }'));
-  check("F14 mcPublish releases claimKey when minute keys fail", src.includes('if (mk2 === null) { await capUndo(env); await unclaim(env, claimKey); if (evK2) await unclaim(env, evK2); return false; }'));
+  check("F14 mcPublish releases claimKey when minute keys fail", src.includes('if (mk2 === null) { await capUndo(env); await unclaim(env, claimKey); if (evK2) await unclaim(env, evK2); if (evK3) await unclaim(env, evK3); return false; }')); // 2026-11-21 (HT canonical key): the minute-key failure path also releases evK3 (the HT text key) — same release discipline as evK2
   check("F15 goals sorted chronologically in mustCoverTick", src.includes(".sort((a, b) => ((+a.time) || (+a.overloadTime) || 0) - ((+b.time) || (+b.overloadTime) || 0))"));
   check("F16 score frozen via mcGoalScore", src.includes("const [h, a] = mcGoalScore(g, evs, i)"));
 }

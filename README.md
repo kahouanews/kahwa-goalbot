@@ -6,13 +6,18 @@ match goals, kickoffs and full-times to the Kahwa Sports Facebook page
 
 ## Live state
 
-- **Live version #146 (`31fd6c29`), deployed 21 Nov 2026 09:49 CET** — One Gate
-  leftovers + card fixes G1–G6 (romanised mcGoalKey, scorer ±1-min keys,
-  fmClock edges + clock-blind guard, missed-penalty CARD.sub, HT scorers,
-  locks). Tests 41/41 new; full-suite baseline FAIL lines byte-identical.
+- **Live version #150 (`44766f43`), deployed 21 Nov 2026 ~20:07 CET** — HT dedupe
+  radical fix (duplicate Nice-PSG HT 18:09/18:12 — feed + must-cover now share
+  the canonical `ev:ht:fm<fmId>` key plus the text key; 30-min TTL). Tests
+  25/25 new (test-ht-dedupe); dup-goal 49/49, goalbot-fixes 41/41,
+  items55-56 53/53, item9 24/24, qadsiah 12/12, egypt-wiring 125/125.
+  test-cup-final 91/94 — 3 pre-existing feed-path FT-final dry-run failures,
+  identical on pre-change code. Verified: 55 bindings, DAILY_CAP=200,
+  ENABLED/ENABLED2=true, ?zstat=1 on=true, sourcemap byte-identical.
 - Cron `* * * * *` (every minute). 55 bindings, DAILY_CAP=200,
   ENABLED/ENABLED2=true.
-- Previous live: #145 `8a1ca41f` (21 Nov 2026 03:39 CET, /manual pens fix).
+- Previous live: #149 `836fb6e6` (21 Nov 2026 18:55 CET, items 55+56); #148
+  `1ca65fe6` (21 Nov 2026 12:05 CET, item-9 card fixes + Qadsiah).
 
 ## Deploys
 

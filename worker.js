@@ -1766,6 +1766,21 @@ async function run__0(env, dry = false) {
       ftMid = v.mid || null;
     }
   }
+  // 2026-11-21 (duplicate Nice-PSG HT — stable HT identity, v138/FT
+  // pattern): HT gets the same canonical fixture-id dedupe as FT.
+  // Identity lookup ONLY, not verification: an unresolvable HT still
+  // posts via the text key below, so a FotMob outage can never swallow
+  // an HT. fmFindMatch is league-filtered (feedLeagueKey), same as FT.
+  let htMid = null;
+  if (ar.startsWith("⏸️") && verified < 8) {
+    const firstLine = (p.record?.text || "").split("\n")[0];
+    const sc0 = parseScore(firstLine.replace(/\s\((?!agg)[^)]*\)/g, ""));
+    const ageMin = (Date.now() - Date.parse(p.indexedAt || "")) / 60000;
+    if (sc0 && ageMin < 30) {
+      verified++;
+      try { htMid = await fmFindMatch(env, sc0, feedLeagueKey(sc0.league, actor)); } catch {}
+    }
+  }
   const card = CARD;
       if ((ar.startsWith("🏁") || ar.startsWith("⏸️")) && card) { // FT + HT: scorers (names + minutes) in the caption AND on the card
         try {
@@ -1817,7 +1832,7 @@ async function run__0(env, dry = false) {
         if (!(await claimOnce(env, sk, 6 * 3600, actor))) { await guardLog(env, "dup_ko_shared", ar, [actor]); await capUndo(env); continue; }
         skK = sk; // 2026-11-17 v78: claim succeeded — retain it for release on failure
       }
-      if (!dry && env.EV_DEDUPE !== "false") { evK = (kind === "ft" && ftMid) ? ("ev:ft:fm" + ftMid) : ("ev:" + (await sha16(evKey(kind, ar)))); /* 2026-11-20 RADICAL: FT dedupe is canonical — the feed FT (ESTAC Troyes -> إستاك ترويس) and the must-cover FT (Troyes -> تروا) now share ONE key, so both paths can never post the same FT */ if (!(await claimOnce(env, evK, kind === "goal" ? 6 * 3600 : 30 * 60, actor))) { await guardLog(env, "dup_event", ar, [actor]); await capUndo(env); continue; } } // 2026-11-17 v89: claim TTL 6h -> 30 min (matches MAX_AGE_MS) — a tick that times out after claiming (Worker overload, ?dry=1 hit 90s) orphaned the claim for 6h and poisoned the event; 30 min lets orphans self-heal inside the processable window. 2026-11-20 (duplicate Ronaldo goal): GOALS keep 6h — the feed/mustCover cross-path dedupe must survive past 30 min (the duplicate fired 37 min after the original); the stable mcgoal marker + the fixed stale guard bound the orphan risk.
+      if (!dry && env.EV_DEDUPE !== "false") { evK = (kind === "ft" && ftMid) ? ("ev:ft:fm" + ftMid) : (kind === "ht" && htMid) ? ("ev:ht:fm" + htMid) : ("ev:" + (await sha16(evKey(kind, ar)))); /* 2026-11-20 RADICAL: FT dedupe is canonical — the feed FT (ESTAC Troyes -> إستاك ترويس) and the must-cover FT (Troyes -> تروا) now share ONE key, so both paths can never post the same FT. 2026-11-21: HT likewise (duplicate Nice-PSG HT) — ev:ht:fm<htMid> is rendering-independent (no caption text, no day), so a future name-table drift or a UTC-day-boundary split cannot re-open the double-post; htMid null falls back to the text key. */ if (!(await claimOnce(env, evK, kind === "goal" ? 6 * 3600 : 30 * 60, actor))) { await guardLog(env, "dup_event", ar, [actor]); await capUndo(env); continue; } } // 2026-11-17 v89: claim TTL 6h -> 30 min (matches MAX_AGE_MS) — a tick that times out after claiming (Worker overload, ?dry=1 hit 90s) orphaned the claim for 6h and poisoned the event; 30 min lets orphans self-heal inside the processable window. 2026-11-20 (duplicate Ronaldo goal): GOALS keep 6h — the feed/mustCover cross-path dedupe must survive past 30 min (the duplicate fired 37 min after the original); the stable mcgoal marker + the fixed stale guard bound the orphan risk.
       if (!dry && env.EV_DEDUPE !== "false") { const mk = await claimMinKeys(env, kind, ar, actor, kind === "goal" ? 6 * 3600 : 30 * 60); if (mk === null) { await guardLog(env, kind === "goal" ? "dup_goal_min" : "dup_min", ar, [actor]); await capUndo(env); if (evK) await unclaim(env, evK); continue; } evgK = mk; } // 2026-11-17 v81: minute claim for ALL minute-bearing kinds (was goal-only in v74) — Saudi red card 50' + 51' proved cards need it too; ±1 tolerance inside claimMinKeys
       out.push({ actor, message: ar, image });
       if (!dry) await foRecord(env, { uri: p.uri, actor, kind, eventTime: p.indexedAt, message: ar.split("\n")[0], full: ar, image, seenAt: new Date().toISOString() }); // failover: record the postable event for the liveness evaluation (full = whole post text for the armed live-post path; message = headline for logs)
@@ -3784,10 +3799,11 @@ async function mustCoverTick(env, dry = false) {
       // 2026-11-21 (O-74 / item 5: dev-1 covered FT only — mustCoverTick had NO HT branch at all, so an HT post existed only when a feed
       // actor posted one; the feed path already carries scorers for HT, the FotMob path never did). Mirrors the FT branch above: same raw
       // shape ("⏸️ HALFTIME. ...", parsed by toArabic's HALFTIME branch), same fmScorersFrom + CARD.hsc/asc + caption block, same
-      // mcPublish chain (claim key mcht:<fmId> + the feed path's shared ev: key — 2026-11-21 duplicate Nice-PSG HT: the ev: cross-path
+      // mcPublish chain (claim key mcht:<fmId> + the feed path's shared ev: keys — 2026-11-21 duplicate Nice-PSG HT: the ev: cross-path
       // claim used to cover ft/goal only, and the minute-claim is a NO-OP for HT (evMinKey needs "في الدقيقة N" in line 0; HT captions
-      // carry no minute), so a feed HT 3 min after a mustCover HT posted twice. mcPublish now claims ev:sha16(evKey("ht", ar)) for ht
-      // too — the same score-lines key the feed path claims. No freshness guard needed: the branch fires only while liveTime.short is exactly "HT" — once the 2nd half
+      // carry no minute), so a feed HT 3 min after a mustCover HT posted twice. mcPublish now claims the CANONICAL ev:ht:fm<fmId> for ht
+      // too, plus the text key ev:sha16(evKey("ht", ar)) — the same score-lines key the feed path claims (its fallback when fmFindMatch
+      // finds no match). No freshness guard needed: the branch fires only while liveTime.short is exactly "HT" — once the 2nd half
       // starts the short becomes "46'" and the branch stops. The toArabic importance gates (small-match / domestic both-big / ...) apply
       // to HT exactly as to FT, so a 0-big HT still posts nothing.
       if (!st.finished && !st.cancelled && st.liveTime?.short === "HT") {
@@ -3880,13 +3896,13 @@ async function mcPublish(env, ar, kind, top, ev, claimKey, dry) {
   try { claimed = await claimOnce(env, claimKey, 30 * 60, "mustcover"); } catch { claimed = false; } // v89: TTL 6h -> 30 min (orphaned claims self-heal; see ev: claim)
   CLAIM_CRIT = prevCrit;
   if (!claimed) { await capUndo(env); return false; } // another isolate claimed it
-  let evK2 = ""; // 2026-11-16 (Momo: Germany-Netherlands FT posted twice — feed + must-cover, different dedupe keys) — FT + GOAL: also claim the feed path's shared ev: key (score-lines based) so the two paths are mutually exclusive. 2026-11-17: extended to goals (Ferguson OG + Schierhant posted twice, feed + must-cover) — same dual-dedupe defect as FT had. 2026-11-21 (duplicate Nice-PSG HT): extended to HT — the feed path already claims ev:sha16(evKey("ht", ar)) for HT, mustCover never did, so a feed HT 3 min after a mustCover HT posted twice. HT keeps the 30-min TTL (the HT window is ~15 min).
-  if ((kind === "ft" || kind === "goal" || kind === "ht") && !dry) { try { evK2 = (kind === "ft" && ev && ev.id) ? ("ev:ft:" + ev.id) : ("ev:" + (await sha16(evKey(kind, ar)))); /* 2026-11-20 RADICAL: same canonical FT key as the feed path (ev.id is "fm" + fmId) */ if (!(await claimOnce(env, evK2, kind === "goal" ? 6 * 3600 : 30 * 60, "mustcover"))) { await capUndo(env); await unclaim(env, claimKey); return false; } } catch {} } // v89: TTL 6h -> 30 min; 2026-11-20 (duplicate Ronaldo goal): GOALS keep 6h — the feed/mustCover cross-path dedupe must survive past 30 min; the claimKey is released on evK2 failure (it was orphaned for 30 min before)
+  let evK2 = "", evK3 = ""; // 2026-11-16 (Momo: Germany-Netherlands FT posted twice — feed + must-cover, different dedupe keys) — FT + GOAL: also claim the feed path's shared ev: key (score-lines based) so the two paths are mutually exclusive. 2026-11-17: extended to goals (Ferguson OG + Schierhant posted twice, feed + must-cover) — same dual-dedupe defect as FT had. 2026-11-21 (duplicate Nice-PSG HT): extended to HT — the feed path already claims ev:sha16(evKey("ht", ar)) for HT, mustCover never did, so a feed HT 3 min after a mustCover HT posted twice. HT keeps the 30-min TTL (the HT window is ~15 min). 2026-11-21 (stable HT identity, v138/FT pattern): for ht evK2 is now the CANONICAL fixture key ev:ht:fm<fmId> (ev.id is "fm" + fmId — no caption text, no day, so a rendering divergence or a UTC-day-boundary split cannot re-open the double-post); evK3 is the text key as well (the feed path falls back to it when fmFindMatch finds no match).
+  if ((kind === "ft" || kind === "goal" || kind === "ht") && !dry) { try { evK2 = (kind === "ft" && ev && ev.id) ? ("ev:ft:" + ev.id) : (kind === "ht" && ev && ev.id) ? ("ev:ht:" + ev.id) : ("ev:" + (await sha16(evKey(kind, ar)))); /* 2026-11-20 RADICAL: same canonical FT key as the feed path (ev.id is "fm" + fmId) */ if (!(await claimOnce(env, evK2, kind === "goal" ? 6 * 3600 : 30 * 60, "mustcover"))) { await capUndo(env); await unclaim(env, claimKey); return false; } if (kind === "ht") { evK3 = "ev:" + (await sha16(evKey("ht", ar))); if (evK3 !== evK2 && !(await claimOnce(env, evK3, 30 * 60, "mustcover"))) { await capUndo(env); await unclaim(env, claimKey); await unclaim(env, evK2); return false; } } } catch {} } // v89: TTL 6h -> 30 min; 2026-11-20 (duplicate Ronaldo goal): GOALS keep 6h — the feed/mustCover cross-path dedupe must survive past 30 min; the claimKey is released on evK2 failure (it was orphaned for 30 min before)
   let evgK2 = []; // 2026-11-17 v81: same minute-based claim as the feed path, generalized to all kinds (was goal-only in v74) — either claim hit blocks the post
-  if (!dry) { try { const mk2 = await claimMinKeys(env, kind, ar, "mustcover", kind === "goal" ? 6 * 3600 : 30 * 60); if (mk2 === null) { await capUndo(env); await unclaim(env, claimKey); if (evK2) await unclaim(env, evK2); return false; } evgK2 = mk2; } catch {} }
+  if (!dry) { try { const mk2 = await claimMinKeys(env, kind, ar, "mustcover", kind === "goal" ? 6 * 3600 : 30 * 60); if (mk2 === null) { await capUndo(env); await unclaim(env, claimKey); if (evK2) await unclaim(env, evK2); if (evK3) await unclaim(env, evK3); return false; } evgK2 = mk2; } catch {} }
   let res = null;
   try { res = await koPublish(env, ar, image, top, ev); } catch { res = null; }
-  if (!res || res.via === "guard_block" || res.via === "dup_block" || res.via === "quota_skip" || res.via === "make_cap" || res.via === "make_failed" || res.via === "ap_failed") { await capUndo(env); await unclaim(env, claimKey); if (evK2) await unclaim(env, evK2); await unclaimAll(env, evgK2); return false; } // v89: also release the mc claimKey on publish failure — it was NOT released, so a Zernio-quota failure poisoned the goal/FT for 6h (Niger-Morocco Ouazane goal 22')
+  if (!res || res.via === "guard_block" || res.via === "dup_block" || res.via === "quota_skip" || res.via === "make_cap" || res.via === "make_failed" || res.via === "ap_failed") { await capUndo(env); await unclaim(env, claimKey); if (evK2) await unclaim(env, evK2); if (evK3) await unclaim(env, evK3); await unclaimAll(env, evgK2); return false; } // v89: also release the mc claimKey on publish failure — it was NOT released, so a Zernio-quota failure poisoned the goal/FT for 6h (Niger-Morocco Ouazane goal 22')
   // "make_accepted" / "ap_accepted": handed to a webhook (2xx only), delivery NOT verified — treated as handed off (mc claim set below, return true, no retry), NOT as a verified post. koPublish already guard-logged it honestly.
   try { if (env.STATE.putBatched) await env.STATE.putBatched(claimKey, "1", { expirationTtl: 86400 }); else await env.STATE.put(claimKey, "1", { expirationTtl: 86400 }); } catch {} // batched via kc_mput; the claimOnce above is the exactly-once guard
   return true;
