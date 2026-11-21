@@ -11,13 +11,13 @@
         "service": 1
       },
       "bindings_total": 55,
-      "code_note": "Live #150 = HT dedupe radical fix (duplicate Nice-PSG HT 21 Nov 18:09/18:12, Momo's order 18:44 CET). Feed path claims ev:ht:fm<fmId> (fmFindMatch, league-filtered, identity only — unresolvable HT still posts via text key); mcPublish claims ev:ht:fm<fmId> + text key ev:sha16(evKey('ht', ar)) for ht (was ft/goal only); 30-min TTL; HT-after-FT stays suppressed (mcht guard + mustCover branch needs liveTime HT). Tests: test-ht-dedupe 25/25 NEW; test-dup-goal-fix 49/49 (harness fix: fresh env per phase + Al Hilal–Al Ittihad fixture for section B); goalbot-fixes 41/41, items55-56 53/53, item9 24/24, qadsiah 12/12, egypt-wiring 125/125. test-cup-final 91/94 — 3 PRE-EXISTING feed-path FT-final dry-run failures, identical on pre-change code (unrelated to this fix). Verified: 55 bindings byte-identical to pre-deploy, DAILY_CAP=200, ENABLED/ENABLED2=true, ?zstat=1 on=true livePostWired=true, sourcemap byte-identical. Previous live was #149 836fb6e6 (2026-11-21T17:55:17Z, items 55+56); backup worker.js.bak-pre-ht-dedupe-20261121-2000 (live #149 bundle as fetched).",
+      "code_note": "Live #150 = HT dedupe radical fix (duplicate Nice-PSG HT 21 Nov 18:09/18:12, Momo's order 18:44 CET). Feed path claims ev:ht:fm<fmId> (fmFindMatch, league-filtered, identity only — unresolvable HT still posts via text key); mcPublish claims ev:ht:fm<fmId> + text key ev:sha16(evKey('ht', ar)) for ht (was ft/goal only); 30-min TTL; HT-after-FT stays suppressed (mcht guard + mustCover branch needs liveTime HT). Tests: test-ht-dedupe 25/25 NEW; test-dup-goal-fix 49/49 (harness fix: fresh env per phase + Al Hilal–Al Ittihad fixture for section B); goalbot-fixes 41/41, items55-56 53/53, item9 24/24, qadsiah 12/12, egypt-wiring 125/125. test-cup-final 91/94 — 3 PRE-EXISTING feed-path FT-final dry-run failures, identical on pre-change code (unrelated to this fix). Verified: 55 bindings byte-identical to pre-deploy, DAILY_CAP=200, ENABLED/ENABLED2=true, ?zstat=1 on=true livePostWired=true, sourcemap byte-identical. Previous live was #149 836fb6e6 (2026-11-21T17:55:17Z, items 55+56); backup worker.js.bak-pre-ht-dedupe-20261121-2000 (live #149 bundle as fetched). Addendum 18:33Z: test-ht-canonical.mjs 29/29 NEW (canonical-key red/green — 14 fail pre-fix, 29 pass post-fix; incident replay both orders = exactly 1 HT); test-dup-goal-fix F14 updated for the evK3 release on the minute-key failure path (49/49). Manifest corrected: created_on 18:22:18.427946Z (was mislabeled 19:07:00Z), source_bytes 684985 (was stale 683082).",
       "compatibility_date": "2025-10-01",
       "crons": [
         "* * * * *"
       ],
       "last_deployed_from": "wrangler",
-      "live_version_created_on": "2026-11-21T19:07:00Z",
+      "live_version_created_on": "2026-11-21T18:22:18.427946Z",
       "live_version_id": "44766f43-ce63-4255-97a8-0e300e521e45",
       "live_version_number": 150,
       "plain_names": [
@@ -76,14 +76,14 @@
         "WOOP_KEY",
         "ZERNIO_KEY"
       ],
-      "service_modified_on": "2026-11-21T17:55:17.106536Z",
-      "source_bytes": 683082,
+      "service_modified_on": "2026-11-21T18:22:18.427946Z",
+      "source_bytes": 684985,
       "source_files": {
-        "worker.js": 683082
+        "worker.js": 684985
       },
-      "source_method": "wrangler deploy --keep-vars (sourcemap uploaded; sourcesContent[0] sha256 == local worker.js, verified 2026-11-21T18:00Z)",
+      "source_method": "wrangler deploy --keep-vars (sourcemap uploaded; sourcesContent[0] sha256 == local worker.js, verified 2026-11-21T18:26Z)",
       "source_sha256": "a7fa4f16459720cfc0e0745a2cb70060e71f754c6568973063ebde3dd7a85c48",
-      "generated_utc": "2026-11-21T18:00:12Z"
+      "generated_utc": "2026-11-21T18:29:14Z"
     }
   }
 }

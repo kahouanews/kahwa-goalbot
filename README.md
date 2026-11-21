@@ -6,10 +6,10 @@ match goals, kickoffs and full-times to the Kahwa Sports Facebook page
 
 ## Live state
 
-- **Live version #150 (`44766f43`), deployed 21 Nov 2026 ~20:07 CET** — HT dedupe
+- **Live version #150 (`44766f43`), deployed 21 Nov 2026 ~19:22 CET** — HT dedupe
   radical fix (duplicate Nice-PSG HT 18:09/18:12 — feed + must-cover now share
   the canonical `ev:ht:fm<fmId>` key plus the text key; 30-min TTL). Tests
-  25/25 new (test-ht-dedupe); dup-goal 49/49, goalbot-fixes 41/41,
+  25/25 new (test-ht-dedupe) + 29/29 new (test-ht-canonical); dup-goal 49/49, goalbot-fixes 41/41,
   items55-56 53/53, item9 24/24, qadsiah 12/12, egypt-wiring 125/125.
   test-cup-final 91/94 — 3 pre-existing feed-path FT-final dry-run failures,
   identical on pre-change code. Verified: 55 bindings, DAILY_CAP=200,
@@ -29,7 +29,7 @@ that `sourcesContent[0]` sha256 equals local `worker.js`).
 
 ## Files
 
-- `worker.js` — the deployed source (sha256 `df1be439…`, see `manifest.json`).
+- `worker.js` — the deployed source (sha256 `a7fa4f16…`, see `manifest.json`).
 - `wrangler.toml` — worker config (crons, bindings, compat date).
 - `test-*.mjs` — the test suite (run with node).
 - `audit-teams.mjs`, `build-fm-seed.mjs`, `build_matrix.mjs` — helpers.
