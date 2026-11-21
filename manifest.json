@@ -1,1 +1,89 @@
-{"account":"73d1b170c67be65b004a595360be0acf","generated_utc":"2026-11-21T09:50:06Z","workers":{"kahwa-goalbot":{"bindings_by_type":{"durable_object_namespace":1,"kv_namespace":1,"plain_text":43,"secret_text":9,"service":1},"bindings_total":55,"code_note":"Live #146 = Task B goalbot fixes (Sat 21 Nov 2026): G1 mcGoalKey romanisation + unnamed collapse, G2 claimMinKeys scorer keys, G3 fmClock/goalMin true minutes + blind-clock unknown, G4 missed-pen CARD.sub, G5 mustCoverTick HT branch, G6 cleanTeamAr/LR export locks. Tests 41/41 new, full suite FAIL sets byte-identical to baseline (30 lines). Verified: 55 bindings, DAILY_CAP=200, ENABLED/ENABLED2=true, ?zstat=1 on=true, Sports page latest posts unchanged (no post triggered). Previous live was 8a1ca41f #145 (2026-11-21T03:39:25Z); previous manifest was f6edb299 #122 (2026-11-19).","compatibility_date":"2025-10-01","crons":["* * * * *"],"last_deployed_from":"wrangler","live_version_created_on":"2026-11-21T09:49:26.741696Z","live_version_id":"31fd6c29-d5c6-41a7-9bd9-ea78bad61fd7","live_version_number":146,"plain_names":["AP_OVERFLOW","AP_WEBHOOK","ASIAN_CUP","ASIAN_CUP_UAE","BUFFER_CHANNEL","BUFFER_DAILY","BUFFER_ON","CAL_ALBUM","CAP_TIERS","CUPS_X","CX_OFF","DAILY_CAP","ENABLED","ENABLED2","FAILOVER_SHADOW","FB_CAP","FEED_PLAN","FIXTURES_CARD","HERMOSO_ON","HERMOSO_PAGE","HIGHLIGHTS","KO_MERGE","LIVE_URL","MAKE_VIDEO","MAKE_WEBHOOK","MAKE_WEBHOOK2","MAKE_WEBHOOK3","MONTHLY_CAP","MONTHLY_CAP2","OTD_CARD","ROUND_ALBUM","SELF_URL","SHAPELESS_CONN","SHAPELESS_DAILY","SHAPELESS_ON","TABLE_V2","TABLE_V2_CRON","WOOP_ACCOUNT","WOOP_ON","WOOP_PROJECT","ZERNIO_ACCOUNT","ZERNIO_DAILY","ZERNIO_ON"],"secret_names":["BUFFER_KEY","BULLETIN_TOKEN","HERMOSO_KEY","QUOTA_KEY","SHAPELESS_KEY","TAGS_KEY","VOICE_TOKEN","WOOP_KEY","ZERNIO_KEY"],"service_modified_on":"2026-11-21T09:49:26.741696Z","source_bytes":678798,"source_files":{"worker.js":678798},"source_method":"wrangler deploy --keep-vars (sourcemap uploaded; sourcesContent[0] sha256 == local worker.js, verified 2026-11-21T09:50Z)","source_sha256":"df1be4394be2c4d58f755462d7e307cd632af099c8b4325d9e9e12629c8ab476"}}}
+{
+  "account": "73d1b170c67be65b004a595360be0acf",
+  "generated_utc": "2026-11-21T09:50:06Z",
+  "workers": {
+    "kahwa-goalbot": {
+      "bindings_by_type": {
+        "durable_object_namespace": 1,
+        "kv_namespace": 1,
+        "plain_text": 43,
+        "secret_text": 9,
+        "service": 1
+      },
+      "bindings_total": 55,
+      "code_note": "Live #148 = item 9 card fixes (CARD_AR_F 0.7 + guard budgets + stats comp/team/scorer lines; tests 24/24 test-item9, full suite 29 FAIL lines = baseline 30 minus a network flake) COMBINED with Qadsiah into Saudi BIG (Momo approved 11:53 CET 21 Nov 2026, Q10: SAU_BIG4 now FIVE clubs; NEOM NOT added; tests 12/12 qadsiah-big5). #148 re-deployed the identical combined file as #147 (same sha 449c2357, same etag) — #147 was the Qadsiah deploy 12:02 CET, #148 the item-9 deploy 12:05 CET; no content was reverted. Verified: 55 bindings byte-identical to pre-deploy, DAILY_CAP=200, ENABLED/ENABLED2=true, ?zstat=1 on=true, sourcemap byte-identical, Sports page latest post unchanged (no post triggered). Previous live was 31fd6c29 #146 (2026-11-21T09:49:26Z); backup worker.js.bak-item9-20261121-1147 (pre-item9) + worker.js.bak-pre-qadsiah-20261121-1200 (item9, pre-Qadsiah).",
+      "compatibility_date": "2025-10-01",
+      "crons": [
+        "* * * * *"
+      ],
+      "last_deployed_from": "wrangler",
+      "live_version_created_on": "2026-11-21T11:05:47.824504Z",
+      "live_version_id": "1ca65fe6-2482-499e-a230-3559c7fb3867",
+      "live_version_number": 148,
+      "plain_names": [
+        "AP_OVERFLOW",
+        "AP_WEBHOOK",
+        "ASIAN_CUP",
+        "ASIAN_CUP_UAE",
+        "BUFFER_CHANNEL",
+        "BUFFER_DAILY",
+        "BUFFER_ON",
+        "CAL_ALBUM",
+        "CAP_TIERS",
+        "CUPS_X",
+        "CX_OFF",
+        "DAILY_CAP",
+        "ENABLED",
+        "ENABLED2",
+        "FAILOVER_SHADOW",
+        "FB_CAP",
+        "FEED_PLAN",
+        "FIXTURES_CARD",
+        "HERMOSO_ON",
+        "HERMOSO_PAGE",
+        "HIGHLIGHTS",
+        "KO_MERGE",
+        "LIVE_URL",
+        "MAKE_VIDEO",
+        "MAKE_WEBHOOK",
+        "MAKE_WEBHOOK2",
+        "MAKE_WEBHOOK3",
+        "MONTHLY_CAP",
+        "MONTHLY_CAP2",
+        "OTD_CARD",
+        "ROUND_ALBUM",
+        "SELF_URL",
+        "SHAPELESS_CONN",
+        "SHAPELESS_DAILY",
+        "SHAPELESS_ON",
+        "TABLE_V2",
+        "TABLE_V2_CRON",
+        "WOOP_ACCOUNT",
+        "WOOP_ON",
+        "WOOP_PROJECT",
+        "ZERNIO_ACCOUNT",
+        "ZERNIO_DAILY",
+        "ZERNIO_ON"
+      ],
+      "secret_names": [
+        "BUFFER_KEY",
+        "BULLETIN_TOKEN",
+        "HERMOSO_KEY",
+        "QUOTA_KEY",
+        "SHAPELESS_KEY",
+        "TAGS_KEY",
+        "VOICE_TOKEN",
+        "WOOP_KEY",
+        "ZERNIO_KEY"
+      ],
+      "service_modified_on": "2026-11-21T11:05:47.824504Z",
+      "source_bytes": 680618,
+      "source_files": {
+        "worker.js": 680618
+      },
+      "source_method": "wrangler deploy --keep-vars (sourcemap uploaded; sourcesContent[0] sha256 == local worker.js, verified 2026-11-21T11:07Z)",
+      "source_sha256": "449c23572196a5556be734c2080ea6e99bfcca763c2da04795b4102eaf5f63ae",
+      "generated_utc": "2026-11-21T11:07:39Z"
+    }
+  }
+}
