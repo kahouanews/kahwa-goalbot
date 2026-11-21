@@ -1,0 +1,85 @@
+# GENERATED FROM LIVE — kahwa-goalbot — 2026-11-19T09:06:54Z
+# Source: Cloudflare API settings GET + schedules GET (fresh reads).
+# DO NOT hand-edit [vars] values: re-run gen_toml.py after any live change.
+# Secrets are NEVER in this file (names only, in the comment at the end).
+# keep_vars = true: a deploy never deletes a live plain var missing here
+# (2026-11-14 drift incident: PR #14's auto-deploy dropped VOHO_TEST_ENABLED).
+name = "kahwa-goalbot"
+account_id = "73d1b170c67be65b004a595360be0acf"
+main = "worker.js"
+compatibility_date = "2025-10-01"
+keep_vars = true
+
+[triggers]
+crons = ["* * * * *"]
+
+[[kv_namespaces]]
+binding = "STATE"
+id = "1862b6ee99234e2b961bf6090677069c"
+preview_id = "1862b6ee99234e2b961bf6090677069c"
+
+[[durable_objects.bindings]]
+name = "QUOTA"
+class_name = "QuotaDO"
+
+[[services]]
+binding = "VOICE"
+service = "kahwa-voice"
+
+[vars]
+AP_OVERFLOW = "true"
+AP_WEBHOOK = "https://cloud.activepieces.com/api/v1/webhooks/7oxZN8zM9XynmeiL3A9ux"
+ASIAN_CUP = "true"
+ASIAN_CUP_UAE = "true"
+BUFFER_CHANNEL = "6adf24302f1f5ed648d6e3a0"
+BUFFER_DAILY = "95"
+BUFFER_ON = "true"
+CAL_ALBUM = "true"
+CAP_TIERS = "true"
+CUPS_X = "true"
+CX_OFF = ""
+DAILY_CAP = "200"
+ENABLED = "true"
+ENABLED2 = "true"
+FAILOVER_SHADOW = "false"
+FB_CAP = "120"
+FEED_PLAN = "shadow"
+FIXTURES_CARD = "false"
+HERMOSO_ON = "true"
+HERMOSO_PAGE = "1376897938841799"
+HIGHLIGHTS = "false"
+KO_MERGE = "true"
+LIVE_URL = "https://kahwa-goalbot.monobb558.workers.dev"
+MAKE_VIDEO = "https://hook.eu1.make.com/cxftmmazgodk7cxne9485jw7bj5rc945"
+MAKE_WEBHOOK = "https://hook.eu1.make.com/cxftmmazgodk7cxne9485jw7bj5rc945"
+MAKE_WEBHOOK2 = "https://hook.eu1.make.com/cxftmmazgodk7cxne9485jw7bj5rc945"
+MAKE_WEBHOOK3 = "https://hook.eu1.make.com/cxftmmazgodk7cxne9485jw7bj5rc945"
+MONTHLY_CAP = "445"
+MONTHLY_CAP2 = "450"
+OTD_CARD = "false"
+ROUND_ALBUM = "true"
+SELF_URL = "https://kahwa-goalbot.tffhjhfxdguu.workers.dev"
+SHAPELESS_CONN = "1bdd42a2-94c7-495d-879f-1d15d4355de8"
+SHAPELESS_DAILY = "10"
+SHAPELESS_ON = "true"
+TABLE_V2 = "true"
+TABLE_V2_CRON = "slot"
+WOOP_ACCOUNT = "188444449943060480"
+WOOP_ON = "true"
+WOOP_PROJECT = "188444136934735872"
+ZERNIO_ACCOUNT = "6adfe7ed36dd6c3b8548414a"
+ZERNIO_DAILY = "95"
+ZERNIO_ON = "true"
+
+# Secrets (live secret_text bindings — set via `wrangler secret put <NAME>`, NEVER here):
+#   BUFFER_KEY
+#   BULLETIN_TOKEN
+#   HERMOSO_KEY
+#   QUOTA_KEY
+#   SHAPELESS_KEY
+#   TAGS_KEY
+#   VOICE_TOKEN
+#   WOOP_KEY
+#   ZERNIO_KEY
+
+# Live bindings at generation: 55 total (43 plain, 9 secret, 1 KV, 1 DO, 1 service, 0 D1, 0 queue, 0 AI); crons: ['* * * * *'].

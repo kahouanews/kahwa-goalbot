@@ -1,0 +1,1619 @@
+{
+ "result": {
+  "id": "kahwa-goalbot",
+  "default_environment": {
+   "environment": "production",
+   "script_tag": "32a24bfe996842fc87809a07dbed0e92",
+   "created_on": "2026-11-09T18:51:43.880106Z",
+   "modified_on": "2026-11-16T13:45:10.007964Z",
+   "script": {
+    "created_on": "2026-11-09T18:51:43.880106Z",
+    "modified_on": "2026-11-16T13:45:10.007964Z",
+    "id": "kahwa-goalbot",
+    "tag": "32a24bfe996842fc87809a07dbed0e92",
+    "tags": [],
+    "deployment_id": "",
+    "tail_consumers": null,
+    "logpush": false,
+    "has_assets": false,
+    "has_modules": true,
+    "etag": "bac7056d541987da506dc6e4f450974029183b1acb04ed7cce5942ac9a3f9406",
+    "handlers": [
+     "scheduled",
+     "fetch"
+    ],
+    "named_handlers": [
+     {
+      "name": "CAF_LG",
+      "handlers": [
+       "has",
+       "add",
+       "delete",
+       "difference",
+       "clear",
+       "entries",
+       "forEach",
+       "intersection",
+       "isSubsetOf",
+       "isSupersetOf",
+       "isDisjointFrom",
+       "size",
+       "symmetricDifference",
+       "union",
+       "values",
+       "keys"
+      ]
+     },
+     {
+      "name": "CAF_LG_NAMES",
+      "handlers": [
+       "has",
+       "add",
+       "delete",
+       "difference",
+       "clear",
+       "entries",
+       "forEach",
+       "intersection",
+       "isSubsetOf",
+       "isSupersetOf",
+       "isDisjointFrom",
+       "size",
+       "symmetricDifference",
+       "union",
+       "values",
+       "keys"
+      ]
+     },
+     {
+      "name": "CAF_LOGO_KEYS",
+      "handlers": [
+       "has",
+       "add",
+       "delete",
+       "difference",
+       "clear",
+       "entries",
+       "forEach",
+       "intersection",
+       "isSubsetOf",
+       "isSupersetOf",
+       "isDisjointFrom",
+       "size",
+       "symmetricDifference",
+       "union",
+       "values",
+       "keys"
+      ]
+     },
+     {
+      "name": "CAF_OFFICIAL",
+      "handlers": [
+       "cafcl",
+       "cafcc",
+       "cafsc"
+      ]
+     },
+     {
+      "name": "FP",
+      "handlers": [
+       "gap",
+       "afterReel",
+       "beforeReel",
+       "slots",
+       "slotsFri",
+       "fixedReels",
+       "fixedReelsFri",
+       "maxHold",
+       "maxHoldCupmap",
+       "quiet",
+       "quietRamadan",
+       "friday",
+       "half1",
+       "half2",
+       "tickMod"
+      ]
+     },
+     {
+      "name": "KV_GW_RESERVE",
+      "handlers": [
+       "r",
+       "w",
+       "d",
+       "l"
+      ]
+     },
+     {
+      "name": "KV_LIMITS",
+      "handlers": [
+       "r",
+       "w",
+       "d",
+       "l",
+       "q"
+      ]
+     },
+     {
+      "name": "KV_ONLY",
+      "handlers": [
+       "exec",
+       "dotAll",
+       "flags",
+       "global",
+       "hasIndices",
+       "ignoreCase",
+       "multiline",
+       "source",
+       "sticky",
+       "unicode",
+       "unicodeSets",
+       "compile",
+       "toString",
+       "test"
+      ]
+     },
+     {
+      "name": "LG_EN",
+      "handlers": [
+       "caf.champions",
+       "caf.confed",
+       "caf.nations_qual",
+       "caf.nations",
+       "eng.1",
+       "esp.1",
+       "ita.1",
+       "ger.1",
+       "fra.1",
+       "uefa.champions",
+       "uefa.europa",
+       "fifa.worldq",
+       "fifa.worldq.caf"
+      ]
+     },
+     {
+      "name": "NAT_ISO",
+      "handlers": [
+       "algeria",
+       "morocco",
+       "tunisia",
+       "egypt",
+       "libya",
+       "sudan",
+       "mauritania",
+       "senegal",
+       "mali",
+       "ivory coast",
+       "cote d ivoire",
+       "ghana",
+       "nigeria",
+       "cameroon",
+       "south africa",
+       "dr congo",
+       "congo dr",
+       "congo",
+       "burkina faso",
+       "guinea",
+       "gabon",
+       "togo",
+       "benin",
+       "niger",
+       "zambia",
+       "angola",
+       "kenya",
+       "uganda",
+       "tanzania",
+       "ethiopia",
+       "cape verde",
+       "cabo verde",
+       "equatorial guinea",
+       "mozambique",
+       "madagascar",
+       "comoros",
+       "gambia",
+       "the gambia",
+       "sierra leone",
+       "liberia",
+       "zimbabwe",
+       "namibia",
+       "botswana",
+       "rwanda",
+       "burundi",
+       "malawi",
+       "guinea bissau",
+       "central african republic",
+       "chad",
+       "djibouti",
+       "somalia",
+       "eritrea",
+       "south sudan",
+       "lesotho",
+       "eswatini",
+       "mauritius",
+       "seychelles",
+       "sao tome and principe",
+       "saudi arabia",
+       "qatar",
+       "iraq",
+       "jordan",
+       "syria",
+       "lebanon",
+       "palestine",
+       "oman",
+       "bahrain",
+       "kuwait",
+       "yemen",
+       "united arab emirates",
+       "uae",
+       "iran",
+       "japan",
+       "south korea",
+       "korea republic",
+       "north korea",
+       "china",
+       "china pr",
+       "australia",
+       "uzbekistan",
+       "india",
+       "thailand",
+       "vietnam",
+       "indonesia",
+       "malaysia",
+       "kyrgyzstan",
+       "tajikistan",
+       "france",
+       "spain",
+       "germany",
+       "italy",
+       "england",
+       "scotland",
+       "wales",
+       "northern ireland",
+       "republic of ireland",
+       "ireland",
+       "portugal",
+       "netherlands",
+       "belgium",
+       "croatia",
+       "switzerland",
+       "austria",
+       "denmark",
+       "sweden",
+       "norway",
+       "finland",
+       "iceland",
+       "poland",
+       "czechia",
+       "czech republic",
+       "slovakia",
+       "hungary",
+       "romania",
+       "bulgaria",
+       "serbia",
+       "slovenia",
+       "bosnia and herzegovina",
+       "montenegro",
+       "north macedonia",
+       "albania",
+       "kosovo",
+       "greece",
+       "turkey",
+       "turkiye",
+       "ukraine",
+       "georgia",
+       "armenia",
+       "azerbaijan",
+       "kazakhstan",
+       "cyprus",
+       "luxembourg",
+       "brazil",
+       "argentina",
+       "uruguay",
+       "colombia",
+       "chile",
+       "peru",
+       "ecuador",
+       "paraguay",
+       "bolivia",
+       "venezuela",
+       "mexico",
+       "united states",
+       "usa",
+       "canada",
+       "costa rica",
+       "panama",
+       "jamaica",
+       "honduras",
+       "el salvador",
+       "guatemala",
+       "haiti",
+       "trinidad and tobago",
+       "curacao",
+       "new zealand",
+       "pakistan",
+       "bangladesh",
+       "nepal",
+       "sri lanka",
+       "myanmar",
+       "afghanistan",
+       "turkmenistan",
+       "singapore",
+       "philippines",
+       "cambodia",
+       "laos",
+       "lao pdr",
+       "brunei",
+       "brunei darussalam",
+       "mongolia",
+       "hong kong",
+       "macau",
+       "macao",
+       "taiwan",
+       "chinese taipei",
+       "maldives",
+       "bhutan",
+       "timor leste",
+       "east timor",
+       "guam",
+       "fyr macedonia",
+       "macedonia",
+       "bosnia",
+       "faroe islands",
+       "gibraltar",
+       "liechtenstein",
+       "malta",
+       "andorra",
+       "san marino",
+       "moldova",
+       "estonia",
+       "latvia",
+       "lithuania",
+       "belarus",
+       "russia",
+       "bosnia herzegovina",
+       "trinidad tobago",
+       "saint kitts nevis",
+       "antigua barbuda",
+       "sao tome principe",
+       "saint vincent grenadines",
+       "turks caicos",
+       "turks caicos islands",
+       "guyana",
+       "suriname",
+       "belize",
+       "nicaragua",
+       "dominican republic",
+       "cuba",
+       "bermuda",
+       "barbados",
+       "grenada",
+       "saint lucia",
+       "saint vincent and the grenadines",
+       "antigua and barbuda",
+       "saint kitts and nevis",
+       "dominica",
+       "aruba",
+       "bahamas",
+       "puerto rico",
+       "us virgin islands",
+       "u s virgin islands",
+       "british virgin islands",
+       "cayman islands",
+       "turks and caicos",
+       "turks and caicos islands",
+       "anguilla",
+       "montserrat",
+       "martinique",
+       "guadeloupe",
+       "french guiana",
+       "sint maarten",
+       "saint martin",
+       "bonaire",
+       "fiji",
+       "papua new guinea",
+       "solomon islands",
+       "vanuatu",
+       "new caledonia",
+       "tahiti",
+       "samoa",
+       "american samoa",
+       "tonga",
+       "cook islands",
+       "kiribati",
+       "tuvalu"
+      ]
+     },
+     {
+      "name": "POSRANK",
+      "handlers": [
+       "G",
+       "D",
+       "M",
+       "F"
+      ]
+     },
+     {
+      "name": "SP",
+      "handlers": [
+       "normal",
+       "big",
+       "gap",
+       "keyTtl",
+       "peakFrom",
+       "peakTo",
+       "reserveN",
+       "reserveB",
+       "qMax"
+      ]
+     },
+     {
+      "name": "TAGS_SEED",
+      "handlers": [
+       "schema",
+       "version",
+       "updated",
+       "source",
+       "brand",
+       "caps",
+       "generic",
+       "drop",
+       "comps",
+       "entities",
+       "events",
+       "hot"
+      ]
+     },
+     {
+      "name": "TOP_RE",
+      "handlers": [
+       "exec",
+       "dotAll",
+       "flags",
+       "global",
+       "hasIndices",
+       "ignoreCase",
+       "multiline",
+       "source",
+       "sticky",
+       "unicode",
+       "unicodeSets",
+       "compile",
+       "toString",
+       "test"
+      ]
+     },
+     {
+      "name": "__foTest",
+      "handlers": [
+       "foCheck",
+       "foEvaluate",
+       "foRecord",
+       "foPost"
+      ]
+     },
+     {
+      "name": "QuotaDO",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "_setBanUae",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "albDrain",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "albQueue",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "asList",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "bigTeam",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "bracketRun",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "bufferPost",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "bufferPost0",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "cafEmbL",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "cafLayerId",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "cafMarkL",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "capAllowed",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "capUndo",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "cardCrests",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "cardUrl",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "claimOnce",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "classifyFbErr",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "coachOf",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "concacafImportantNow",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "crestFor",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "crestLayers",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "crestList",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "crestMatch",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "csz",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "cupDay",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "cupNote",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "cupRun",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "cupSide",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "cupsTick",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "cxActive",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "cxCards",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "cxChain",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "cxClinched",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "cxComps",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "cxCrestPrep",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "cxFinalPost",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "cxFinalTick",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "cxGroupLayers",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "cxGroupTick",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "cxLogoL",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "cxMatchCard",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "cxMatchLayers",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "cxNames",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "cxPrep",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "cxRoundTick",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "cxRoundTies",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "cxSetBudget",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "cxStandings",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "cxTsdbCrest",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "cxWikiBoxes",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "dayCap",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "dzHM",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "espnScorersFallback",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "espnStatsFor",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "evKey",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "fifaDateStr",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "fifaIsoDate",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "fifaRankingFetch",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "fifaRankingFetchFifa",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "fifaRankingFetchWiki",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "fifaRowAr",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "fixturesRun",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "fotmobReferee",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "fpAlign",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "fpDaily",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "fpFlush",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "fpIsNU",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "fpMegaFrom",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "fpNote",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "fpPlan",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "fpQuiet",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "fpReport",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "ftStar",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "getCard",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "getKvLvl",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "getLast",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "getLastSc",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "getLastVia",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "groupedLines",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "guardImageUrl",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "guardText",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "hasBait",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "hermosoPost",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "holdUntil",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "isBanned",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "isPopTeam",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "isTopMatch",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "isTopTeam",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "kcHandle",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "kickoffTick",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "koCaption",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "koDecide",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "koDtLine",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "koFetchDay",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "koGatePass",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "koKey",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "koPublish",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "kvCacheClear",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "kvFlush",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "kvUsage",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "kvbReset",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "leagueAr",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "lineupRun",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "luKey",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "mcDay",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "mcGet",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "mcPublish",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "mcWrite",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "mustCoverTick",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "onThisDayRun",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "parseScore",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "phonOK",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "pl",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "playerKey",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "playerLookup",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "playerPk",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "popular",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "portraitFor",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "postStory",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "ppLayers",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "pubHealth",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "publishAlbum",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "rankingCaption",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "rankingCardUrl",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "rankingSeed",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "rankingTick",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "reachClean",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "refereeLine",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "resolve",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "resolveCheap",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "resolveNames",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "roundAr",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "run",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "scorersBlock",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "scorersCapture",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "send2",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "setClaimCrit",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "setReach",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "sha16",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "shapelessPost",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "spDO",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "spDecide",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "spFresh",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "spHandle",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "statsCardUrl",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "storyDrain",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "t2Caption",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "t2Form",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "t2Layers",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "t2Render",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "t2RoundAlbum",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "t2Standings",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "table2Tick",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "tagify",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "tagsLoad",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "tagsReset",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "tagsRoute",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "tagsSelftest",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "tagsSet",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "tagsState",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "tagsValidate",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "teamKey",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "teamLookup",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "tgChoose",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "tgIndex",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "tgNorm",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "tgRetag",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "tgSplit",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "threeClockOk",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "toArabic",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "topLine",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "tr",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "translitName",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "uaeLive",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "uaeOk",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "unclaim",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "woopPost",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "wrapState",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "xl",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "xurlBig",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "ytRun",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "zernioFind",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "zernioPost",
+      "handlers": [
+       "class"
+      ]
+     }
+    ],
+    "last_deployed_from": "wrangler",
+    "migration_tag": "v1",
+    "compatibility_date": "2025-10-01",
+    "usage_model": "standard"
+   }
+  },
+  "created_on": "2026-11-09T18:51:43.880106Z",
+  "modified_on": "2026-11-16T13:45:10.007964Z",
+  "usage_model": "",
+  "environments": [
+   {
+    "environment": "production",
+    "script_tag": "32a24bfe996842fc87809a07dbed0e92",
+    "created_on": "2026-11-09T18:51:43.880106Z",
+    "modified_on": "2026-11-16T13:45:10.007964Z"
+   }
+  ]
+ },
+ "success": true,
+ "errors": [],
+ "messages": []
+}

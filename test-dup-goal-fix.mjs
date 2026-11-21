@@ -1,0 +1,265 @@
+// test-dup-goal-fix.mjs — duplicate Ronaldo goal, Al Ahli–Al Nassr, 20 Nov 2026.
+//
+// Incident (19:21 CET 20 Nov 2026): the goalbot posted Ronaldo's 14' goal
+// TWICE. Post 1 (18:44 CET, object 122112914643518080) was correct (0-1, no
+// crests). Post 2 (19:21 CET, object 122112922083518080) was the same goal
+// with the CURRENT score (1-1, with crests). Galeno's true 45+1' equalizer
+// (1-1) never got its own post. Full diagnosis:
+// ~/workspace/kahwa-project/goalbot-duplicate-goal-2026-11-20/REPORT.md
+//
+// Proven mechanism (mustCoverTick, FotMob path):
+//  1. Goals were keyed by array index mcgoal:<fmId>:<i>, but FotMob's
+//     events.events is NEWEST-FIRST — when Galeno arrived, Ronaldo moved
+//     from index 0 to 1, got a fresh key and re-posted.
+//  2. The score was COUNTED up to index i in the newest-first array
+//     (Ronaldo at i=1 counted Galeno first -> 1-1 instead of 0-1).
+//  3. The stale guard was blind at HT: parseInt("HT") = NaN, so a
+//     37-minute-old goal passed.
+//  4. The 30-min v89 claim TTL had expired (18:14:47Z) before the
+//     duplicate fired (18:21:50Z).
+//  5. Galeno never posted: index collision in mustCoverTick + the feed
+//     path's Galeno post blocked at 18:22:36Z by an orphaned identical
+//     pub: claim (12h TTL, never released on the quota_skip path).
+//
+// Fix (this change):
+//  1. mcGoalKey(fmId, g, home, away) — stable identity: minute + credited
+//     team + scorer name; goals processed CHRONOLOGICALLY (sorted ascending).
+//  2. mcGoalScore(g, evsAsc, idx) — score FROZEN at the goal minute from
+//     the event's PRE-goal homeScore/awayScore + 1 on the credited side.
+//  3. Stale guard uses fmClock(det) (falls back to the latest event
+//     minute); a non-numeric liveTime ("HT") floors the clock at 45.
+//  4. Goal ev:/minute claims use a 6h TTL (other kinds keep 30 min) in
+//     run__0 AND mcPublish — the cross-path dedupe must survive past 30 min.
+//  5. bufferPost pub: TTL 12h -> 1h; the claim is released in a
+//     try/finally on EVERY non-publish path (quota_skip was the orphan).
+//  6. scheduled(): the per-minute tick is serialized behind a 180 s
+//     "tick:lock" claim; the loser logs tick_overlap and skips the chain.
+//  7. (report point 7, Demiral-class) NOT implemented as code: S1
+//     (absence + clock >= min+10 -> contradicted) was ALREADY live in the
+//     feed path via verifyGoalDecide + the run__0 hook, with tests in
+//     test-verify-goal.mjs. A Demiral-class case is proven below (D11).
+//
+// Run: node test-dup-goal-fix.mjs
+import { mustCoverTick, run as runFeed, mcGoalKey, mcGoalScore, fmClock, verifyGoalDecide, parseScore, bufferPost, sha16, evKey, kvFlush } from "./worker.js";
+import { readFileSync } from "node:fs";
+
+let pass = 0, fail = 0;
+const check = (name, cond, extra = "") => { console.log((cond ? "PASS" : "FAIL") + " — " + name + (cond ? "" : " " + extra)); cond ? pass++ : fail++; };
+
+const realFetch = globalThis.fetch;
+const FM_ID = "5970153";
+const SA = "saudi-pro-league.goalbot.dev";
+
+// Mock env: same pattern as test-v99 (Map KV; KV_BUDGET "false" skips the
+// KV-budget gate in claimOnce). put() also records [key, opts] so the TTL
+// policy can be asserted.
+function makeEnv(vars = {}) {
+  const store = new Map(); const putCalls = [];
+  const STATE = {
+    get: async (k, _t) => { const v = store.has(k) ? store.get(k) : null; if (_t === "json" && v != null) { try { return JSON.parse(v); } catch { return null; } } return v; },
+    put: async (k, v, opts) => { store.set(k, String(v)); putCalls.push([k, opts || null]); },
+    delete: async (k) => { store.delete(k); },
+  };
+  STATE.raw = STATE;
+  return { ...vars, STATE, _store: store, _puts: putCalls };
+}
+const BASE_ENV = { KV_BUDGET: "false", BUFFER_ON: "true", BUFFER_KEY: "test", DAILY_CAP: "200", ENABLED: "true" };
+const ymdOf = (d) => d.toISOString().slice(0, 10).replace(/-/g, "");
+const seedMcDay = async (env, fmId) => {
+  await env.STATE.put("mcday:" + ymdOf(new Date()), JSON.stringify([{ espnId: fmId, fmId, lg: "sau.1" }]));
+  await env.STATE.put("mcday:" + ymdOf(new Date(Date.now() - 86400000)), JSON.stringify([]));
+};
+
+// --- Canned FotMob matchDetails for Al Ahli vs Al Nassr FC (match 5970153),
+// as fetched live 20 Nov 2026. Events carry PRE-goal homeScore/awayScore
+// (Ronaldo 14' pre [0,0] -> post [0,1]; Galeno 45+1' pre [0,1] -> post [1,1]).
+// There is NO newScore field. ---
+const RONALDO = { type: "Goal", time: 14, timeStr: "14", isHome: false, isGoal: true, player: { name: "Cristiano Ronaldo" }, homeScore: 0, awayScore: 0 };
+const GALENO = { type: "Goal", time: 45, timeStr: "45+1", isHome: true, isGoal: true, player: { name: "Galeno" }, homeScore: 0, awayScore: 1 };
+// Section B replays the same guard with Galeno at 40' (not 45+1') purely so
+// its text-based claims (ev:/minute keys, ±1 tolerance) do not collide with
+// section A's identical Galeno text in this process's module-level
+// CLAIM_MEM — the guard behaviour is minute-agnostic.
+const GALENO40 = { type: "Goal", time: 40, timeStr: "40", isHome: true, isGoal: true, player: { name: "Galeno" }, homeScore: 0, awayScore: 1 };
+const detFor = (events, clockShort, hs, as) => ({
+  header: {
+    status: { started: true, ongoing: true, finished: false, cancelled: false, liveTime: { short: clockShort, long: clockShort } },
+    teams: [{ name: "Al Ahli", score: hs }, { name: "Al Nassr FC", score: as }],
+  },
+  content: { matchFacts: { events: { events } } },
+});
+const DET1 = detFor([RONALDO], "14'", 0, 1); // phase 1: only Ronaldo, clock 14'
+const DET2 = detFor([GALENO, RONALDO], "HT", 1, 1); // phase 2: NEWEST-FIRST, clock HT
+const DET_B = detFor([GALENO40, RONALDO], "HT", 1, 1); // section B: same shape, Galeno at 40'
+const SAUDI_BUNDLE = { leagues: [{ name: "Saudi Pro League", ccode: "KSA", matches: [{ id: 5970153, home: { name: "Al Ahli" }, away: { name: "Al Nassr FC" }, status: { started: true, finished: false } }] }] };
+
+// Fetch router: FotMob details (phase-dependent) + day bundle (mode-
+// dependent) + Buffer (captures the posted text) + Cloudinary (image OK)
+// + Bluesky (the actor's Ronaldo post, Saudi actor only; empty otherwise).
+// Everything else fails closed.
+let phase = 1, bundleMode = "empty";
+const posted = []; // captured Buffer post texts, in order
+const iso = (minsAgo) => new Date(Date.now() - minsAgo * 60000).toISOString();
+function bskyFeed(posts) {
+  return { feed: posts.map((p) => ({ post: { uri: "at://x/" + p.uri, author: { handle: SA }, indexedAt: p.at, record: { text: p.text } } })) };
+}
+globalThis.fetch = async (url, opts) => {
+  const u = String(url);
+  if (u.includes("matchDetails?matchId=5970154")) return { ok: true, json: async () => DET_B };
+  if (u.includes("matchDetails?matchId=")) return { ok: true, json: async () => (phase === 1 ? DET1 : DET2) };
+  if (u.includes("matches?date=")) return { ok: true, json: async () => (bundleMode === "saudi" ? SAUDI_BUNDLE : { leagues: [] }) };
+  if (u.includes("api.buffer.com")) {
+    try { const b = JSON.parse(opts?.body || "{}"); const t = b?.variables?.i?.text; if (t) posted.push(t); } catch {}
+    return { ok: true, status: 200, headers: { get: () => null }, json: async () => ({ data: { createPost: { post: { id: "b1", status: "sent" } } } }) };
+  }
+  if (u.includes("res.cloudinary.com")) return { ok: true, status: 200, headers: { get: (h) => (String(h).toLowerCase() === "content-type" ? "image/jpeg" : null) }, json: async () => ({}), text: async () => "" };
+  if (u.includes("public.api.bsky.app")) {
+    if (u.includes("saudi-pro-league")) return { ok: true, json: async () => bskyFeed([{ uri: "ron1", at: iso(5), text: "GOAL! 14' — Cristiano Ronaldo scores for Al Nassr. Al Ahli 0–1 Al Nassr FC. Saudi Pro League" }]) };
+    return { ok: true, json: async () => ({ feed: [] }) };
+  }
+  return { ok: false, status: 404, headers: { get: () => null }, json: async () => ({}), text: async () => "" };
+};
+
+// ---------- (A) Exact incident replay: [Ronaldo] then [Galeno, Ronaldo] ----------
+console.log("== A. incident replay (mustCoverTick, FotMob path) ==");
+{
+  phase = 1; bundleMode = "empty";
+  const env = makeEnv(BASE_ENV);
+  await seedMcDay(env, FM_ID);
+  const mark0 = posted.length;
+  const out1 = await mustCoverTick(env);
+  check("A1 phase-1 posts exactly 1 (Ronaldo)", posted.length - mark0 === 1, JSON.stringify(out1));
+  const t1 = posted[mark0] || "";
+  check("A2 phase-1 text is Ronaldo, frozen score 0-1", t1.includes("رونالدو") && t1.includes("🔸 الأهلي: 0") && t1.includes("🔸 النصر: 1"), t1.slice(0, 120));
+  check("A3 phase-1 text is NOT 1-1", !t1.includes("🔸 الأهلي: 1"), t1.slice(0, 120));
+  // The cross-path dedupe: the feed path's ev: key + minute keys for this
+  // goal must be claimed in STATE with the 6h TTL (they are what blocks a
+  // feed-path replay of the same goal — see section C).
+  const evK = "ev:" + (await sha16(evKey("goal", t1)));
+  check("A4 feed ev: key claimed in STATE after phase 1", (await env.STATE.get(evK)) != null, evK);
+  const goalPuts = env._puts.filter(([k, o]) => o && o.expirationTtl === 21600 && (k.startsWith("ev:") || k.startsWith("goalmin|")));
+  check("A5 goal ev:/minute claims written with 6h TTL (21600)", goalPuts.length >= 2, JSON.stringify(goalPuts.map(([k]) => k).slice(0, 6)));
+  const mcKeys1 = [...env._store.keys()].filter((k) => k.startsWith("mcgoal:5970153:"));
+  check("A6 exactly 1 stable mcgoal marker after phase 1", mcKeys1.length === 1, JSON.stringify(mcKeys1));
+
+  phase = 2; // Galeno arrives; FotMob list is now [Galeno, Ronaldo], clock HT
+  const out2 = await mustCoverTick(env);
+  check("A7 phase-2 posts exactly 1 more (Galeno)", posted.length - mark0 === 2, JSON.stringify(out2.map((o) => [o.player, o.posted, o.skip])));
+  const t2 = posted[mark0 + 1] || "";
+  check("A8 phase-2 text is Galeno, score 1-1", t2.includes("غالينو") && t2.includes("🔸 الأهلي: 1") && t2.includes("🔸 النصر: 1"), t2.slice(0, 120));
+  check("A9 NO second Ronaldo post", !posted.slice(mark0 + 1).some((t) => t.includes("رونالدو")), JSON.stringify(posted.slice(mark0).map((t) => t.slice(0, 40))));
+  check("A10 phase-2 out has no Ronaldo entry (fast-path skip)", out2.length === 1 && out2[0].player === "Galeno" && out2[0].posted === true, JSON.stringify(out2));
+  const mcKeys2 = [...env._store.keys()].filter((k) => k.startsWith("mcgoal:5970153:"));
+  check("A11 exactly 2 stable mcgoal markers after phase 2", mcKeys2.length === 2, JSON.stringify(mcKeys2));
+  check("A12 markers are stable keys, not index keys (:0/:1)", mcKeys2.every((k) => !/:(0|1):/.test(k) && !/:0$/.test(k) && !/:1$/.test(k)), JSON.stringify(mcKeys2));
+  // Keep this env for section C (feed+FotMob collision on the same STATE).
+  globalThis.__envA = env;
+}
+
+// ---------- (B) Stale guard at HT (fresh env, different fixture id so the ----------
+// module-level CLAIM_MEM from section A cannot collide — the guard runs
+// BEFORE any claim, so the fixture id does not change the behaviour.) -----
+console.log("== B. stale guard at HT ==");
+{
+  phase = 2; bundleMode = "empty";
+  const env = makeEnv(BASE_ENV);
+  await seedMcDay(env, "5970154");
+  const mark0 = posted.length;
+  const outB = await mustCoverTick(env);
+  check("B1 Ronaldo (14') skipped stale at HT", outB.some((o) => o.player === "Cristiano Ronaldo" && o.skip === "stale"), JSON.stringify(outB.map((o) => [o.player, o.skip])));
+  check("B2 Galeno (40') still posts at HT", outB.some((o) => o.player === "Galeno" && o.posted === true), JSON.stringify(outB.map((o) => [o.player, o.posted, o.skip])));
+  check("B3 fresh-env HT tick posts 2 (HT summary + Galeno goal — the HT branch is new 2026-11-21; in production Galeno already posted at 40' and its mcgoal marker skips the replay, so a live HT tick posts only the HT)", posted.length - mark0 === 2 && posted[mark0].includes("نهاية الشوط الأول") && posted[mark0 + 1].includes("غالينو"), JSON.stringify(posted.slice(mark0).map((t) => t.slice(0, 60))));
+}
+
+// ---------- (C) Feed + FotMob same-goal collision (one post, not two) ----------
+// mustCover already posted Ronaldo in section A (same env/STATE). The feed
+// path now replays the actor's identical Ronaldo post: the shared ev: key
+// (claimed by mcPublish in A) must block it at dup_event — no second post.
+console.log("== C. feed + FotMob collision ==");
+{
+  phase = 1; bundleMode = "saudi"; // the verify hook needs the bundle to find the match
+  const env = globalThis.__envA;
+  await env.STATE.put("last:" + SA, iso(10));
+  const mark0 = posted.length;
+  const outC = await runFeed(env, false);
+  check("C1 feed replay posts nothing new", posted.length === mark0, JSON.stringify(outC.map((o) => (o.message || o.skip || "").slice(0, 60))));
+  check("C2 feed run reports no post", outC.length === 0, JSON.stringify(outC));
+  await kvFlush(env);
+  const guard = JSON.parse((await env.STATE.get("guard:log")) || "[]");
+  check("C3 guard log records dup_event", guard.map((g) => g.what).includes("dup_event"), JSON.stringify(guard.map((g) => g.what).slice(-8)));
+}
+
+// ---------- (D) Unit tests: stable key, frozen score, clock, S1 ----------
+console.log("== D. units ==");
+{
+  const gR = { time: 14, timeStr: "14", isHome: false, player: { name: "Cristiano Ronaldo" } };
+  const gR2 = { time: 14, timeStr: "14'", isHome: false, player: { name: "Cristiano Ronaldo" } };
+  const gG = { time: 45, timeStr: "45+1", isHome: true, player: { name: "Galeno" } };
+  const gG2 = { time: 45, timeStr: "45 + 1'", isHome: true, player: { name: "Galeno" } };
+  check("D1 mcGoalKey: same goal at any position -> same key", mcGoalKey(FM_ID, gR, "Al Ahli", "Al Nassr FC") === mcGoalKey(FM_ID, gR, "Al Ahli", "Al Nassr FC"));
+  check("D2 mcGoalKey: timeStr 14 vs 14' -> same key", mcGoalKey(FM_ID, gR, "Al Ahli", "Al Nassr FC") === mcGoalKey(FM_ID, gR2, "Al Ahli", "Al Nassr FC"));
+  check("D3 mcGoalKey: different goals -> different keys", mcGoalKey(FM_ID, gR, "Al Ahli", "Al Nassr FC") !== mcGoalKey(FM_ID, gG, "Al Ahli", "Al Nassr FC"));
+  check("D4 mcGoalKey: 45+1 vs '45 + 1'' -> same key", mcGoalKey(FM_ID, gG, "Al Ahli", "Al Nassr FC") === mcGoalKey(FM_ID, gG2, "Al Ahli", "Al Nassr FC"));
+  check("D5 mcGoalScore: Ronaldo pre [0,0] away -> [0,1]", JSON.stringify(mcGoalScore(RONALDO, [RONALDO, GALENO], 0)) === "[0,1]", JSON.stringify(mcGoalScore(RONALDO, [RONALDO, GALENO], 0)));
+  check("D6 mcGoalScore: Galeno pre [0,1] home -> [1,1]", JSON.stringify(mcGoalScore(GALENO, [RONALDO, GALENO], 1)) === "[1,1]", JSON.stringify(mcGoalScore(GALENO, [RONALDO, GALENO], 1)));
+  check("D7 mcGoalScore: no pre-scores -> chronological-count fallback", JSON.stringify(mcGoalScore({ time: 30, isHome: true, player: { name: "X" } }, [{ time: 14, isHome: false, isGoal: true }, { time: 30, isHome: true, isGoal: true }], 1)) === "[1,1]");
+  check("D8 fmClock: HT + events to 45 -> 45", fmClock(DET2) === 45, String(fmClock(DET2)));
+  check("D9 fmClock: 45+2' -> 47 (true minute, 2026-11-21 class-14 fix)", fmClock(detFor([RONALDO], "45+2'", 0, 1)) === 47, String(fmClock(detFor([RONALDO], "45+2'", 0, 1))));
+  check("D10 fmClock: 78' -> 78", fmClock(detFor([RONALDO], "78'", 0, 1)) === 78, String(fmClock(detFor([RONALDO], "78'", 0, 1))));
+  // Demiral-class (report point 7): claimed 32' Al Ahli goal, FotMob has
+  // Ronaldo 14' + Galeno 45+1', clock 55'. Galeno's PRE-goal score [0,1]
+  // at 45' proves Al Ahli had 0 goals before 45', so the 32' goal is
+  // impossible -> contradicted via P1-arithmetic (the rule was already
+  // live in the feed path; this proves it covers the Demiral case too).
+  const scDemiral = parseScore("GOAL! 32' — M. Demiral scores for Al Ahli. Al Ahli 1–1 Al Nassr FC. Saudi Pro League");
+  const det55 = detFor([GALENO, RONALDO], "55'", 1, 1);
+  const d11 = verifyGoalDecide(det55, scDemiral, 32, "Al Ahli");
+  check("D11 Demiral-class: claimed 32' goal, Galeno pre-score disproves it -> contradicted P1", d11.v === "contradicted" && d11.why === "P1-arithmetic", JSON.stringify(d11));
+  // S1 itself: a claimed 50' Al Ahli goal, FotMob has no goal at 49-51',
+  // clock 60' (>= 50+10) -> contradicted via S1-absence-clock.
+  const scLate = parseScore("GOAL! 50' — M. Demiral scores for Al Ahli. Al Ahli 1–1 Al Nassr FC. Saudi Pro League");
+  const det60 = detFor([GALENO, RONALDO], "60'", 1, 1);
+  const d12 = verifyGoalDecide(det60, scLate, 50, "Al Ahli");
+  check("D12 S1: claimed 50' goal, none in FotMob, clock 60' -> contradicted S1", d12.v === "contradicted" && d12.why === "S1-absence-clock", JSON.stringify(d12));
+}
+
+// ---------- (E) bufferPost pub: claim released on early returns ----------
+// No creds anywhere, so the chain fails and bufferPost returns false.
+// The second identical call must NOT return "dup_block" (proving the pub:
+// claim was released), and no pub: key may remain in STATE.
+console.log("== E. pub: claim hygiene ==");
+{
+  const env = makeEnv({ KV_BUDGET: "false" });
+  const text = "⚽ هدف! كريستيانو رونالدو يسجل للنصر في الدقيقة 14 — الأهلي: 0 / النصر: 1";
+  const r1 = await bufferPost(env, text);
+  check("E1 first bufferPost with no creds returns false (not dup_block)", r1 === false, JSON.stringify(r1));
+  const r2 = await bufferPost(env, text);
+  check("E2 second identical bufferPost returns false (pub: released, not dup_block)", r2 === false, JSON.stringify(r2));
+  check("E3 no pub: key remains in STATE", ![...env._store.keys()].some((k) => k.startsWith("pub:")), JSON.stringify([...env._store.keys()]));
+}
+
+// ---------- (F) Source-level: the new code is present, the old code gone ----------
+console.log("== F. source-level ==");
+{
+  const src = readFileSync(new URL("./worker.js", import.meta.url), "utf8");
+  check("F1 no index-based mcgoal key remains", !src.includes("mcgoal:${rec.fmId}:${i}"), "old key still present");
+  check("F2 prefetch uses mcGoalKey with chronological index", src.includes("mcGoalKey(rec.fmId, g, home, away, i)"));
+  check("F3 stale guard uses fmClock(det)", src.includes("let curMin = fmClock(det)"));
+  check("F4 HT floor at 45 present", src.includes("Math.max(curMin, 45)"));
+  check("F5 pub: TTL is 3600 (1h)", src.includes("claimOnce(env, pubK, 3600)"));
+  check("F6 no 12h pub: TTL remains", !src.includes("claimOnce(env, pubK, 43200)"));
+  check("F7 tick lock claimed (tick:lock, 180s)", src.includes('claimOnce(env, "tick:lock", 180, "tick")'));
+  check("F8 tick_overlap logged", src.includes('"tick_overlap"'));
+  check("F9 tick lock released in finally", src.includes('.finally(() => unclaim(env, "tick:lock")'));
+  check("F10 claimMinKeys takes a ttl param", src.includes("async function claimMinKeys(env, kind, ar, actor, ttl = 30 * 60)"));
+  check("F11 run__0 goal ev: uses 6h TTL", src.includes('claimOnce(env, evK, kind === "goal" ? 6 * 3600 : 30 * 60'));
+  check("F12 mcPublish goal evK2 uses 6h TTL", src.includes('claimOnce(env, evK2, kind === "goal" ? 6 * 3600 : 30 * 60'));
+  check("F13 mcPublish releases claimKey when evK2 fails", src.includes('if (!(await claimOnce(env, evK2, kind === "goal" ? 6 * 3600 : 30 * 60, "mustcover"))) { await capUndo(env); await unclaim(env, claimKey); return false; }'));
+  check("F14 mcPublish releases claimKey when minute keys fail", src.includes('if (mk2 === null) { await capUndo(env); await unclaim(env, claimKey); if (evK2) await unclaim(env, evK2); return false; }'));
+  check("F15 goals sorted chronologically in mustCoverTick", src.includes(".sort((a, b) => ((+a.time) || (+a.overloadTime) || 0) - ((+b.time) || (+b.overloadTime) || 0))"));
+  check("F16 score frozen via mcGoalScore", src.includes("const [h, a] = mcGoalScore(g, evs, i)"));
+}
+
+globalThis.fetch = realFetch;
+console.log(`\ndup-goal-fix: ${pass} passed, ${fail} failed`);
+process.exit(fail ? 1 : 0);

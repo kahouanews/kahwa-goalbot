@@ -1,0 +1,85 @@
+{
+ "worker": "kahwa-goalbot",
+ "generated_utc": "2026-11-21T09:50:06Z",
+ "main": "worker.js",
+ "compatibility_date": "2025-10-01",
+ "crons": [
+  "* * * * *"
+ ],
+ "plain_names": [
+  "AP_OVERFLOW",
+  "AP_WEBHOOK",
+  "ASIAN_CUP",
+  "ASIAN_CUP_UAE",
+  "BUFFER_CHANNEL",
+  "BUFFER_DAILY",
+  "BUFFER_ON",
+  "CAL_ALBUM",
+  "CAP_TIERS",
+  "CUPS_X",
+  "CX_OFF",
+  "DAILY_CAP",
+  "ENABLED",
+  "ENABLED2",
+  "FAILOVER_SHADOW",
+  "FB_CAP",
+  "FEED_PLAN",
+  "FIXTURES_CARD",
+  "HERMOSO_ON",
+  "HERMOSO_PAGE",
+  "HIGHLIGHTS",
+  "KO_MERGE",
+  "LIVE_URL",
+  "MAKE_VIDEO",
+  "MAKE_WEBHOOK",
+  "MAKE_WEBHOOK2",
+  "MAKE_WEBHOOK3",
+  "MONTHLY_CAP",
+  "MONTHLY_CAP2",
+  "OTD_CARD",
+  "ROUND_ALBUM",
+  "SELF_URL",
+  "SHAPELESS_CONN",
+  "SHAPELESS_DAILY",
+  "SHAPELESS_ON",
+  "TABLE_V2",
+  "TABLE_V2_CRON",
+  "WOOP_ACCOUNT",
+  "WOOP_ON",
+  "WOOP_PROJECT",
+  "ZERNIO_ACCOUNT",
+  "ZERNIO_DAILY",
+  "ZERNIO_ON"
+ ],
+ "secret_names": [
+  "BUFFER_KEY",
+  "BULLETIN_TOKEN",
+  "HERMOSO_KEY",
+  "QUOTA_KEY",
+  "SHAPELESS_KEY",
+  "TAGS_KEY",
+  "VOICE_TOKEN",
+  "WOOP_KEY",
+  "ZERNIO_KEY"
+ ],
+ "kv": [
+  "STATE"
+ ],
+ "do": [
+  "QUOTA"
+ ],
+ "services": [
+  "VOICE"
+ ],
+ "d1": [],
+ "queues": [],
+ "ai": [],
+ "total_bindings": 55,
+ "toml_path": "/home/hatch/workspace/kahwa-project/live-sync/kahwa-goalbot/wrangler.toml",
+ "carryover": {
+  "migrations": 0,
+  "queue_consumers": 0,
+  "d1_names": []
+ },
+ "local_toml_used": "kahwa-goalbot/wrangler.toml"
+}

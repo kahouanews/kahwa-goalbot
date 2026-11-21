@@ -1,0 +1,157 @@
+// Brazil Série A both-big test (owner 2026-11-20, Momo: new leagues — only
+// high-viewership matches; league matches post ONLY if BOTH teams are big).
+// Gate: isBraDomestic() keys on (league string + actor) — "Serie A" alone is
+// ambiguous with Italy, so the league branch needs actor "brasil*" (must-cover
+// carries the distinct string "Brazilian Serie A", so it needs no actor check).
+// Allowlist: the brasil actor carries ~43% youth/regional noise — only Série A
+// (+ senior Copa do Brasil) posts from that actor. One-big posts NOTHING, not
+// even FT (gate sits above the FT exception). Cup final = always is STEP 2
+// (not implemented — feed carries no round info). Other cup rounds (v1): big-vs-big.
+// Manual path: actor "manual" + league "Serie A" is NOT caught by the Brazil gate
+// (documented — a manual Brazil post must carry actor "brasil" or league
+// "Brazilian Serie A"); it is labelled Italian, like today.
+// Kickoffs (koGatePass): Brazil needs BOTH teams big too — tested directly below.
+// Lineups: Brazil clubs are not in POP_TEAMS, so lineupRun skips Brazil in v1
+// (same as Saudi — no lineup posts).
+import { toArabic, koGatePass } from "/home/hatch/workspace/kahwa-project/live-sync/kahwa-goalbot/worker.js";
+
+let pass = 0, fail = 0;
+const check = (name, cond, extra = "") => {
+  if (cond) { pass++; console.log("PASS", name); }
+  else { fail++; console.log("FAIL", name, extra); }
+};
+const BRA = "brasil.goalbot.dev";
+const SER = "seriea.goalbot.dev";
+const MC = "mustcover"; // FotMob/must-cover path carries actor "mustcover"
+const MAN = "manual";
+
+// 1. Both-big goal, feed actor — MUST post
+const g0 = "GOAL! 32' — H. Barbosa scores for Flamengo. Flamengo 1–0 Palmeiras. Serie A";
+const ar0 = await toArabic(g0, BRA);
+check("Flamengo–Palmeiras goal posts (both big)", ar0 !== null && ar0.startsWith("⚽") && ar0.includes("فلامنغو") && ar0.includes("بالميراس"), "got: " + (ar0 || "null").slice(0, 80));
+
+// 2. Both-big goal, Santos–Corinthians — MUST post (Neymar's Santos)
+const g1 = "GOAL! 55' — Neymar scores for Santos. Santos 1–0 Corinthians. Serie A";
+const ar1 = await toArabic(g1, BRA);
+check("Santos–Corinthians goal posts (both big)", ar1 !== null && ar1.startsWith("⚽") && ar1.includes("سانتوس") && ar1.includes("كورينثيانز"), "got: " + (ar1 || "null").slice(0, 80));
+
+// 3. Both-big FT — MUST post (Internacional is NOT in the Big 8 — cut at ~7M
+// followers — so Vasco–Internacional is one-big and must NOT post; see case 3b)
+const ft0 = "🏁 FULLTIME — Vasco da Gama 2–1 Gremio. Serie A";
+const arFt0 = await toArabic(ft0, BRA);
+check("Vasco–Gremio FT posts (both big)", arFt0 !== null && arFt0.startsWith("🏁") && arFt0.includes("فاسكو دا غاما"), "got: " + (arFt0 || "null").slice(0, 60));
+
+// 3b. Vasco–Internacional FT — one-big (Internacional below the Big-8 cut) — suppressed
+const ft0b = "🏁 FULLTIME — Vasco da Gama 2–1 Internacional. Serie A";
+const arFt0b = await toArabic(ft0b, BRA);
+check("Vasco–Internacional FT suppressed (Internacional not big)", arFt0b === null, "got: " + (arFt0b || "").slice(0, 60));
+
+// 4. Variant spellings (unaccented) — MUST post
+const g2 = "GOAL! 70' — A. Patrick scores for Sao Paulo. Sao Paulo 1–0 Gremio. Serie A";
+const ar2 = await toArabic(g2, BRA);
+check("Sao Paulo–Gremio goal posts (unaccented variants)", ar2 !== null && ar2.startsWith("⚽") && ar2.includes("ساو باولو") && ar2.includes("غريميو"), "got: " + (ar2 || "null").slice(0, 80));
+
+// 5. Atlético Mineiro–Flamengo FT, accented — MUST post
+const ft1 = "🏁 FULLTIME — Atlético Mineiro 1–1 Flamengo. Serie A";
+const arFt1 = await toArabic(ft1, BRA);
+check("Atlético Mineiro–Flamengo FT posts (both big)", arFt1 !== null && arFt1.startsWith("🏁") && arFt1.includes("أتلتيكو مينيرو"), "got: " + (arFt1 || "null").slice(0, 60));
+
+// 6. Label check: brasil actor + "Serie A" → الدوري البرازيلي (not Italian)
+check("brasil Serie A labelled Brazilian league", ar0 !== null && ar0.includes("الدوري البرازيلي"), "got: " + (ar0 || "null").slice(0, 200));
+
+// 7. Must-cover path (actor "mustcover", LG_EN string) both-big — MUST post
+const g3 = "GOAL! 23' — G. Barbosa scores for Flamengo. Flamengo 1–0 Santos. Brazilian Serie A";
+const ar3 = await toArabic(g3, MC);
+check("must-cover Flamengo–Santos goal posts (both big)", ar3 !== null && ar3.startsWith("⚽") && ar3.includes("الدوري البرازيلي"), "got: " + (ar3 || "null").slice(0, 80));
+
+// 8. Senior Copa do Brasil, both big — MUST post
+const g4 = "GOAL! 44' — R. Veiga scores for Palmeiras. Palmeiras 1–0 Corinthians. Copa do Brasil";
+const ar4 = await toArabic(g4, BRA);
+check("Copa do Brasil Palmeiras–Corinthians posts (both big)", ar4 !== null && ar4.startsWith("⚽") && ar4.includes("كأس البرازيل"), "got: " + (ar4 || "null").slice(0, 80));
+
+// 9. One-big goal — must be suppressed (Momo's strict rule)
+const g5 = "GOAL! 30' — G. Barbosa scores for Flamengo. Flamengo 1–0 Bahia. Serie A";
+const ar5 = await toArabic(g5, BRA);
+check("Flamengo–Bahia goal suppressed (one big)", ar5 === null, "got: " + (ar5 || "").slice(0, 60));
+
+// 10. One-big FT — must be suppressed too (gate is above the FT exception)
+const ft2 = "🏁 FULLTIME — Corinthians 2–0 Mirassol. Serie A";
+const arFt2 = await toArabic(ft2, BRA);
+check("Corinthians–Mirassol FT suppressed (one big)", arFt2 === null, "got: " + (arFt2 || "").slice(0, 60));
+
+// 11. Zero-big goal — must be suppressed
+const g6 = "GOAL! 61' — E. Santos scores for Vitoria. Vitoria 2–1 RB Bragantino. Serie A";
+const ar6 = await toArabic(g6, BRA);
+check("Vitoria–RB Bragantino goal suppressed (0 big)", ar6 === null, "got: " + (ar6 || "").slice(0, 60));
+
+// 12. Zero-big FT — must be suppressed
+const ft3 = "🏁 FULLTIME — Mirassol 1–0 Athletico-PR. Serie A";
+const arFt3 = await toArabic(ft3, BRA);
+check("Mirassol–Athletico-PR FT suppressed (0 big)", arFt3 === null, "got: " + (arFt3 || "").slice(0, 60));
+
+// 13. Youth goal — must be suppressed
+const g7 = "GOAL! 20' — K. Endrick scores for Palmeiras U20. Palmeiras U20 1–0 Sao Paulo U20. Serie A";
+const ar7 = await toArabic(g7, BRA);
+check("Palmeiras U20–Sao Paulo U20 goal suppressed (youth)", ar7 === null, "got: " + (ar7 || "").slice(0, 60));
+
+// 14. Youth FT (allowlist: not Série A senior) — must be suppressed
+const ft4 = "🏁 FULLTIME — Madureira U20 1–0 Bangu U20. Carioca U20";
+const arFt4 = await toArabic(ft4, BRA);
+check("Madureira U20–Bangu U20 FT suppressed (youth league)", arFt4 === null, "got: " + (arFt4 || "").slice(0, 60));
+
+// 15. Regional league FT (allowlist) — must be suppressed
+const ft5 = "🏁 FULLTIME — Santa Cruz 2–1 Nautico. Pernambucano - 1";
+const arFt5 = await toArabic(ft5, BRA);
+check("Pernambucano FT suppressed (regional)", arFt5 === null, "got: " + (arFt5 || "").slice(0, 60));
+
+// 16. Regional league goal (allowlist) — must be suppressed
+const g8 = "GOAL! 15' — J. Silva scores for Madureira. Madureira 1–0 Bangu. Carioca B2";
+const ar8 = await toArabic(g8, BRA);
+check("Carioca B2 goal suppressed (regional)", ar8 === null, "got: " + (ar8 || "").slice(0, 60));
+
+// 17. Copa do Brasil U20 (exact-match cup regex) — must be suppressed
+const ft6 = "🏁 FULLTIME — Flamengo U20 2–0 Palmeiras U20. Copa do Brasil U20";
+const arFt6 = await toArabic(ft6, BRA);
+check("Copa do Brasil U20 FT suppressed (youth cup)", arFt6 === null, "got: " + (arFt6 || "").slice(0, 60));
+
+// 18. Senior Copa do Brasil one-big — must be suppressed
+const g9 = "GOAL! 71' — G. Barbosa scores for Flamengo. Flamengo 1–0 Bahia. Copa do Brasil";
+const ar9 = await toArabic(g9, BRA);
+check("Copa do Brasil Flamengo–Bahia suppressed (one big)", ar9 === null, "got: " + (ar9 || "").slice(0, 60));
+
+// 19. Must-cover one-big — must be suppressed
+const g10 = "GOAL! 23' — G. Barbosa scores for Flamengo. Flamengo 1–0 Bahia. Brazilian Serie A";
+const ar10 = await toArabic(g10, MC);
+check("must-cover Flamengo–Bahia suppressed (one big)", ar10 === null, "got: " + (ar10 || "").slice(0, 60));
+
+// 20. ITALY CONTROL: seriea actor "Serie A" both-big posts, labelled Italian (unchanged)
+const gi = "GOAL! 10' — L. Martinez scores for Inter. Inter 1–0 Juventus. Serie A";
+const ari = await toArabic(gi, SER);
+check("Italy Inter–Juventus posts, labelled Italian", ari !== null && ari.startsWith("⚽") && ari.includes("الدوري الإيطالي"), "got: " + (ari || "null").slice(0, 80));
+
+// 21. ITALY CONTROL: seriea actor one-big posts (Italy's rule unchanged — one-big posts)
+const gi2 = "GOAL! 10' — L. Martinez scores for Inter. Inter 1–0 Lecce. Serie A";
+const ari2 = await toArabic(gi2, SER);
+check("Italy Inter–Lecce posts (one-big, rule unchanged)", ari2 !== null && ari2.startsWith("⚽"), "got: " + (ari2 || "null").slice(0, 60));
+
+// 22. MANUAL CONTROL (documented): manual actor + "Serie A" is NOT caught by the
+// Brazil gate — it posts as Italian, like today. A manual Brazil post must carry
+// actor "brasil" or league "Brazilian Serie A".
+const gm = "GOAL! 10' — L. Martinez scores for Inter. Inter 1–0 Lecce. Serie A";
+const arm = await toArabic(gm, MAN);
+check("manual Serie A posts as Italian (documented, unchanged)", arm !== null && arm.includes("الدوري الإيطالي"), "got: " + (arm || "null").slice(0, 80));
+
+// 23. KICKOFF gate: Brazil both-big kickoff passes
+const ko0 = koGatePass({ home: "Flamengo", away: "Palmeiras" }, "Brazilian Serie A");
+check("kickoff Flamengo–Palmeiras passes (both big)", ko0 === "", "got: " + ko0);
+
+// 24. KICKOFF gate: Brazil one-big kickoff blocked
+const ko1 = koGatePass({ home: "Flamengo", away: "Bahia" }, "Brazilian Serie A");
+check("kickoff Flamengo–Bahia blocked (one big)", ko1 === "brazil", "got: " + ko1);
+
+// 25. KICKOFF gate: Italy unaffected
+const ko2 = koGatePass({ home: "Inter", away: "Lecce" }, "Italian Serie A");
+check("kickoff Inter–Lecce passes (Italy unchanged)", ko2 === "", "got: " + ko2);
+
+console.log(`\n${pass} passed, ${fail} failed`);
+process.exit(fail ? 1 : 0);

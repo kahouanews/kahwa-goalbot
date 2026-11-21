@@ -1,0 +1,121 @@
+// test-verify-goal.mjs — pre-publish goal verifier (2026-11-20, Sétif false goal).
+// Pure decision tests use canned FotMob matchDetails JSON (no live calls); the
+// end-to-end tests stub global fetch (bundle + details). Run: node test-verify-goal.mjs
+import { verifyFeedGoal, verifyGoalDecide, parseScore } from "./worker.js";
+
+let pass = 0, fail = 0;
+const check = (name, got, want) => {
+  const ok = got.v === want.v && (want.why === undefined || got.why === want.why);
+  if (ok) { pass++; console.log("  PASS", name, "->", got.v, got.why); }
+  else { fail++; console.log("  FAIL", name, "-> got", JSON.stringify(got), "want", JSON.stringify(want)); }
+};
+
+// --- Canned FotMob matchDetails for ES Sétif vs US Biskra (match 5989885), as fetched live 20 Nov 2026 ---
+// Events carry PRE-goal homeScore/awayScore (32' Belkhadem pre [0,0] -> post [0,1];
+// 55' Zerrouki pre [0,1] -> post [1,1]). There is NO newScore field.
+const goalEv = (time, isHome, player, hs, as, extra = {}) => ({
+  time, timeStr: time, type: "Goal", isHome, player: { id: 1, name: player },
+  homeScore: hs, awayScore: as, ...extra,
+});
+const setifDet = (clockShort, finished = false, events = null) => ({
+  header: {
+    status: { finished, started: true, ongoing: !finished, liveTime: { short: clockShort, long: "", maxTime: 90 } },
+    teams: [{ name: "ES Setif", score: events ? events.filter((g) => g.isHome).length : 0 },
+             { name: "US Biskra", score: events ? events.filter((g) => !g.isHome).length : 0 }],
+  },
+  content: { matchFacts: { events: { events: events ?? [
+    goalEv(32, false, "Mohammed Belkhadem", 0, 0),
+    goalEv(55, true, "Merouane Zerrouki", 0, 1),
+  ] } } },
+});
+const scSetif = parseScore("GOAL! 9' — S. Akkal scores for ES Setif. ES Setif 1–0 US Biskra. Ligue 1");
+const scBiskra = parseScore("M. Belkhadem 32' — Goal for US Biskra. ES Setif 0–1 US Biskra. Ligue 1");
+
+console.log("== verifyGoalDecide (pure, canned details) ==");
+// 1. Sétif case verbatim: claimed 9' Sétif goal 1-0, checked at 54' -> contradicted (P1: the
+//    32' Biskra goal's pre-score [0,0] is below the claimed post-goal score [1,0]).
+check("setif-false-goal-P1", verifyGoalDecide(setifDet("54'"), scSetif, 9, "ES Setif"), { v: "contradicted", why: "P1-arithmetic" });
+// 2. True goal: claimed 32' Belkhadem Biskra 0-1, same details, clock 54' -> confirmed (C1).
+check("biskra-true-goal-C1", verifyGoalDecide(setifDet("54'"), scBiskra, 32, "US Biskra"), { v: "confirmed", why: "C1-minute-team" });
+// 3. Too early: claimed 9' goal, clock 10', no goals yet -> posts (C2, clock < min+10).
+check("too-early-posts", verifyGoalDecide(setifDet("10'", false, []), scSetif, 9, "ES Setif"), { v: "confirmed", why: "C2-arithmetic" });
+// 4. FotMob down (null details) -> unknown, posts.
+check("fotmob-down-unknown", verifyGoalDecide(null, scSetif, 9, "ES Setif"), { v: "unknown", why: "U1-fotmob-down" });
+// 5. Minute ±1: claimed 33' Belkhadem vs FotMob 32' -> confirmed.
+check("minute-plus-one", verifyGoalDecide(setifDet("54'"), scBiskra, 33, "US Biskra"), { v: "confirmed", why: "C1-minute-team" });
+// 6. Own goal: FotMob event is an OG credited to Sétif (isHome true), player name differs
+//    from the feed's OG player -> confirmed (names are never compared).
+check("own-goal-credited", verifyGoalDecide(setifDet("70'", false, [
+  goalEv(32, false, "Mohammed Belkhadem", 0, 0),
+  goalEv(55, true, "Some Defender", 0, 1, { ownGoal: true }),
+]), scSetif, 55, "ES Setif"), { v: "confirmed", why: "C1-minute-team" });
+// 7. Same-minute two goals: both sides score at 32'; a 32' home claim matches the home one.
+check("same-minute-two-goals", verifyGoalDecide(setifDet("54'", false, [
+  goalEv(32, false, "Mohammed Belkhadem", 0, 0),
+  goalEv(32, true, "Merouane Zerrouki", 0, 1),
+]), scSetif, 32, "ES Setif"), { v: "confirmed", why: "C1-minute-team" });
+// 8. Finished match: final 0-1, claimed home goal 1-0 at 9' -> contradicted (P2).
+check("finished-contradiction-P2", verifyGoalDecide(setifDet("FT", true, [
+  goalEv(32, false, "Mohammed Belkhadem", 0, 0),
+]), scSetif, 9, "ES Setif"), { v: "contradicted", why: "P2-finished" });
+// 9. Name mismatch only: claimed "S. Akkal" 32' for Biskra vs FotMob "Belkhadem" 32' Biskra
+//    -> confirmed (the name is never compared; the event is).
+check("name-mismatch-only", verifyGoalDecide(setifDet("54'"), scBiskra, 32, "US Biskra"), { v: "confirmed", why: "C1-minute-team" });
+// 10. S1 standalone: no goals at all in FotMob, clock 54', claimed 9' Sétif goal -> contradicted.
+check("absence-plus-clock-S1", verifyGoalDecide(setifDet("54'", false, []), scSetif, 9, "ES Setif"), { v: "contradicted", why: "S1-absence-clock" });
+// 11. Real goal with a stale scoreline is NOT dropped by S2: FotMob has the Sétif 9' goal
+//     AND a Biskra goal at 5' the feed's score line missed (reconstructed 1-1 != claimed 1-0)
+//     -> confirmed (C1 wins; S2 is guarded by !hasMatch).
+check("stale-scoreline-not-dropped", verifyGoalDecide(setifDet("54'", false, [
+  goalEv(5, false, "Mohammed Belkhadem", 0, 0),
+  goalEv(9, true, "Merouane Zerrouki", 0, 1),
+]), scSetif, 9, "ES Setif"), { v: "confirmed", why: "C1-minute-team" });
+// 12. Swapped orientation: FotMob's home is Biskra (header teams reversed, isHome flipped);
+//     claimed 32' Belkhadem Biskra still confirms.
+const swapped = setifDet("54'");
+swapped.header.teams = [{ name: "US Biskra", score: 1 }, { name: "ES Setif", score: 1 }];
+swapped.content.matchFacts.events.events = [
+  goalEv(32, true, "Mohammed Belkhadem", 0, 0),   // isHome=true here means Biskra (FotMob home)
+  goalEv(55, false, "Merouane Zerrouki", 1, 0),   // pre [1,0] in FotMob orientation = [0,1] in sc orientation
+];
+check("swapped-orientation", verifyGoalDecide(swapped, scBiskra, 32, "US Biskra"), { v: "confirmed", why: "C1-minute-team" });
+// 13. P1 with a later goal for the SAME team: claimed 9' Sétif 1-0; FotMob's 20' Sétif goal
+//     has pre-score [0,0] -> the 9' goal cannot have existed -> contradicted.
+check("later-same-team-goal-P1", verifyGoalDecide(setifDet("54'", false, [
+  goalEv(20, true, "Merouane Zerrouki", 0, 0),
+]), scSetif, 9, "ES Setif"), { v: "contradicted", why: "P1-arithmetic" });
+// 14. Clock from events when liveTime is absent (e.g. "HT"): the fallback clock is the latest
+//     event minute (55). The 55' Sétif goal's pre-score [1,0] is CONSISTENT with the claimed
+//     9' goal (P1 does not fire), but no FotMob goal sits at 9'±1 and the clock is past 9+10,
+//     so S1 fires — proving the events-fallback clock is used.
+const noClock = setifDet("", false, [goalEv(55, true, "Merouane Zerrouki", 1, 0)]);
+noClock.header.status.liveTime = {};
+check("clock-from-events", verifyGoalDecide(noClock, scSetif, 9, "ES Setif"), { v: "contradicted", why: "S1-absence-clock" });
+
+// --- End-to-end verifyFeedGoal with stubbed fetch (bundle + details) ---
+console.log("== verifyFeedGoal (stubbed fetch) ==");
+const bundle = { leagues: [{ name: "Ligue 1", ccode: "ALG", matches: [
+  { id: 5989885, home: { name: "ES Setif" }, away: { name: "US Biskra" }, status: { started: true, finished: false } },
+] }] };
+const realFetch = globalThis.fetch;
+globalThis.fetch = async (url) => {
+  if (String(url).includes("matches?date=")) return { ok: true, json: async () => bundle };
+  if (String(url).includes("matchDetails?matchId=5989885")) return { ok: true, json: async () => setifDet("54'") };
+  return { ok: false, json: async () => null };
+};
+const envStub = {};
+check("e2e-setif-dropped", await verifyFeedGoal(envStub, scSetif, 9, "ES Setif"), { v: "contradicted", why: "P1-arithmetic" });
+check("e2e-biskra-confirmed", await verifyFeedGoal(envStub, scBiskra, 32, "US Biskra"), { v: "confirmed", why: "C1-minute-team" });
+// No match in the bundle -> unknown, posts (U1-no-match).
+globalThis.fetch = async (url) => {
+  if (String(url).includes("matches?date=")) return { ok: true, json: async () => ({ leagues: [] }) };
+  return { ok: false, json: async () => null };
+};
+check("e2e-no-match-unknown", await verifyFeedGoal({}, scSetif, 9, "ES Setif"), { v: "unknown", why: "U1-no-match" });
+// FotMob down entirely -> unknown, posts.
+globalThis.fetch = async () => { throw new Error("down"); };
+check("e2e-fotmob-down-unknown", await verifyFeedGoal({}, scSetif, 9, "ES Setif"), { v: "unknown", why: "U1-no-match" });
+globalThis.fetch = realFetch;
+
+console.log(`\n${pass} passed, ${fail} failed`);
+process.exit(fail ? 1 : 0);

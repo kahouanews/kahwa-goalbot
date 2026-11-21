@@ -1,0 +1,289 @@
+{
+ "result": {
+  "placement": {},
+  "compatibility_date": "2025-10-01",
+  "compatibility_flags": [],
+  "usage_model": "standard",
+  "tags": [],
+  "tail_consumers": [],
+  "logpush": false,
+  "annotations": {
+   "workers/triggered_by": "version_upload"
+  },
+  "bindings": [
+   {
+    "name": "AP_OVERFLOW",
+    "text": "false",
+    "type": "plain_text"
+   },
+   {
+    "name": "AP_WEBHOOK",
+    "text": "https://cloud.activepieces.com/api/v1/webhooks/ykuVqQRUO10wye1zEZxHw",
+    "type": "plain_text"
+   },
+   {
+    "name": "ASIAN_CUP",
+    "text": "true",
+    "type": "plain_text"
+   },
+   {
+    "name": "ASIAN_CUP_UAE",
+    "text": "true",
+    "type": "plain_text"
+   },
+   {
+    "name": "BUFFER_CHANNEL",
+    "text": "6adf24302f1f5ed648d6e3a0",
+    "type": "plain_text"
+   },
+   {
+    "name": "BUFFER_DAILY",
+    "text": "95",
+    "type": "plain_text"
+   },
+   {
+    "name": "BUFFER_KEY",
+    "type": "secret_text"
+   },
+   {
+    "name": "BUFFER_ON",
+    "text": "true",
+    "type": "plain_text"
+   },
+   {
+    "name": "BULLETIN_TOKEN",
+    "text": "fa5e45fa2bdf63f43e151446a0c6dedf80cb2b071e742013582de4afdcbc2e22",
+    "type": "plain_text"
+   },
+   {
+    "name": "CAL_ALBUM",
+    "text": "true",
+    "type": "plain_text"
+   },
+   {
+    "name": "CAP_TIERS",
+    "text": "true",
+    "type": "plain_text"
+   },
+   {
+    "name": "CUPS_X",
+    "text": "true",
+    "type": "plain_text"
+   },
+   {
+    "name": "CX_OFF",
+    "text": "",
+    "type": "plain_text"
+   },
+   {
+    "name": "DAILY_CAP",
+    "text": "45",
+    "type": "plain_text"
+   },
+   {
+    "name": "ENABLED",
+    "text": "true",
+    "type": "plain_text"
+   },
+   {
+    "name": "ENABLED2",
+    "text": "true",
+    "type": "plain_text"
+   },
+   {
+    "name": "FAILOVER_SHADOW",
+    "text": "true",
+    "type": "plain_text"
+   },
+   {
+    "name": "FB_CAP",
+    "text": "50",
+    "type": "plain_text"
+   },
+   {
+    "name": "FEED_PLAN",
+    "text": "shadow",
+    "type": "plain_text"
+   },
+   {
+    "name": "FIXTURES_CARD",
+    "text": "false",
+    "type": "plain_text"
+   },
+   {
+    "name": "HERMOSO_KEY",
+    "type": "secret_text"
+   },
+   {
+    "name": "HERMOSO_ON",
+    "text": "true",
+    "type": "plain_text"
+   },
+   {
+    "name": "HERMOSO_PAGE",
+    "text": "1376897938841799",
+    "type": "plain_text"
+   },
+   {
+    "name": "HIGHLIGHTS",
+    "text": "false",
+    "type": "plain_text"
+   },
+   {
+    "name": "KO_MERGE",
+    "text": "true",
+    "type": "plain_text"
+   },
+   {
+    "name": "LIVE_URL",
+    "text": "https://kahwa-goalbot.tffhjhfxdguu.workers.dev",
+    "type": "plain_text"
+   },
+   {
+    "name": "MAKE_VIDEO",
+    "text": "https://hook.eu1.make.com/x5jwgnsq6w4qa6s9g386lwwfz7vfbwl3",
+    "type": "plain_text"
+   },
+   {
+    "name": "MAKE_WEBHOOK",
+    "text": "https://hook.eu1.make.com/x5jwgnsq6w4qa6s9g386lwwfz7vfbwl3",
+    "type": "plain_text"
+   },
+   {
+    "name": "MAKE_WEBHOOK2",
+    "text": "https://hook.eu1.make.com/x5jwgnsq6w4qa6s9g386lwwfz7vfbwl3",
+    "type": "plain_text"
+   },
+   {
+    "name": "MAKE_WEBHOOK3",
+    "text": "https://hook.eu1.make.com/x5jwgnsq6w4qa6s9g386lwwfz7vfbwl3",
+    "type": "plain_text"
+   },
+   {
+    "name": "MONTHLY_CAP",
+    "text": "445",
+    "type": "plain_text"
+   },
+   {
+    "name": "MONTHLY_CAP2",
+    "text": "450",
+    "type": "plain_text"
+   },
+   {
+    "name": "OTD_CARD",
+    "text": "false",
+    "type": "plain_text"
+   },
+   {
+    "class_name": "QuotaDO",
+    "name": "QUOTA",
+    "namespace_id": "b9aaea0bc103433da506b39b650a2ea4",
+    "type": "durable_object_namespace"
+   },
+   {
+    "name": "QUOTA_KEY",
+    "type": "secret_text"
+   },
+   {
+    "name": "ROUND_ALBUM",
+    "text": "true",
+    "type": "plain_text"
+   },
+   {
+    "name": "SELF_URL",
+    "text": "https://kahwa-goalbot.tffhjhfxdguu.workers.dev",
+    "type": "plain_text"
+   },
+   {
+    "name": "SHAPELESS_CONN",
+    "text": "156f60a5-0199-483a-9dba-3d399b14c51d",
+    "type": "plain_text"
+   },
+   {
+    "name": "SHAPELESS_DAILY",
+    "text": "10",
+    "type": "plain_text"
+   },
+   {
+    "name": "SHAPELESS_KEY",
+    "type": "secret_text"
+   },
+   {
+    "name": "SHAPELESS_ON",
+    "text": "true",
+    "type": "plain_text"
+   },
+   {
+    "name": "STATE",
+    "namespace_id": "1862b6ee99234e2b961bf6090677069c",
+    "type": "kv_namespace"
+   },
+   {
+    "name": "TABLE_V2",
+    "text": "true",
+    "type": "plain_text"
+   },
+   {
+    "name": "TABLE_V2_CRON",
+    "text": "slot",
+    "type": "plain_text"
+   },
+   {
+    "name": "TAGS_KEY",
+    "type": "secret_text"
+   },
+   {
+    "environment": "production",
+    "name": "VOICE",
+    "service": "kahwa-voice",
+    "type": "service"
+   },
+   {
+    "name": "VOICE_TOKEN",
+    "text": "KxfUYM2mPMyzu606Tm_JkvG4s6Mdf17Je88d3RXX3zbKDt6lGLJY2wK0Cu4GkUFB",
+    "type": "plain_text"
+   },
+   {
+    "name": "WOOP_ACCOUNT",
+    "text": "188444449943060480",
+    "type": "plain_text"
+   },
+   {
+    "name": "WOOP_KEY",
+    "type": "secret_text"
+   },
+   {
+    "name": "WOOP_ON",
+    "text": "true",
+    "type": "plain_text"
+   },
+   {
+    "name": "WOOP_PROJECT",
+    "text": "188444136934735872",
+    "type": "plain_text"
+   },
+   {
+    "name": "ZERNIO_ACCOUNT",
+    "text": "6adfe7ed36dd6c3b8548414a",
+    "type": "plain_text"
+   },
+   {
+    "name": "ZERNIO_DAILY",
+    "text": "95",
+    "type": "plain_text"
+   },
+   {
+    "name": "ZERNIO_KEY",
+    "type": "secret_text"
+   },
+   {
+    "name": "ZERNIO_ON",
+    "text": "true",
+    "type": "plain_text"
+   }
+  ]
+ },
+ "success": true,
+ "errors": [],
+ "messages": []
+}
