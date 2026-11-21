@@ -730,6 +730,153 @@ async function verifyFeedFt(env, sc, actor) { // {v, why, mid} — FT verificati
     return { ...d, mid };
   } catch { return { v: "unknown", why: "U1-error", mid: null }; }
 }
+// ===== API-Football second verifier (2026-11-21, Momo "اربطو") =====
+// EGY_BIG3 goals get a second opinion from API-Football (Egypt PL league 233,
+// CAF Champions League 12 — ids verified live 21 Nov 2026; connector doc:
+// ~/workspace/custom-connectors/custom.api-football/CONNECTOR.md).
+// Design (research verdict 2026-11-20 §5 + extras item 41): ONE
+// GET /fixtures/events call per goal confirms scorer + minute, AFTER the
+// primary source (FotMob) reports it. The goalbot knows the FotMob fixture;
+// API-Football needs its own fixture id, resolved via GET /fixtures?league=
+// &season=2026&date=<today> matching both teams (at most 2 calls per
+// verification; budget 100/day). FAIL OPEN unless PROVEN false: a post is
+// blocked ONLY when API-Football positively shows no such goal at that minute
+// or a contradictory final score. The EVENT is verified (minute + team +
+// score) — never the player NAME alone (transliteration differs between
+// sources). The key lives in env.API_FOOTBALL_KEY; when it is absent (or the
+// API errors, or the account is suspended) verification SKIPS and the goal
+// posts exactly as today. Free-plan limits (verified live): no last/next
+// parameters, dates only in a narrow window around today — same-day
+// verification fits. NOTE 2026-11-21 ~20:20 CET: the tffh API-Football
+// account was SUSPENDED by API-Sports less than an hour after creation
+// (/status returns errors.access "Your account is suspended") — until the
+// owner checks dashboard.api-football.com, every call returns unknown and
+// the hook is dormant by design.
+const AF_BASE = "https://v3.football.api-sports.io";
+const AF_SEASON = 2026;
+const AF_LEAGUE = { "egy.1": 233, "caf.champions": 12 }; // bot lg key -> API-Football league id
+const AF_CAP = 8; // verifications per tick (run__0 and mustCoverTick each)
+const AF_TIMEOUT_MS = 8000;
+// Alias map for FotMob/feed spellings -> API-Football spellings, as
+// teamKey-normalized keys (both directions). Primary matching is teamKey
+// equality; aliases cover only true divergences. NOT live-verified: the
+// /teams call failed (account suspended) before it returned names. An alias
+// can only ever ADD a fixture match, and the events decision still needs a
+// goal at min±1 for the claimed team — a wrong alias yields "unknown"
+// (fail open), never a drop.
+const AF_ALIAS = {
+  "national bank": "national bank of egypt", "national bank of egypt": "national bank",
+  "el mokawloon": "arab contractors", "arab contractors": "el mokawloon",
+};
+function afTrueMin(e) { return (+e?.time?.elapsed || 0) + (+e?.time?.extra || 0); } // stoppage: elapsed 90 + extra 4 -> 94 (same true-minute rule as goalMin)
+function afIsGoal(e) { return !!e && e.type === "Goal" && (e.detail === "Normal Goal" || e.detail === "Penalty"); } // "Missed Penalty" is type Goal but NOT a goal; "Own Goal" attribution differs across sources — never used to confirm or contradict
+function afGoalDecide(events, fixture, sc, min, team) { // PURE decision on fetched API-Football data: {v: "confirmed"|"contradicted"|"unknown", why}
+  if (!events || !fixture) return { v: "unknown", why: "U1-af-down" };
+  const goals = events.filter(afIsGoal);
+  const hasOg = events.some((e) => !!e && e.type === "Goal" && e.detail === "Own Goal");
+  const teamK = teamKey(team).k, homeK = teamKey(sc.home).k, awayK = teamKey(sc.away).k;
+  const sideIs = (e, name) => afTeamMatch(e?.team?.name || "", name); // AF team = credited side for Normal Goal / Penalty; alias-aware
+  const hasMatch = goals.some((g) => Math.abs(afTrueMin(g) - min) <= 1 && sideIs(g, team)); // C-AF1: a goal at min ±1 for the claimed team (any scorer name)
+  const hs = +sc.hs || 0, as = +sc.as || 0; // claimed score AFTER the goal
+  // Orient the AF fixture to the claimed score: AF home may be sc.away.
+  const fhName = fixture?.teams?.home?.name || "", faName = fixture?.teams?.away?.name || "";
+  const swapped = afTeamMatch(fhName, sc.away) && afTeamMatch(faName, sc.home);
+  const oriented = (afTeamMatch(fhName, sc.home) && afTeamMatch(faName, sc.away)) || swapped;
+  const fGoals = fixture?.goals || {};
+  // P-AF1: finished match whose final score cannot contain the claimed goal.
+  const finShort = String(fixture?.fixture?.status?.short || "");
+  if (oriented && (finShort === "FT" || finShort === "AET" || finShort === "PEN")) {
+    const fhh = +(swapped ? fGoals.away : fGoals.home), faa = +(swapped ? fGoals.home : fGoals.away);
+    if (!Number.isNaN(fhh) && !Number.isNaN(faa) && (fhh < hs || faa < as)) return { v: "contradicted", why: "P-AF1-finished" };
+  }
+  // S-AF: API-Football has a LATER goal (its feed has processed past the
+  // claimed minute) and no goal at min ±1 for the claimed team, and the
+  // reconstructed score at min disagrees with the claimed score. An own goal
+  // anywhere in the list makes the reconstruction unreliable -> unknown.
+  if (!hasMatch && !hasOg) {
+    const later = goals.some((g) => afTrueMin(g) > min);
+    if (later) {
+      const rh = goals.filter((g) => afTrueMin(g) <= min && sideIs(g, sc.home)).length;
+      const ra = goals.filter((g) => afTrueMin(g) <= min && sideIs(g, sc.away)).length;
+      if (rh !== hs || ra !== as) return { v: "contradicted", why: "S-AF-absence-later" };
+    }
+  }
+  if (hasMatch) return { v: "confirmed", why: "C-AF1-minute-team" };
+  return { v: "unknown", why: "U2-af-too-early" }; // no later event yet: AF may simply not have the goal — fail open
+}
+async function afFetch(env, path) { // parsed JSON or null — every failure is null (fail open). Never throws.
+  try {
+    if (!env || !env.API_FOOTBALL_KEY) return null;
+    const sig = (typeof AbortSignal !== "undefined" && AbortSignal.timeout) ? AbortSignal.timeout(AF_TIMEOUT_MS) : undefined;
+    const r = await fetch(AF_BASE + path, { headers: { "x-apisports-key": env.API_FOOTBALL_KEY, "accept": "application/json" }, ...(sig ? { signal: sig } : {}) });
+    if (!r.ok) return null;
+    return await r.json();
+  } catch { return null; }
+}
+async function afFixtures(env, leagueId, date) { // per-tick cached fixtures array (or null) — env is the fresh per-tick wrapper, never shared across ticks
+  try {
+    if (!env.__afFixtures) env.__afFixtures = new Map();
+    const k = leagueId + "|" + date;
+    if (!env.__afFixtures.has(k)) {
+      env.__afFixtures.set(k, (async () => {
+        const j = await afFetch(env, `/fixtures?league=${leagueId}&season=${AF_SEASON}&date=${date}`);
+        if (!j || !Array.isArray(j.response)) return null;
+        return j.response;
+      })());
+    }
+    return await env.__afFixtures.get(k);
+  } catch { return null; }
+}
+function afTeamMatch(a, b) { // teamKey equality, with the alias map both ways
+  const ka = teamKey(a || "").k, kb = teamKey(b || "").k;
+  if (!ka || !kb) return false;
+  if (ka === kb) return true;
+  return AF_ALIAS[ka] === kb || AF_ALIAS[kb] === ka;
+}
+async function afFindFixture(env, leagueId, sc) { // {fixture, date} or null — today, then yesterday (AF date window is today±1)
+  try {
+    const today = ymd(new Date());
+    for (const d of [today, ymdShift(today, -1)]) {
+      const list = await afFixtures(env, leagueId, d);
+      if (!list) continue;
+      for (const f of list) {
+        const fh = f?.teams?.home?.name || "", fa = f?.teams?.away?.name || "";
+        if ((afTeamMatch(fh, sc.home) && afTeamMatch(fa, sc.away)) || (afTeamMatch(fh, sc.away) && afTeamMatch(fa, sc.home))) return { fixture: f, date: d };
+      }
+    }
+  } catch {}
+  return null;
+}
+async function afLeagueForFm(env, sc) { // AF league id for a parsed score, from the FotMob day bundle (per-tick cached — no extra HTTP): 233 Egypt PL, 12 CAF CL, null otherwise
+  try {
+    const hk = teamKey(sc.home).k, ak = teamKey(sc.away).k;
+    if (!hk || !ak) return null;
+    const today = ymd(new Date());
+    for (const d of [today, ymdShift(today, -1)]) {
+      const j = await fmBundleCached(env, d); if (!j) continue;
+      for (const lg of (j.leagues || [])) {
+        const key = fmLgKey(lg.name || "", lg.ccode);
+        if (key !== "egy.1" && key !== "caf.champions") continue;
+        for (const m of (lg.matches || [])) {
+          const mh = teamKey(m.home?.name || "").k, ma = teamKey(m.away?.name || "").k;
+          if ((mh === hk && ma === ak) || (mh === ak && ma === hk)) return AF_LEAGUE[key];
+        }
+      }
+    }
+  } catch {}
+  return null;
+}
+async function verifyAfGoal(env, sc, min, team, leagueId) { // {v, why} — v "skip" when no key (caller logs af_skip, posts as today); every API failure is "unknown" (fail open)
+  if (!env || !env.API_FOOTBALL_KEY) return { v: "skip", why: "af-no-key" };
+  try {
+    const found = await afFindFixture(env, leagueId, sc);
+    if (!found) return { v: "unknown", why: "U1-af-nofixture" };
+    const j = await afFetch(env, `/fixtures/events?fixture=${found.fixture?.fixture?.id}`);
+    if (!j || !Array.isArray(j.response)) return { v: "unknown", why: "U1-af-error" };
+    if (j.errors && Object.keys(j.errors).length) return { v: "unknown", why: "U1-af-error" }; // plan / access (incl. suspended account) / rate-limit errors
+    return afGoalDecide(j.response, found.fixture, sc, min, team);
+  } catch { return { v: "unknown", why: "U1-af-error" }; }
+}
 // ===== Cup-final detection (STEP 2, owner 2026-11-20 "الجداد فقط") =====
 // A new-league cup final ALWAYS passes, whatever the two teams. The feed
 // carries no round info, so the round is read live from FotMob matchDetails:
@@ -1687,6 +1834,7 @@ async function foEvaluate(env, dry = false) { // evaluate pending events vs the 
 async function run__0(env, dry = false) {
   const out = []; STORY_AFTER = [];
   let verified = 0; // pre-publish goal verifications this tick (cap 8 — see the verify hook below)
+  let afVerified = 0; // API-Football verifications this tick (cap 8 — see the AF hook below)
   let cupFinalChecks = 0; // STEP 2: FotMob final checks this tick (cap 4 — see the cup-final re-run below)
   if (env.STATE.prefetch) await env.STATE.prefetch(ACTORS.map((a) => "last:" + a)); // one DO call for all 13 bots
   for (const actor of ACTORS) {
@@ -1745,6 +1893,31 @@ async function run__0(env, dry = false) {
       verified++;
       const v = await verifyFeedGoal(env, sc0, goalMin(gt.min), gt.team); // 2026-11-21 (class 14): true minute ("90+4" -> 94), not parseInt's 90
       if (v.v === "contradicted") { await guardLog(env, "verify_drop_goal", ar, [actor, v.why]); continue; }
+    }
+  }
+  // 2026-11-21 (API-Football second verifier, Momo "اربطو"): EGY_BIG3 goals get a
+  // second opinion from API-Football (Egypt PL 233, CAF CL 12 — resolved from the
+  // FotMob day bundle, no extra HTTP). Runs AFTER the FotMob hook above, BEFORE
+  // resolve() and BEFORE every dedupe claim (a dropped goal claims nothing and is
+  // never retried — the high-water mark advances past it, blockedAny stays false).
+  // Fail open: only a PROVEN contradiction drops the goal; a missing key, a
+  // mapping miss or any API error posts exactly as today. Skipped in dry mode
+  // (100 req/day budget). Cap 8 verifications/tick; at most 2 AF calls each.
+  if (ar.startsWith("⚽") && !dry && afVerified < AF_CAP) {
+    const firstLine = (p.record?.text || "").split("\n")[0];
+    const sc0 = parseScore(firstLine.replace(/\s\((?!agg)[^)]*\)/g, ""));
+    const gt = goalInfo(firstLine);
+    const ageMin = (Date.now() - Date.parse(p.indexedAt || "")) / 60000;
+    if (sc0 && gt && ageMin < 15) {
+      const afLg = await afLeagueForFm(env, sc0);
+      if (afLg) {
+        afVerified++;
+        const v = await verifyAfGoal(env, sc0, goalMin(gt.min), gt.team, afLg);
+        if (v.v === "skip") await guardLog(env, "af_skip", ar, [actor, v.why]);
+        else if (v.v === "contradicted") { await guardLog(env, "af_drop_goal", ar, [actor, v.why]); continue; }
+        else if (v.v === "unknown") await guardLog(env, "af_unknown", ar, [actor, v.why]);
+        else await guardLog(env, "af_confirmed", ar, [actor, v.why]);
+      }
     }
   }
   // 2026-11-20 RADICAL (Troyes FT): FTs are verified too — an FT whose final
@@ -2899,36 +3072,39 @@ async function hermosoPost(env, text, image = "", video = "", fbType = "post") {
 
 // ===== live health of every publisher (read-only; used by GET /health -> kahwa-watchdog) =====
 async function pubHealth(env) {
-  const T = (ms) => AbortSignal.timeout(ms), out = {};
+  const T = (ms) => AbortSignal.timeout(ms);
   const zid = env.ZERNIO_ACCOUNT || "6adfe7ed36dd6c3b8548414a";
-  try { if (env.ZERNIO_KEY) { // live Meta token probe (does not disconnect anything)
-    const r = await fetch(`https://zernio.com/api/v1/accounts/${zid}/health`, { signal: T(15000), headers: { authorization: "Bearer " + env.ZERNIO_KEY.trim(), "user-agent": "kahwa-goalbot" } });
+  // 2026-11-21: the 3 probes run IN PARALLEL with 2.5 s caps each (was sequential: Zernio-health 15 s, Shapeless 15 s, Hermoso channels 15 s + pages 20 s — one hung upstream stalled GET /health past the watchdog's 12 s cap). Probe logic unchanged, only sequencing + timeouts. 2.5 s (not 5 s): the watchdog re-reads /health after an 8 s wait when an issue is NEW, inside a 15 s publishers budget — a 5 s first read overflows it (5+8+5=18); 2.5 s fits (2.5+8+2.5=13). Healthy upstreams answer in <1 s from the worker (Zernio ~0.9 s, Buffer ~0.4 s measured live), so 2.5 s is still 2.5x+ headroom.
+  const zP = (async () => { try { if (env.ZERNIO_KEY) { // live Meta token probe (does not disconnect anything)
+    const r = await fetch(`https://zernio.com/api/v1/accounts/${zid}/health`, { signal: T(2500), headers: { authorization: "Bearer " + env.ZERNIO_KEY.trim(), "user-agent": "kahwa-goalbot" } });
     const j = await r.json().catch(() => null);
-    out.zernioHealth = { http: r.status, status: j?.status, tokenValid: j?.tokenStatus?.valid, needsRefresh: j?.tokenStatus?.needsRefresh, expiresIn: j?.tokenStatus?.expiresIn, canPost: j?.permissions?.canPost, missing: j?.permissions?.missingRequired, issues: (j?.issues || []).slice(0, 4).map((x) => String(x).slice(0, 200)), cls: classifyFbErr((j?.issues || []).join(" ")) };
-  } else out.zernioHealth = { err: "no key" }; } catch (e) { out.zernioHealth = { err: String(e).slice(0, 200) }; }
-  try { if (env.SHAPELESS_KEY) {
-    const r = await fetch("https://shapelessai.com/api/connections", { signal: T(15000), headers: { authorization: "Bearer " + env.SHAPELESS_KEY.trim(), "user-agent": "kahwa-goalbot" } });
+    return { http: r.status, status: j?.status, tokenValid: j?.tokenStatus?.valid, needsRefresh: j?.tokenStatus?.needsRefresh, expiresIn: j?.tokenStatus?.expiresIn, canPost: j?.permissions?.canPost, missing: j?.permissions?.missingRequired, issues: (j?.issues || []).slice(0, 4).map((x) => String(x).slice(0, 200)), cls: classifyFbErr((j?.issues || []).join(" ")) };
+  } else return { err: "no key" }; } catch (e) { return { err: String(e).slice(0, 200) }; } })();
+  const sP = (async () => { try { if (env.SHAPELESS_KEY) {
+    const r = await fetch("https://shapelessai.com/api/connections", { signal: T(2500), headers: { authorization: "Bearer " + env.SHAPELESS_KEY.trim(), "user-agent": "kahwa-goalbot" } });
     const j = await r.json().catch(() => null);
     const c = (j?.connections || []).find((x) => x.id === (env.SHAPELESS_CONN || "1bdd42a2-94c7-495d-879f-1d15d4355de8"));
     const rc = (Array.isArray(j?.reconnect) ? j.reconnect : []).some((x) => x?.id === c?.id || x?.platform === "facebook_page");
     const notConn = (j?.connect || []).some((x) => x?.platform === "facebook_page");
-    out.shapeless = { http: r.status, conn: c ? { status: c.status, handle: c.handle } : null, reconnect: rc || notConn || (c && c.status !== "active"), err: r.ok ? null : JSON.stringify(j).slice(0, 150) };
-  } else out.shapeless = { err: "no key" }; } catch (e) { out.shapeless = { err: String(e).slice(0, 200) }; }
-  try { if (env.HERMOSO_KEY) {
+    return { http: r.status, conn: c ? { status: c.status, handle: c.handle } : null, reconnect: rc || notConn || (c && c.status !== "active"), err: r.ok ? null : JSON.stringify(j).slice(0, 150) };
+  } else return { err: "no key" }; } catch (e) { return { err: String(e).slice(0, 200) }; } })();
+  const hP = (async () => { try { if (env.HERMOSO_KEY) {
     const H = { authorization: "Bearer " + env.HERMOSO_KEY.trim(), "user-agent": "kahwa-goalbot" };
-    const r = await fetch("https://app.hermoso.ai/v1/channels", { signal: T(15000), headers: H });
+    const r = await fetch("https://app.hermoso.ai/v1/channels", { signal: T(2500), headers: H });
     const j = await r.json().catch(() => null);
     const f = (j?.data || []).find((x) => x.id === "facebook");
-    out.hermoso = { http: r.status, fb: f ? { connected: f.connected, needs_reconnect: f.needs_reconnect, account: f.account } : null, err: r.ok ? null : JSON.stringify(j).slice(0, 150) };
+    const o = { http: r.status, fb: f ? { connected: f.connected, needs_reconnect: f.needs_reconnect, account: f.account } : null, err: r.ok ? null : JSON.stringify(j).slice(0, 150) };
     if (f?.connected) { // live Meta read through Hermoso's token (read budget, no credits)
-      const p = await fetch("https://app.hermoso.ai/v1/tools/list_meta_pages", { method: "POST", signal: T(20000), headers: { ...H, "content-type": "application/json" }, body: "{}" });
+      const p = await fetch("https://app.hermoso.ai/v1/tools/list_meta_pages", { method: "POST", signal: T(2500), headers: { ...H, "content-type": "application/json" }, body: "{}" });
       const pj = await p.json().catch(() => null);
       const pages = pj?.data?.pages || [];
-      out.hermoso.page = { http: p.status, found: pages.some((x) => x.id === (env.HERMOSO_PAGE || "1376897938841799")), err: p.ok ? null : String(pj?.error?.message || JSON.stringify(pj)).slice(0, 200) };
-      out.hermoso.cls = p.ok ? "" : classifyFbErr(out.hermoso.page.err);
+      o.page = { http: p.status, found: pages.some((x) => x.id === (env.HERMOSO_PAGE || "1376897938841799")), err: p.ok ? null : String(pj?.error?.message || JSON.stringify(pj)).slice(0, 200) };
+      o.cls = p.ok ? "" : classifyFbErr(o.page.err);
     }
-  } else out.hermoso = { err: "no key" }; } catch (e) { out.hermoso = { err: String(e).slice(0, 200) }; }
-  return out;
+    return o;
+  } else return { err: "no key" }; } catch (e) { return { err: String(e).slice(0, 200) }; } })();
+  const [zernioHealth, shapeless, hermoso] = await Promise.all([zP, sP, hP]);
+  return { zernioHealth, shapeless, hermoso };
 }
 
 const COOLING = new Set();
@@ -3735,6 +3911,7 @@ function mcGoalScore(g, evsAsc, idx) { // [home, away] AT the goal minute, from 
 // mcgoal:/mcft: keys (STATE.get fast path + claimOnce atomic guard).
 async function mustCoverTick(env, dry = false) {
   const out = [];
+  let afVerifiedMc = 0; // API-Football verifications this tick (cap 8 — see the AF hook in the goals loop below)
   const days = [ymd(new Date(Date.now() - 86400000)), ymd(new Date())];
   if (env.STATE.prefetch) await env.STATE.prefetch(days.map((d) => `mcday:${d}`)); // DO-quota batching (2026-11-19): the day lists in 1 call (was 1 per day)
   for (const day of days) {
@@ -3861,6 +4038,27 @@ async function mustCoverTick(env, dry = false) {
           else raw = `GOAL! ${min}' \u2014 ${player} scores for ${credited}. ${home} ${ghs}\u2013${gas} ${away}. ${lgEn}${pen ? " (pen)" : ""}`;
           const ar = toArabic(raw, "mustcover", { isFinal });
           if (!ar) { out.push({ fmId: rec.fmId, home, away, kind: "goal", idx: i, skip: "gated" }); continue; }
+          // 2026-11-21 (API-Football second verifier, Momo "اربطو"): EGY_BIG3 goals only
+          // (rec.lg egy.1 -> 233, caf.champions -> 12 — the league is already known
+          // here, no bundle scan). Runs AFTER toArabic, BEFORE mcPublish (resolve +
+          // claims happen inside mcPublish). Fail open: only a PROVEN contradiction
+          // drops the goal; a missing key, a mapping miss or any API error posts
+          // exactly as today. Skipped in dry mode (100 req/day budget). Cap 8/tick.
+          // A contradicted goal is marked handled (mcgoal marker set) so it never
+          // retries and never burns API budget — it is proven false, not undecided.
+          if (!dry && afVerifiedMc < AF_CAP && (rec.lg === "egy.1" || rec.lg === "caf.champions")) {
+            afVerifiedMc++;
+            const v = await verifyAfGoal(env, { home, away, hs: ghs, as: gas, league: lgEn }, gMin, credited, AF_LEAGUE[rec.lg]);
+            if (v.v === "contradicted") {
+              await guardLog(env, "af_drop_goal", ar, ["mustcover", v.why]);
+              try { if (env.STATE.putBatched) await env.STATE.putBatched(key, "1", { expirationTtl: 86400 }); else await env.STATE.put(key, "1", { expirationTtl: 86400 }); } catch {}
+              out.push({ fmId: rec.fmId, home, away, kind: "goal", idx: i, min, player, skip: "af-drop" });
+              continue;
+            }
+            if (v.v === "skip") await guardLog(env, "af_skip", ar, ["mustcover", v.why]);
+            else if (v.v === "unknown") await guardLog(env, "af_unknown", ar, ["mustcover", v.why]);
+            else await guardLog(env, "af_confirmed", ar, ["mustcover", v.why]);
+          }
           const posted = await mcPublish(env, ar, "goal", top, ev, key, dry);
           out.push({ fmId: rec.fmId, home, away, kind: "goal", idx: i, min, player, posted: !!posted, ...(posted ? {} : { skip: "publish" }) });
         } catch {}
@@ -5929,15 +6127,22 @@ const GOALBOT = {
     if (new URL(req.url).pathname === "/health") { // 2026-10-27 forever: read-only publisher + state report for kahwa-watchdog (k=QUOTA_KEY)
       const q = new URL(req.url).searchParams;
       if (!env.QUOTA_KEY || (q.get("k") || req.headers.get("x-kahwa-key")) !== env.QUOTA_KEY.trim()) return new Response("no", { status: 403 });
-      const T = (ms) => AbortSignal.timeout(ms), out = { t: new Date().toISOString() }, d = new Date().toISOString().slice(0, 10), mo = d.slice(0, 7);
+      const T = (ms) => AbortSignal.timeout(ms), out = { t: new Date().toISOString() }, d = new Date().toISOString().slice(0, 10), mo = d.slice(0, 7), tH0 = Date.now(), timings = {};
       const J = async (k) => { try { return JSON.parse((await env.STATE.get(k)) || "null"); } catch { return await env.STATE.get(k); } };
-      out.kv = { bok: await env.STATE.get("bok"), zok: await J("zok"), wok: await J("wok"), berr: await J("berr"), zerr: await J("zerr"), werr: await J("werr"), bskip: await env.STATE.get("bskip"), zskip: await env.STATE.get("zskip"), wskip: await env.STATE.get("wskip"), pday: await env.STATE.get("pday:" + d), bday: await env.STATE.get("bday:" + d), zday: await env.STATE.get("zday:" + d), count: await env.STATE.get("count:" + mo), count2: await env.STATE.get("count2:" + mo), guard: (await env.STATE.get("guard:log") || "").slice(0, 300), sok: await J("sok"), serr: await J("serr"), hok: await J("hok"), herr: await J("herr"), sskip: await env.STATE.get("sskip"), hskip: await env.STATE.get("hskip"), sday: await env.STATE.get("sday:" + d), hday: await env.STATE.get("hday:" + d), zokday: await env.STATE.get("zokday:" + d), bokday: await env.STATE.get("bokday:" + d), sokday: await env.STATE.get("sokday:" + d), hokday: await env.STATE.get("hokday:" + d), wokday: await env.STATE.get("wokday:" + d) };
-      try { if (env.BUFFER_KEY) { const r = await fetch("https://api.buffer.com", { method: "POST", signal: T(10000), headers: { "content-type": "application/json", authorization: "Bearer " + env.BUFFER_KEY.trim() }, body: JSON.stringify({ query: `query { channel(input:{id:${JSON.stringify(env.BUFFER_CHANNEL || "6adf24302f1f5ed648d6e3a0")}}) { id isDisconnected isLocked } }` }) }); const j = await r.json().catch(() => null); out.buffer = { http: r.status, ch: j?.data?.channel || null, err: j?.errors ? JSON.stringify(j.errors).slice(0, 200) : null }; } else out.buffer = { err: "no key" }; } catch (e) { out.buffer = { err: String(e).slice(0, 200) }; }
-      try { if (env.ZERNIO_KEY) { const r = await fetch("https://zernio.com/api/v1/accounts", { signal: T(10000), headers: { authorization: "Bearer " + env.ZERNIO_KEY.trim(), "user-agent": "kahwa-goalbot" } }); const j = await r.json().catch(() => null); const a = (j?.accounts || []).find((x) => x._id === (env.ZERNIO_ACCOUNT || "6adfe7ed36dd6c3b8548414a")); out.zernio = { http: r.status, acct: a ? { isActive: a.isActive, enabled: a.enabled, needsReconnection: a.needsReconnection, platformStatus: a.platformStatus, reason: a.platformStatusReason, tokenExpiresAt: a.tokenExpiresAt, rateLimitedUntil: a.rateLimitedUntil } : null }; } else out.zernio = { err: "no key" }; } catch (e) { out.zernio = { err: String(e).slice(0, 200) }; }
-      try { if (env.WOOP_KEY) { const r = await fetch(`https://api.woopsocial.com/v1/social-accounts?projectId=${env.WOOP_PROJECT || "188444136934735872"}`, { signal: T(10000), headers: { authorization: "Bearer " + env.WOOP_KEY.trim(), "user-agent": "kahwa-goalbot" } }); const j = await r.json().catch(() => null); const a = (Array.isArray(j) ? j : j?.data || []).find((x) => x.id === (env.WOOP_ACCOUNT || "188444449943060480")); out.woop = { http: r.status, acct: a ? { status: a.status } : null }; } else out.woop = { err: "no key" }; } catch (e) { out.woop = { err: String(e).slice(0, 200) }; }
-      try { Object.assign(out, await pubHealth(env)); } catch (e) { out.pubHealthErr = String(e).slice(0, 200); }
-      out.kvUsage = await kvUsage(env); // self-measured KV ops today + watchdog ext + gateway reserve, pct per op type, throttle level (watchdog: alert 70 %)
+      // 2026-11-21 /health hang fix: every sub-probe runs IN PARALLEL with a 2.5 s cap each (was: 7 upstream fetches SEQUENTIAL with 10-20 s caps each, + ~30 sequential KV gets, + an untimed Durable-Object call — the sum alone beat the watchdog's 12 s readHealth cap, and any one hung upstream stalled the whole endpoint). Worst case now ~2.5 s. Per-section ms in out.timings. (Caps were 5 s in the first #151 cut; live the first read still took ~5 s, which overflowed the watchdog's 15 s publishers budget on its 8 s-wait retry for a NEW issue — tightened to 2.5 s so read+wait+re-read = ~13 s.)
+      const timed = async (name, fn) => { const s = Date.now(); try { return await fn(); } catch (e) { return { err: String(e).slice(0, 200) }; } finally { timings[name] = Date.now() - s; } };
+      const kvP = timed("kv", async () => { const [bok, bskip, zskip, wskip, pday, bday, zday, count, count2, guardRaw, sok, serr, hok, herr, sskip, hskip, sday, hday, zokday, bokday, sokday, hokday, wokday, zok, wok, berr, zerr, werr] = await Promise.all([env.STATE.get("bok"), env.STATE.get("bskip"), env.STATE.get("zskip"), env.STATE.get("wskip"), env.STATE.get("pday:" + d), env.STATE.get("bday:" + d), env.STATE.get("zday:" + d), env.STATE.get("count:" + mo), env.STATE.get("count2:" + mo), env.STATE.get("guard:log"), J("sok"), J("serr"), J("hok"), J("herr"), env.STATE.get("sskip"), env.STATE.get("hskip"), env.STATE.get("sday:" + d), env.STATE.get("hday:" + d), env.STATE.get("zokday:" + d), env.STATE.get("bokday:" + d), env.STATE.get("sokday:" + d), env.STATE.get("hokday:" + d), env.STATE.get("wokday:" + d), J("zok"), J("wok"), J("berr"), J("zerr"), J("werr")]); return { bok, zok, wok, berr, zerr, werr, bskip, zskip, wskip, pday, bday, zday, count, count2, guard: (guardRaw || "").slice(0, 300), sok, serr, hok, herr, sskip, hskip, sday, hday, zokday, bokday, sokday, hokday, wokday }; });
+      const bufP = timed("buffer", async () => { try { if (env.BUFFER_KEY) { const r = await fetch("https://api.buffer.com", { method: "POST", signal: T(2500), headers: { "content-type": "application/json", authorization: "Bearer " + env.BUFFER_KEY.trim() }, body: JSON.stringify({ query: `query { channel(input:{id:${JSON.stringify(env.BUFFER_CHANNEL || "6adf24302f1f5ed648d6e3a0")}}) { id isDisconnected isLocked } }` }) }); const j = await r.json().catch(() => null); return { http: r.status, ch: j?.data?.channel || null, err: j?.errors ? JSON.stringify(j.errors).slice(0, 200) : null }; } else return { err: "no key" }; } catch (e) { return { err: String(e).slice(0, 200) }; } });
+      const zerP = timed("zernio", async () => { try { if (env.ZERNIO_KEY) { const r = await fetch("https://zernio.com/api/v1/accounts", { signal: T(2500), headers: { authorization: "Bearer " + env.ZERNIO_KEY.trim(), "user-agent": "kahwa-goalbot" } }); const j = await r.json().catch(() => null); const a = (j?.accounts || []).find((x) => x._id === (env.ZERNIO_ACCOUNT || "6adfe7ed36dd6c3b8548414a")); return { http: r.status, acct: a ? { isActive: a.isActive, enabled: a.enabled, needsReconnection: a.needsReconnection, platformStatus: a.platformStatus, reason: a.platformStatusReason, tokenExpiresAt: a.tokenExpiresAt, rateLimitedUntil: a.rateLimitedUntil } : null }; } else return { err: "no key" }; } catch (e) { return { err: String(e).slice(0, 200) }; } });
+      const wooP = timed("woop", async () => { try { if (env.WOOP_KEY) { const r = await fetch(`https://api.woopsocial.com/v1/social-accounts?projectId=${env.WOOP_PROJECT || "188444136934735872"}`, { signal: T(2500), headers: { authorization: "Bearer " + env.WOOP_KEY.trim(), "user-agent": "kahwa-goalbot" } }); const j = await r.json().catch(() => null); const a = (Array.isArray(j) ? j : j?.data || []).find((x) => x.id === (env.WOOP_ACCOUNT || "188444449943060480")); return { http: r.status, acct: a ? { status: a.status } : null }; } else return { err: "no key" }; } catch (e) { return { err: String(e).slice(0, 200) }; } });
+      const pubP = timed("pubHealth", async () => { try { return await pubHealth(env); } catch (e) { return { pubHealthErr: String(e).slice(0, 200) }; } });
+      const kuP = timed("kvUsage", () => Promise.race([kvUsage(env), new Promise((res) => setTimeout(() => res({ err: "timeout 2000ms" }), 2000))])); // kvUsage is an untimed Durable-Object call — race it so a wedged DO can never stall /health
+      const [kv, buffer, zernio, woop, pub, kvUsageV] = await Promise.all([kvP, bufP, zerP, wooP, pubP, kuP]);
+      out.kv = kv; out.buffer = buffer; out.zernio = zernio; out.woop = woop;
+      if (pub && pub.pubHealthErr) out.pubHealthErr = pub.pubHealthErr; else if (pub) Object.assign(out, pub);
+      out.kvUsage = kvUsageV; // self-measured KV ops today + watchdog ext + gateway reserve, pct per op type, throttle level (watchdog: alert 70 %)
       out.chain = { order: "buffer>zernio>woop>hermoso>shapeless>make", story: "zernio>buffer", on: { buffer: env.BUFFER_ON, zernio: env.ZERNIO_ON, woop: env.WOOP_ON, shapeless: env.SHAPELESS_ON, hermoso: env.HERMOSO_ON }, keys: { buffer: !!env.BUFFER_KEY, zernio: !!env.ZERNIO_KEY, woop: !!env.WOOP_KEY, shapeless: !!env.SHAPELESS_KEY, hermoso: !!env.HERMOSO_KEY } };
+      out.timings = timings; out.healthMs = Date.now() - tH0;
       return Response.json(out);
     }
     // ===== Daily counters — what each one means (2026-11-19, counter fix) =====
@@ -6357,7 +6562,7 @@ async function fpReport(env) {
 }
 
 export const setReach = (v) => { REACH_ON = !!v; };
-export { tgNorm, tgChoose, tgRetag, tgSplit, tgIndex, tagsValidate, tagsSelftest, tagsLoad, tagsRoute, tagsState, tagsReset, tagsSet, TAGS_SEED, TG_LATIN_ALLOW, kvbReset, hasBait, reachClean, kvFlush, guardFlush, guardLog, foRecord, foEvaluate, kvCacheClear, KV_LIMITS, KV_GW_RESERVE, CAF_LG, CAF_LG_NAMES, CAF_LOGO_KEYS, CAF_OFFICIAL, cafEmbL, cafMarkL, cafLayerId, cxLogoL, xl, xurlBig, csz, CARD_AR_F, CARD_COMP_F, isTopTeam, isTopMatch, isPopTeam, topLine, popular, leagueAr, capUndo, fpPlan, fpMegaFrom, fpFlush, fpNote, fpDaily, fpReport, fpQuiet, fpAlign, fpIsNU, FP, TOP_RE, send2, publishAlbum, albDrain, albQueue, holdUntil, capAllowed, dayCap, threeClockOk, luKey, t2RoundAlbum, scorersCapture, dzHM, asList, crestFor, crestMatch, crestList, crestFotmob, fmBadgeId, FM_BADGE_SEED, cardCrests, crestLayers, NAT_ISO, sha16, claimOnce, claimMany, unclaim, unclaimAll, evKey, evGoalMinKey, evMinKey, minScorerKey, claimMinKeys, zernioFind, ytRun, fixturesRun, onThisDayRun, spHandle, spDecide, spFresh, postStory, storyDrain, ftStar, playerPk, ppLayers, portraitFor, getLastSc, SP, spDO, isBanned, uaeOk, uaeLive, wrapState, kcHandle, kvUsage, KV_ONLY, _setBanUae, run, bufferPost, bufferPost0, zernioPost, woopPost, shapelessPost, hermosoPost, classifyFbErr, pubHealth, cxSetBudget, cxFmCrest, cupsTick, cxActive, cxGroupTick, cxRoundTick, cxFinalTick, cxFinalPost, cxRoundTies, cxMatchCard, cxMatchLayers, cxStandings, cxCards, cxGroupLayers, cxChain, cxNames, cxWikiBoxes, cxClinched, cxCrestPrep, cxPrep, cxComps, CX_GROUPS, CX_ROUNDS, CX_FINALS, CUPS_WIN, bracketRun, cupDay, cupRun, cupNote, cupSide, roundAr, table2Tick, t2Form, t2Standings, t2Layers, t2Render, t2Caption, T2_COMPS, teamKey, playerKey, toArabic, HT_RESUME_LINE, resolve, resolveCheap, cardUrl, firstGoodImage, scorersBlock, espnScorersFallback, fotmobScorersByTeams, verifyFeedGoal, verifyGoalDecide, verifyFtDecide, verifyFeedFt, feedLeagueKey, fmFindMatch, fmClock, goalMin, parseScore, fmScorersFrom, tr, pl, teamLookup, playerLookup, guardText, guardImageUrl, translitName, phonOK, resolveNames, isBadScorer, tagify, bigTeam, coachOf, groupedLines, POSRANK, POSGRP_AR, koDtLine, espnStatsFor, statsCardUrl, fifaRankingFetch, fifaRankingFetchFifa, fifaRankingFetchWiki, fifaIsoDate, fotmobReferee, refereeLine, fmStartedSet, FM_LG, fmMatchLeagues, fmLgKey, fmLiveRecs, fmFinishedRecs, fmKoEvent, FM_FT_ONLY, rankingCardUrl, rankingCaption, rankingTick, rankingSeed, fifaRowAr, fifaDateStr, kickoffTick, koDecide, koGatePass, koCaption, koFetchDay, t2Day, espnEvents, fotmobDay, fotmobEvents, koKey, koSharedKey, koPublish, fmLineupsFrom, fmLineupsByTeams, lineupRun, mustCoverTick, mcPublish, mcGoalKey, mcGoalScore, mcWrite, mcGet, mcDay, concacafImportantNow, isSauDomestic, sauImportantMatch, isBraDomestic, braImportantMatch, isArgDomestic, argImportantMatch, isEgyDomestic, egyImportantMatch, isNewLeagueCup, isCupFinal, cupFinalRound, isEgyBig, LG_EN, makeAccept, extractFbPostId, bumpOkDay, foPost, manualFtTick, manualRound, AMPUTEE_WC, cleanTeamAr, LR };
+export { tgNorm, tgChoose, tgRetag, tgSplit, tgIndex, tagsValidate, tagsSelftest, tagsLoad, tagsRoute, tagsState, tagsReset, tagsSet, TAGS_SEED, TG_LATIN_ALLOW, kvbReset, hasBait, reachClean, kvFlush, guardFlush, guardLog, foRecord, foEvaluate, kvCacheClear, KV_LIMITS, KV_GW_RESERVE, CAF_LG, CAF_LG_NAMES, CAF_LOGO_KEYS, CAF_OFFICIAL, cafEmbL, cafMarkL, cafLayerId, cxLogoL, xl, xurlBig, csz, CARD_AR_F, CARD_COMP_F, isTopTeam, isTopMatch, isPopTeam, topLine, popular, leagueAr, capUndo, fpPlan, fpMegaFrom, fpFlush, fpNote, fpDaily, fpReport, fpQuiet, fpAlign, fpIsNU, FP, TOP_RE, send2, publishAlbum, albDrain, albQueue, holdUntil, capAllowed, dayCap, threeClockOk, luKey, t2RoundAlbum, scorersCapture, dzHM, asList, crestFor, crestMatch, crestList, crestFotmob, fmBadgeId, FM_BADGE_SEED, cardCrests, crestLayers, NAT_ISO, sha16, claimOnce, claimMany, unclaim, unclaimAll, evKey, evGoalMinKey, evMinKey, minScorerKey, claimMinKeys, zernioFind, ytRun, fixturesRun, onThisDayRun, spHandle, spDecide, spFresh, postStory, storyDrain, ftStar, playerPk, ppLayers, portraitFor, getLastSc, SP, spDO, isBanned, uaeOk, uaeLive, wrapState, kcHandle, kvUsage, KV_ONLY, _setBanUae, run, bufferPost, bufferPost0, zernioPost, woopPost, shapelessPost, hermosoPost, classifyFbErr, pubHealth, cxSetBudget, cxFmCrest, cupsTick, cxActive, cxGroupTick, cxRoundTick, cxFinalTick, cxFinalPost, cxRoundTies, cxMatchCard, cxMatchLayers, cxStandings, cxCards, cxGroupLayers, cxChain, cxNames, cxWikiBoxes, cxClinched, cxCrestPrep, cxPrep, cxComps, CX_GROUPS, CX_ROUNDS, CX_FINALS, CUPS_WIN, bracketRun, cupDay, cupRun, cupNote, cupSide, roundAr, table2Tick, t2Form, t2Standings, t2Layers, t2Render, t2Caption, T2_COMPS, teamKey, playerKey, toArabic, HT_RESUME_LINE, resolve, resolveCheap, cardUrl, firstGoodImage, scorersBlock, espnScorersFallback, fotmobScorersByTeams, verifyFeedGoal, verifyGoalDecide, verifyFtDecide, verifyFeedFt, verifyAfGoal, afGoalDecide, afFindFixture, afLeagueForFm, afTeamMatch, afFetch, afFixtures, feedLeagueKey, fmFindMatch, fmClock, goalMin, parseScore, fmScorersFrom, tr, pl, teamLookup, playerLookup, guardText, guardImageUrl, translitName, phonOK, resolveNames, isBadScorer, tagify, bigTeam, coachOf, groupedLines, POSRANK, POSGRP_AR, koDtLine, espnStatsFor, statsCardUrl, fifaRankingFetch, fifaRankingFetchFifa, fifaRankingFetchWiki, fifaIsoDate, fotmobReferee, refereeLine, fmStartedSet, FM_LG, fmMatchLeagues, fmLgKey, fmLiveRecs, fmFinishedRecs, fmKoEvent, FM_FT_ONLY, rankingCardUrl, rankingCaption, rankingTick, rankingSeed, fifaRowAr, fifaDateStr, kickoffTick, koDecide, koGatePass, koCaption, koFetchDay, t2Day, espnEvents, fotmobDay, fotmobEvents, koKey, koSharedKey, koPublish, fmLineupsFrom, fmLineupsByTeams, lineupRun, mustCoverTick, mcPublish, mcGoalKey, mcGoalScore, mcWrite, mcGet, mcDay, concacafImportantNow, isSauDomestic, sauImportantMatch, isBraDomestic, braImportantMatch, isArgDomestic, argImportantMatch, isEgyDomestic, egyImportantMatch, isNewLeagueCup, isCupFinal, cupFinalRound, isEgyBig, LG_EN, makeAccept, extractFbPostId, bumpOkDay, foPost, manualFtTick, manualRound, AMPUTEE_WC, cleanTeamAr, LR };
 export const getCard = () => CARD;
 export const setClaimCrit = (v) => { CLAIM_CRIT = !!v; };
 export const getKvLvl = () => KV_LVL;

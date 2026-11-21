@@ -6,17 +6,22 @@ match goals, kickoffs and full-times to the Kahwa Sports Facebook page
 
 ## Live state
 
-- **Live version #150 (`44766f43`), deployed 21 Nov 2026 ~19:22 CET** — HT dedupe
-  radical fix (duplicate Nice-PSG HT 18:09/18:12 — feed + must-cover now share
-  the canonical `ev:ht:fm<fmId>` key plus the text key; 30-min TTL). Tests
-  25/25 new (test-ht-dedupe) + 29/29 new (test-ht-canonical); dup-goal 49/49, goalbot-fixes 41/41,
-  items55-56 53/53, item9 24/24, qadsiah 12/12, egypt-wiring 125/125.
-  test-cup-final 91/94 — 3 pre-existing feed-path FT-final dry-run failures,
-  identical on pre-change code. Verified: 55 bindings, DAILY_CAP=200,
-  ENABLED/ENABLED2=true, ?zstat=1 on=true, sourcemap byte-identical.
-- Cron `* * * * *` (every minute). 55 bindings, DAILY_CAP=200,
+- **Live version #156 (`1d4f922c`), deployed 21 Nov 2026 ~21:43 CET** — code is
+  #153 (wrangler, 20:30 CET): API-Football second verifier for EGY_BIG3 goals
+  (fail-open — only a proven contradiction drops a goal; cap 8/tick) on top of
+  the /health hang fix from #151/#152 (parallel probes, 2.5 s caps; /health now
+  0.4–2.6 s, was >12 s). #154/#155/#156 are secret-triggered re-versions
+  (code identical to #153); #156's triggering secret put (20:43 CET) left no
+  audit-log entry and changed no binding — no functional change. Tests 30/30
+  new (test-af-verify); goalbot-fixes 41/41. Verified: live sourcemap
+  `sourcesContent[0]` sha256 == local `worker.js` (re-verified 21:37Z).
+- Cron `* * * * *` (every minute). 56 bindings, DAILY_CAP=200,
   ENABLED/ENABLED2=true.
-- Previous live: #149 `836fb6e6` (21 Nov 2026 18:55 CET, items 55+56); #148
+- Previous live: #155 `92753ba4` (21 Nov 2026 20:32 CET, `API_FOOTBALL_KEY`
+  secret put); #152 `6050da4e` (21 Nov 2026 20:21 CET, /health hang fix,
+  2.5 s caps); #151 `799233ee` (20:16 CET, /health 5 s caps); #150
+  `44766f43` (21 Nov 2026 19:22 CET, HT dedupe radical fix); #149
+  `836fb6e6` (21 Nov 2026 18:55 CET, items 55+56); #148
   `1ca65fe6` (21 Nov 2026 12:05 CET, item-9 card fixes + Qadsiah).
 
 ## Deploys
@@ -29,7 +34,7 @@ that `sourcesContent[0]` sha256 equals local `worker.js`).
 
 ## Files
 
-- `worker.js` — the deployed source (sha256 `a7fa4f16…`, see `manifest.json`).
+- `worker.js` — the deployed source (sha256 `fc965fb3…`, see `manifest.json`).
 - `wrangler.toml` — worker config (crons, bindings, compat date).
 - `test-*.mjs` — the test suite (run with node).
 - `audit-teams.mjs`, `build-fm-seed.mjs`, `build_matrix.mjs` — helpers.

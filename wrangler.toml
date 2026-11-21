@@ -72,6 +72,7 @@ ZERNIO_DAILY = "95"
 ZERNIO_ON = "true"
 
 # Secrets (live secret_text bindings — set via `wrangler secret put <NAME>`, NEVER here):
+#   API_FOOTBALL_KEY
 #   BUFFER_KEY
 #   BULLETIN_TOKEN
 #   HERMOSO_KEY
@@ -82,4 +83,5 @@ ZERNIO_ON = "true"
 #   WOOP_KEY
 #   ZERNIO_KEY
 
-# Live bindings at generation: 55 total (43 plain, 9 secret, 1 KV, 1 DO, 1 service, 0 D1, 0 queue, 0 AI); crons: ['* * * * *'].
+# Live bindings at generation: 56 total (43 plain, 10 secret, 1 KV, 1 DO, 1 service, 0 D1, 0 queue, 0 AI); crons: ['* * * * *'].
+# (Updated 2026-11-21: +API_FOOTBALL_KEY secret, #153 AF verifier; [vars] values untouched.)
