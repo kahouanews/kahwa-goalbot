@@ -17,6 +17,12 @@ ok("UEFA Champions League -> uefa.champions", fmLgKey("UEFA Champions League") =
 ok("Friendlies -> '' (not covered)", fmLgKey("Friendlies") === "");
 ok("Isthmian Premier Division -> '' (not covered)", fmLgKey("Isthmian Premier Division") === "");
 ok("Lowland League West -> '' (not covered)", fmLgKey("Lowland League West") === "");
+ok("LaLiga (FotMob bundle name, no space) -> esp.1", fmLgKey("LaLiga", "ESP") === "esp.1"); // 2026-11-22: every LaLiga FT verify returned U1-no-match on this
+ok("La Liga -> esp.1 (unchanged)", fmLgKey("La Liga", "ESP") === "esp.1");
+ok("LaLiga2 -> '' (second division, not esp.1)", fmLgKey("LaLiga2", "ESP") === "");
+ok("Série A (BRA) -> bra.1", fmLgKey("Série A", "BRA") === "bra.1"); // 2026-11-22: fmLgKey had no Brazil branch; every Brazil FT verify returned U1-no-match
+ok("Serie A (ITA) -> ita.1 (unchanged)", fmLgKey("Serie A", "ITA") === "ita.1");
+ok("Serie A (BRA, unaccented) -> bra.1", fmLgKey("Serie A", "BRA") === "bra.1");
 
 // (b) live FotMob bundle: the 3 matches whose goals were missed must be in the live records
 const today = ymd(new Date());

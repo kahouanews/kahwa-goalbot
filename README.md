@@ -6,7 +6,35 @@ match goals, kickoffs and full-times to the Kahwa Sports Facebook page
 
 ## Live state
 
-- **Live version #156 (`1d4f922c`), deployed 21 Nov 2026 ~21:43 CET** — code is
+- **Live version #163 (`8c8b5f33`), deployed 22 Nov 2026 11:56:52 CET** — the
+  Algeria Cup patch (E39: `ALG_CUP_RE` + "Algeria Cup", bare-"Cup" from the
+  algeria actor only, `LG_MORE` "Algeria Cup" line; deploy before the 3 Dec
+  cup start) **plus, by a race, the S4 patch** (E25 Xavi dict — "Xavi" /
+  "Xavi Hernández" entries; E23 grouped Arab caption in the FIFA ranking
+  post; E13 Shapeless fallback connection id 1bdd42a2… → 156f60a5…, the live
+  Sports id). The two fixes landed in one live file because two coordinator
+  streams edited live-sync in the same minute with no lock and the deploy
+  script had no repo step — see `~/workspace/kahwa-project/
+  goalbot-163-mirror-2026-11-22/REPORT.md`. Tests on the exact live file:
+  alg-cup 12/12, s4-fixes 14/14, goalbot-fixes 41/41, feed-split 69/69.
+  Verified: live bundle sha256 `93a24645…` == local `worker.js`.
+- Previous live: #162 (`478abf43`), deployed 22 Nov 2026 09:43:33 CET —
+  `SHAPELESS_CONN` var update to the new Sports connection id (PR #3).
+- Previous live: #161 (`a107bb20`), deployed 22 Nov 2026 08:33:06 CET —
+  the 3rd-place gate fix (3P rounds entry + pre-strip mapping).
+- Previous live: #157 (`a7e0fcd5`), deployed 22 Nov 2026 01:31 CET — the
+  Real Madrid FT-miss radical fix (code #157, wrangler, 00:31Z): pre-send
+  budget sentinel (no more Hermoso "assumed published" phantom), per-item
+  try/catch with claim release (no more orphaned claims), P1 ±1 tolerance
+  (Espi 85' regression test), fmLgKey fixes (LaLiga, Série A/BRA, EPL short
+  names), missed-goal sweep at FT time, magic-byte image validation (corrupt
+  monobb `/img/*.jpg` rejected → text-only), stale-drop guard logging.
+  Tests 19/0 verify-goal, 11/0 ft-image-fallback, 21/4 v90 (4 pre-existing).
+  Verified: live sourcemap `sourcesContent[0]` sha256 == local `worker.js`
+  (`a5c18e64…`); /health 200, no new phantom errors. Report:
+  `~/workspace/kahwa-project/goalbot-ft-miss-2026-11-21/REPORT.md`.
+  Late Real Madrid FT payload prepared but UNPOSTED (Momo's 00:58 CET order).
+- Previous live: #156 (`1d4f922c`), deployed 21 Nov 2026 ~21:43 CET — code is
   #153 (wrangler, 20:30 CET): API-Football second verifier for EGY_BIG3 goals
   (fail-open — only a proven contradiction drops a goal; cap 8/tick) on top of
   the /health hang fix from #151/#152 (parallel probes, 2.5 s caps; /health now
@@ -15,9 +43,9 @@ match goals, kickoffs and full-times to the Kahwa Sports Facebook page
   audit-log entry and changed no binding — no functional change. Tests 30/30
   new (test-af-verify); goalbot-fixes 41/41. Verified: live sourcemap
   `sourcesContent[0]` sha256 == local `worker.js` (re-verified 21:37Z).
-- Cron `* * * * *` (every minute). 56 bindings, DAILY_CAP=200,
+- Cron `* * * * *` (every minute). 57 bindings, DAILY_CAP=200,
   ENABLED/ENABLED2=true.
-- Previous live: #155 `92753ba4` (21 Nov 2026 20:32 CET, `API_FOOTBALL_KEY`
+- Older live: #155 `92753ba4` (21 Nov 2026 20:32 CET, `API_FOOTBALL_KEY`
   secret put); #152 `6050da4e` (21 Nov 2026 20:21 CET, /health hang fix,
   2.5 s caps); #151 `799233ee` (20:16 CET, /health 5 s caps); #150
   `44766f43` (21 Nov 2026 19:22 CET, HT dedupe radical fix); #149
@@ -26,15 +54,21 @@ match goals, kickoffs and full-times to the Kahwa Sports Facebook page
 
 ## Deploys
 
-**Deploys are DIRECT from live-sync** — `wrangler deploy --keep-vars` in
-`~/workspace/kahwa-project/live-sync/kahwa-goalbot/` on the operator VM.
-This repo is the source mirror only. Never deploy from here without the
-deploy discipline (backup, flip gate, settings check, sourcemap verification
-that `sourcesContent[0]` sha256 equals local `worker.js`).
+**Deploys go ONLY through `../deploy.py --worker kahwa-goalbot` — never raw
+`wrangler deploy`, never a one-off deploy script.** The wrapper enforces the
+discipline in code: an exclusive per-worker lock (no two agents deploy at
+once), a mirror gate (live-sync content must match repo main or a matching
+open `mirror/*` PR must exist — otherwise it REFUSES with exit 3), the flips
+gate, the deploy, and the live-bundle sha256 + service verification. The
+one-off script that deployed #163 without a PR is the reason this rule
+exists; ad-hoc deploy scripts are banned. Full record:
+`~/workspace/kahwa-project/live-sync/deploy.py` +
+`test_deploy_guard.py` (21 tests, incl. the synthetic unmirrored-change
+refusal proof).
 
 ## Files
 
-- `worker.js` — the deployed source (sha256 `fc965fb3…`, see `manifest.json`).
+- `worker.js` — the deployed source (live #163, sha256 `93a24645…`, see `manifest.json`).
 - `wrangler.toml` — worker config (crons, bindings, compat date).
 - `test-*.mjs` — the test suite (run with node).
 - `audit-teams.mjs`, `build-fm-seed.mjs`, `build_matrix.mjs` — helpers.

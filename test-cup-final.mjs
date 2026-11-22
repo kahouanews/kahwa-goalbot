@@ -44,7 +44,7 @@ const goalEv = (time, isHome, player, hs, as) => ({ time, timeStr: time, type: "
 const detFor = (round, home, away, events, clockShort = "55'") => ({
   general: { matchRound: round, leagueRoundName: round, leagueName: "King's Cup", leagueId: 9942, countryCode: "KSA" },
   header: {
-    status: { finished: false, started: true, ongoing: true, liveTime: { short: clockShort, long: "", maxTime: 90 } },
+    status: { finished: true, started: true, ongoing: false, liveTime: { short: "FT", long: "", maxTime: 90 } },
     teams: [{ name: home, score: events.filter((g) => g.isHome).length }, { name: away, score: events.filter((g) => !g.isHome).length }],
   },
   content: { matchFacts: { events: { events } } },
