@@ -44,7 +44,7 @@ const TEAMS = {
   "Témouchent": "عين تموشنت", "Ben Aknoun": "نجم بن عكنون", "ASO Chlef": "جمعية الشلف",
   "MB Rouisset": "مستقبل الرويسات", "NC Magra": "نجم مقرة", "USM Khenchela": "اتحاد خنشلة", "ES Mostaganem": "اتحاد مستغانم",
   "Olympique Akbou": "أولمبي أقبو", "MC El Bayadh": "مولودية البيض", "Benfica": "بنفيكا", "Porto": "بورتو", "Sporting CP": "سبورتينغ لشبونة", "Ajax": "أياكس",
-  "PSV": "آيندهوفن", "Celtic": "سلتيك", "Galatasaray": "غلطة سراي", "Fenerbahçe": "فنربخشة",
+  "Celtic": "سلتيك", "Galatasaray": "غلطة سراي", "Fenerbahçe": "فنربخشة",
   "Algeria": "الجزائر", "Morocco": "المغرب", "Tunisia": "تونس", "Egypt": "مصر", "Senegal": "السنغال", "Nigeria": "نيجيريا", "Ivory Coast": "كوت ديفوار", "Cameroon": "الكاميرون", "Ghana": "غانا",
   "Liechtenstein": "ليختنشتاين", "Luxembourg": "لوكسمبورغ", "Kazakhstan": "كازاخستان", "Lithuania": "ليتوانيا", "Andorra": "أندورا", "San Marino": "سان مارينو", "Malta": "مالطا", "Faroe Islands": "جزر فارو", "Faroe": "جزر فارو", "Gibraltar": "جبل طارق", "Moldova": "مولدوفا", "Cyprus": "قبرص", "Armenia": "أرمينيا", "Azerbaijan": "أذربيجان", "Belarus": "بيلاروسيا", "Estonia": "إستونيا", "Latvia": "لاتفيا", "Montenegro": "الجبل الأسود", "North Macedonia": "مقدونيا الشمالية", "Kosovo": "كوسوفو", "Turkiye": "تركيا", "Bulgaria": "بلغاريا", "South Africa": "جنوب إفريقيا", "Mali": "مالي", "Libya": "ليبيا", "Mauritania": "موريتانيا", "Saudi Arabia": "السعودية", "Qatar": "قطر", "Iraq": "العراق", "Jordan": "الأردن", "Japan": "اليابان", "South Korea": "كوريا الجنوبية", "Iran": "إيران", "Australia": "أستراليا", "United Arab Emirates": "الإمارات", "Oman": "عمان", "Palestine": "فلسطين", "Syria": "سوريا", "France": "فرنسا", "Spain": "إسبانيا", "England": "إنجلترا", "Germany": "ألمانيا", "Italy": "إيطاليا", "Portugal": "البرتغال", "Netherlands": "هولندا", "Belgium": "بلجيكا", "Croatia": "كرواتيا", "Switzerland": "سويسرا", "Denmark": "الدنمارك", "Turkey": "تركيا", "Türkiye": "تركيا", "Norway": "النرويج", "Austria": "النمسا", "Poland": "بولندا", "Scotland": "اسكتلندا", "Sweden": "السويد", "Serbia": "صربيا", "Ukraine": "أوكرانيا", "Wales": "ويلز", "Brazil": "البرازيل", "Argentina": "الأرجنتين", "Uruguay": "الأوروغواي", "Colombia": "كولومبيا", "Chile": "تشيلي", "Ecuador": "الإكوادور", "Paraguay": "باراغواي", "Peru": "بيرو", "USA": "الولايات المتحدة", "United States": "الولايات المتحدة", "Mexico": "المكسيك", "Canada": "كندا",
   "Al Ahly": "الأهلي المصري", "Zamalek": "الزمالك", "Esperance": "الترجي", "Wydad": "الوداد", "Raja": "الرجاء",
@@ -1676,6 +1676,23 @@ function toArabic(raw, actor = "", opts = {}) {
     const pen = /pen/i.test(text) ? " (ركلة جزاء)" : "";
     CARD.sub = `${pl(m[1], m[3])} (${tr(m[3])}) في الدقيقة ${m[2]}${pen}`;
     return `⚽ هدف! ${pl(m[1], m[3])} يسجل لـ${tr(m[3])} في الدقيقة ${m[2]}${pen}\n\n${scoreLine(sc)}${tag}`;
+  }
+  // 2026-11-23 (Momo order: Amputee WC no-scorer exception) — scorer-less goal
+  // raws built by manualFtTick ("GOAL! 14' — Turkey scores." / "GOAL! 14' —
+  // Own goal, for Turkey."). Amputee World Cup ONLY: any other comp falls
+  // through to the bare-GOAL! branch below, which still returns null.
+  if ((m = text.match(/^GOAL!\s([\d+]+)'\s—\sOwn goal, for\s(.+?)(?<!\bSt)(?<!\b[A-Z][a-z]?)(?<!\b[A-Z](?:\.[A-Z])+)(?<!\b\d)\.\s/))) {
+    if (sc.league !== "Amputee World Cup") return null;
+    if (mangledTeam(m[2])) { badNameGuard("bad_name_goal", text, actor); return null; }
+    CARD.sub = `هدف عكسي لصالح ${tr(m[2])} في الدقيقة ${m[1]}`;
+    return `⚽ هدف عكسي! هدف عكسي لصالح ${tr(m[2])} في الدقيقة ${m[1]}\n\n${scoreLine(sc)}${tag}`;
+  }
+  if ((m = text.match(/^GOAL!\s([\d+]+)'\s—\s(.+?)\sscores\.\s/))) {
+    if (sc.league !== "Amputee World Cup") return null;
+    if (mangledTeam(m[2])) { badNameGuard("bad_name_goal", text, actor); return null; }
+    const pen = /pen/i.test(text) ? " (ركلة جزاء)" : "";
+    CARD.sub = `${tr(m[2])} في الدقيقة ${m[1]}${pen}`;
+    return `⚽ هدف! ${tr(m[2])} يسجل في الدقيقة ${m[1]}${pen}\n\n${scoreLine(sc)}${tag}`;
   }
   if ((m = text.match(/^(.+?)\s([\d+]+)'\s—\sOwn goal, for\s(.+?)(?<!\bSt)(?<!\b[A-Z][a-z]?)(?<!\b[A-Z](?:\.[A-Z])+)(?<!\b\d)\.\s/))) {
     if (isBadScorer(m[1])) return null; // 2026-11-20 "تبد": placeholder scorer — bare alert in substance, the named post follows
@@ -3932,9 +3949,17 @@ async function manualFtTick(env, dry = false) {
         raw = `⚽ KICKOFF. ${e.home} 0–0 ${e.away}. ${lgEn}`;
       } else if (kind === "goal") { // Final only: same raw as mustCoverTick goals (player/min/team/pen/og)
         const player = e.player || e.scorer, min = e.min ?? e.minute, credited = e.team || e.credited;
-        if (!player || min == null || String(min) === "" || !credited || !e.home || !e.away || e.hs == null || e.as == null) { out.push({ key: e.key, kind, skip: "incomplete" }); continue; }
+        // 2026-11-23 (Momo order: Amputee WC no-scorer exception) — the WAFF
+        // broadcast rarely shows a scorer graphic, so a verified score+minute
+        // posts WITHOUT a name for Amputee WC rounds 3P/F only. Every other
+        // comp keeps the scorer requirement (scorer-less => "incomplete").
+        const noScorerOK = !player && lgEn === AMPUTEE_WC.comp && (rn === "3P" || rn === "F");
+        if ((!player && !noScorerOK) || min == null || String(min) === "" || !credited || !e.home || !e.away || e.hs == null || e.as == null) { out.push({ key: e.key, kind, skip: "incomplete" }); continue; }
         const minS = String(min).replace(/\s+/g, "");
-        if (e.og) raw = `${player} ${minS}' — Own goal, for ${credited}. ${e.home} ${e.hs}–${e.as} ${e.away}. ${lgEn}`;
+        if (!player) { // scorer-less Amputee WC goal (noScorerOK guaranteed above)
+          if (e.og) raw = `GOAL! ${minS}' — Own goal, for ${credited}. ${e.home} ${e.hs}–${e.as} ${e.away}. ${lgEn}`;
+          else raw = `GOAL! ${minS}' — ${credited} scores. ${e.home} ${e.hs}–${e.as} ${e.away}. ${lgEn}${e.pen ? " (pen)" : ""}`;
+        } else if (e.og) raw = `${player} ${minS}' — Own goal, for ${credited}. ${e.home} ${e.hs}–${e.as} ${e.away}. ${lgEn}`;
         else raw = `GOAL! ${minS}' — ${player} scores for ${credited}. ${e.home} ${e.hs}–${e.as} ${e.away}. ${lgEn}${e.pen ? " (pen)" : ""}`;
       } // kind is always ko/goal/ft here: the round gate above rejects anything else
       if (await env.STATE.get(key)) { out.push({ key: e.key, kind, skip: "already posted" }); continue; }

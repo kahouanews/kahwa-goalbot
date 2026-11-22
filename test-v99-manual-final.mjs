@@ -131,13 +131,18 @@ check("manualRound(undefined) -> QF (default)", manualRound(undefined) === "QF")
   const env = makeEnv({ KV_BUDGET: "false" });
   await env.STATE.put("manual:ft", JSON.stringify([
     { ...FINAL_GOAL, key: "goal-no-player", player: undefined },
+    { ...FINAL_GOAL, key: "goal-no-player-other-comp", comp: "Premier League", player: undefined },
     { ...FINAL_GOAL, key: "goal-no-min", min: undefined },
     { ...FINAL_GOAL, key: "goal-no-team", team: undefined },
     { ...FINAL_KO, key: "ko-no-away", away: undefined },
     { ...FINAL_GOAL, key: "goal-var-kind", kind: "var" },
   ]));
   const out = await manualFtTick(env, true);
-  check("goal without player skipped as incomplete", out.some((o) => o.key === "goal-no-player" && o.skip === "incomplete"), JSON.stringify(out));
+  // 2026-11-23 (Momo order: Amputee WC no-scorer exception) — a scorer-less
+  // Amputee WC goal now POSTS (see test-v100); only a scorer-less goal for
+  // another comp is still skipped as incomplete.
+  check("goal without player POSTS for Amputee WC (no-scorer exception)", out.some((o) => o.key === "goal-no-player" && o.posted === true && !o.skip), JSON.stringify(out));
+  check("goal without player skipped as incomplete for another comp", out.some((o) => o.key === "goal-no-player-other-comp" && o.skip === "incomplete"), JSON.stringify(out));
   check("goal without minute skipped as incomplete", out.some((o) => o.key === "goal-no-min" && o.skip === "incomplete"), JSON.stringify(out));
   check("goal without credited team skipped as incomplete", out.some((o) => o.key === "goal-no-team" && o.skip === "incomplete"), JSON.stringify(out));
   check("ko without away team skipped as incomplete", out.some((o) => o.key === "ko-no-away" && o.skip === "incomplete"), JSON.stringify(out));
