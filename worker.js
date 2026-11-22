@@ -3885,17 +3885,18 @@ async function kickoffTick(env, dry = false) { // poll today's popular matches, 
 // auth), and the minute tick publishes it once through the normal must-cover
 // FT path (mcPublish -> koPublish legs). Exactly-once via the manual:ft:<key>
 // claim (mcPublish sets it; the tick's fast-path check mirrors mustCoverTick).
-// Coverage rules (Momo 23:46 CET): QF + SF = FT result ONLY; Final = kickoff +
-// goals + FT. The tick enforces the round's allowed kinds; a QF/SF ko/goal
+// Coverage rules (Momo 23:46 CET): QF = FT result ONLY; SF + Final = kickoff +
+// goals + FT; 3rd-place = kickoff + goals + FT (Momo 09:28 CET 22 Nov, Final
+// rehearsal). The tick enforces the round's allowed kinds; a QF ko/goal
 // entry is reported as skipped, never silently dropped. A Final ko/goal entry
 // is built exactly like mustCoverTick builds it (same raw format, same
 // toArabic text builder, same mcPublish leg chain, same exactly-once claim,
 // same DAILY_CAP accounting) — see manualFtTick below.
-const AMPUTEE_WC = { comp: "Amputee World Cup", rounds: { QF: ["ft"], SF: ["ko", "goal", "ft"], F: ["ko", "goal", "ft"] } };
+const AMPUTEE_WC = { comp: "Amputee World Cup", rounds: { QF: ["ft"], SF: ["ko", "goal", "ft"], F: ["ko", "goal", "ft"], "3P": ["ko", "goal", "ft"] } }; // 3P added 2026-11-22 (Momo 09:28 CET: full 3rd-place coverage, like the Final, as the Final rehearsal)
 // Round names as Jenny writes them via POST /manual: "QF" / "Quarter-final",
 // "SF" / "Semi-final", "F" / "Final" — all map to the AMPUTEE_WC key.
 // Unknown round -> falls back to ["ft"] (FT only), like the old code.
-const manualRound = (r) => { const s = String(r || "QF").trim().toUpperCase().replace(/[^A-Z]/g, ""); if (s === "FINAL" || s === "F") return "F"; if (s === "SEMIFINAL" || s === "SF") return "SF"; if (s === "QUARTERFINAL" || s === "QF") return "QF"; return s; };
+const manualRound = (r) => { const s0 = String(r || "QF").trim().toUpperCase(); if (s0 === "3P" || s0 === "3RD PLACE" || s0 === "THIRD PLACE") return "3P"; const s = s0.replace(/[^A-Z]/g, ""); if (s === "FINAL" || s === "F") return "F"; if (s === "SEMIFINAL" || s === "SF") return "SF"; if (s === "QUARTERFINAL" || s === "QF") return "QF"; return s; };
 async function manualFtTick(env, dry = false) {
   const out = [];
   let list = [];
@@ -3906,7 +3907,7 @@ async function manualFtTick(env, dry = false) {
       if (!e || typeof e !== "object") continue;
       const kind = e.kind || "ft";
       const rn = manualRound(e.round);
-      if (!(AMPUTEE_WC.rounds[rn] || ["ft"]).includes(kind)) { // QF/SF allow ft only
+      if (!(AMPUTEE_WC.rounds[rn] || ["ft"]).includes(kind)) { // QF allows ft only
         out.push({ key: e.key, kind, skip: "round allows ft only" });
         continue;
       }
