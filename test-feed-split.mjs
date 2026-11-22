@@ -1,0 +1,329 @@
+// test-feed-split — the 2026-11-22 structural cure: feed loop in its own
+// invocation (fresh 50-fetch budget) via QUOTA_KEY-gated /?job=feed, with an
+// inline fallback and a feed:lastrun watchdog.
+//
+// What is proven here (unit level, before ANY deploy):
+//  1. feedSelfUrl returns THIS worker's URL only — never LIVE_URL (the monobb
+//     copy); null when SELF_URL is unset -> inline, never another worker.
+//  2. feedWatchdogStale thresholds (null = bootstrap, fresh = ok, stale = broken).
+//  3. feedAuthOk gate (header / k= / wrong / missing / no key configured).
+//  4. feedJob dry: read-only (no posts, no HWM writes, no lastrun).
+//  5. feedJob live: writes feed:lastrun on success, never on failure.
+//  6. feedJob probe=self: transport proof — callee shape distinguishes THIS
+//     worker's feed job ({ok,dry}) from an old build (run() ARRAY).
+//  7. feedSplitTick: split path (no inline run), fallback on fetch throw and
+//     on callee ok:false, stale lastrun -> inline WITHOUT a self-fetch
+//     attempt, SELF_URL unset -> inline without any fetch.
+//  8. A failed feed never claims success (no lastrun on throw).
+//  9. Service binding to self (Stage 1.5): feedCallSelf prefers the
+//     FEED_SELF binding (internal host, key header, no global fetch) and
+//     falls back to the URL fetch; throws when neither transport exists;
+//     probe=self reports via:"binding"; feedSplitTick splits via the
+//     binding and falls back inline when the binding throws.
+// 10. Stage 2 wiring pin: the per-minute scheduled chain calls
+//     feedSplitTick, not run() directly (source-level pin; scheduled()
+//     itself cannot run in a unit test).
+// Dedupe itself (no double-post from two feed runs) rests on claimOnce/evK,
+// already covered by test-dup-goal-fix (49/0); the split calls the SAME run(),
+// never a copy — that identity is what these tests pin down.
+import { feedJob, feedSplitTick, feedSelfUrl, feedCallSelf, feedHasTransport, feedWatchdogStale, feedAuthOk, FEED_SPLIT_STALE_MS, guardFlush } from "./worker.js";
+
+let pass = 0, fail = 0;
+const check = (name, cond, extra = "") => { console.log((cond ? "PASS" : "FAIL") + " — " + name + (cond ? "" : " " + extra)); cond ? pass++ : fail++; };
+
+const realFetch = globalThis.fetch;
+
+function makeEnv(vars = {}) {
+  const store = new Map();
+  const STATE = {
+    get: async (k, _t) => { const v = store.has(k) ? store.get(k) : null; if (_t === "json" && v != null) { try { return JSON.parse(v); } catch { return null; } } return v; },
+    put: async (k, v, _opts) => { store.set(k, String(v)); },
+    delete: async (k) => { store.delete(k); },
+  };
+  STATE.raw = STATE;
+  return { QUOTA_KEY: "test-quota-key", SELF_URL: "https://kahwa-goalbot.tffhjhfxdguu.workers.dev", KV_BUDGET: "false", ...vars, STATE, _store: store };
+}
+const mockReq = (url, keyHeader = null, kParam = null) => {
+  const u = new URL(url + (kParam ? (url.includes("?") ? "&" : "?") + "k=" + kParam : ""));
+  return { url: u.toString(), headers: { get: (h) => h.toLowerCase() === "x-kahwa-key" ? keyHeader : null } };
+};
+const drainGuard = async () => { await guardFlush(makeEnv()); }; // flush any leftover buffered lines into a throwaway env
+const guardWhats = async (env) => { await guardFlush(env); return JSON.parse((await env.STATE.get("guard:log")) || "[]").map((l) => l.what); };
+
+// ---------- (1) feedSelfUrl ----------
+check("feedSelfUrl returns SELF_URL", feedSelfUrl(makeEnv()) === "https://kahwa-goalbot.tffhjhfxdguu.workers.dev");
+check("feedSelfUrl strips trailing slashes", feedSelfUrl(makeEnv({ SELF_URL: "https://kahwa-goalbot.tffhjhfxdguu.workers.dev///" })) === "https://kahwa-goalbot.tffhjhfxdguu.workers.dev");
+check("feedSelfUrl null when SELF_URL unset", feedSelfUrl(makeEnv({ SELF_URL: "" })) === null);
+check("feedSelfUrl NEVER falls back to LIVE_URL (monobb copy)", feedSelfUrl(makeEnv({ SELF_URL: "", LIVE_URL: "https://kahwa-goalbot.monobb558.workers.dev" })) === null);
+check("feedSelfUrl null when env has neither", feedSelfUrl({ STATE: {} }) === null);
+
+// ---------- (2) feedWatchdogStale ----------
+{
+  const now = Date.now();
+  check("watchdog: null lastrun = bootstrap, NOT stale", feedWatchdogStale(null, now) === false);
+  check("watchdog: fresh 60s = not stale", feedWatchdogStale(new Date(now - 60000).toISOString(), now) === false);
+  check("watchdog: just under threshold = not stale", feedWatchdogStale(new Date(now - FEED_SPLIT_STALE_MS + 1000).toISOString(), now) === false);
+  check("watchdog: just over threshold = stale", feedWatchdogStale(new Date(now - FEED_SPLIT_STALE_MS - 1000).toISOString(), now) === true);
+  check("watchdog: 10 min old = stale", feedWatchdogStale(new Date(now - 600000).toISOString(), now) === true);
+  check("watchdog: garbage lastrun = not stale (fail-open)", feedWatchdogStale("not-a-date", now) === false);
+}
+
+// ---------- (3) feedAuthOk ----------
+{
+  const env = makeEnv();
+  check("auth: correct header passes", feedAuthOk(mockReq("https://x/?job=feed", "test-quota-key"), env) === true);
+  check("auth: correct k= param passes", feedAuthOk(mockReq("https://x/?job=feed", null, "test-quota-key"), env) === true);
+  check("auth: wrong key fails", feedAuthOk(mockReq("https://x/?job=feed", "wrong"), env) === false);
+  check("auth: missing key fails", feedAuthOk(mockReq("https://x/?job=feed"), env) === false);
+  check("auth: no QUOTA_KEY configured fails", feedAuthOk(mockReq("https://x/?job=feed", "test-quota-key"), makeEnv({ QUOTA_KEY: "" })) === false);
+}
+
+// ---------- fetch stub ----------
+// jobCalls records every self-fetch (job URL); bskyMode controls the feed fetch.
+let jobCalls = [];
+let bskyMode = "empty"; // "empty" | "throw"
+globalThis.fetch = async (url, opts) => {
+  const u = String(url);
+  if (u.includes("bsky.app")) {
+    if (bskyMode === "throw") throw new Error("bsky down");
+    return { ok: true, status: 200, json: async () => ({ feed: [] }) };
+  }
+  if (u.includes("/?job=feed")) {
+    jobCalls.push({ url: u, key: opts && opts.headers ? opts.headers["x-kahwa-key"] : null });
+    return jobBehavior(u);
+  }
+  throw new Error("unexpected fetch: " + u);
+};
+let jobBehavior = async () => ({ ok: true, status: 200, json: async () => ({ ok: true, dry: true, posted: 0 }) });
+
+// ---------- (4) feedJob dry: read-only ----------
+{
+  await drainGuard();
+  const env = makeEnv();
+  jobCalls = []; bskyMode = "empty";
+  const r = await feedJob(env, { dry: true });
+  check("feedJob dry returns ok:true dry:true posted:0", r.ok === true && r.dry === true && r.posted === 0, JSON.stringify(r));
+  check("feedJob dry writes NO feed:lastrun", (await env.STATE.get("feed:lastrun")) === null);
+  check("feedJob dry writes NO last:* marks", [...env._store.keys()].filter((k) => k.startsWith("last:")).length === 0);
+  check("feedJob dry makes no self-fetch", jobCalls.length === 0);
+}
+
+// ---------- (5) feedJob live: lastrun on success, never on failure ----------
+{
+  await drainGuard();
+  const env = makeEnv();
+  jobCalls = []; bskyMode = "empty";
+  const r = await feedJob(env, {});
+  check("feedJob live returns ok:true posted:0", r.ok === true && r.posted === 0, JSON.stringify(r));
+  const lr = await env.STATE.get("feed:lastrun");
+  check("feedJob live writes feed:lastrun (parseable ISO)", !!lr && !isNaN(Date.parse(lr)), String(lr));
+  check("feedJob live logs feed_job_ok", (await guardWhats(env)).includes("feed_job_ok"));
+}
+{
+  await drainGuard();
+  const env = makeEnv();
+  jobCalls = []; bskyMode = "throw";
+  const r = await feedJob(env, {});
+  check("feedJob live with dying feed returns ok:false", r.ok === false, JSON.stringify(r));
+  check("feedJob live with dying feed writes NO lastrun (never claims success)", (await env.STATE.get("feed:lastrun")) === null);
+  check("feedJob live with dying feed logs feed_job_err", (await guardWhats(env)).includes("feed_job_err"));
+  bskyMode = "empty";
+}
+
+// ---------- (6) feedJob probe=self: transport proof ----------
+{
+  await drainGuard();
+  const env = makeEnv();
+  jobCalls = [];
+  jobBehavior = async () => ({ ok: true, status: 200, json: async () => ({ ok: true, dry: true, posted: 0 }) });
+  const r = await feedJob(env, { probe: "self" });
+  check("probe=self OK when callee is this worker's feed job", r.ok === true && r.calleeShapeOk === true, JSON.stringify(r));
+  check("probe=self calls the dry job URL with the key header", jobCalls.length === 1 && jobCalls[0].url.includes("/?job=feed&dry=1") && jobCalls[0].key === "test-quota-key", JSON.stringify(jobCalls));
+}
+{
+  await drainGuard();
+  const env = makeEnv();
+  jobCalls = [];
+  jobBehavior = async () => ({ ok: true, status: 200, json: async () => [1, 2] }); // old build: /?job=feed falls through to run() -> ARRAY
+  const r = await feedJob(env, { probe: "self" });
+  check("probe=self FAILS on old-build array response (not this worker)", r.ok === false && r.callee === "array (old build)", JSON.stringify(r));
+}
+{
+  await drainGuard();
+  const env = makeEnv();
+  jobCalls = [];
+  jobBehavior = async () => { throw new Error("self-fetch blocked"); };
+  const r = await feedJob(env, { probe: "self" });
+  check("probe=self FAILS when the self-fetch throws", r.ok === false, JSON.stringify(r));
+}
+{
+  await drainGuard();
+  const env = makeEnv({ SELF_URL: "" });
+  jobCalls = [];
+  const r = await feedJob(env, { probe: "self" });
+  check("probe=self FAILS with SELF_URL unset (no fetch attempted)", r.ok === false && jobCalls.length === 0, JSON.stringify(r));
+}
+
+// ---------- (7) feedSplitTick ----------
+{
+  // split path: fresh lastrun, callee ok -> "split", no inline run, no extra lastrun write by caller
+  await drainGuard();
+  const env = makeEnv();
+  await env.STATE.put("feed:lastrun", new Date(Date.now() - 30000).toISOString());
+  const before = await env.STATE.get("feed:lastrun");
+  jobCalls = []; bskyMode = "empty";
+  jobBehavior = async () => ({ ok: true, status: 200, json: async () => ({ ok: true, dry: false, posted: 0, ms: 5 }) });
+  const r = await feedSplitTick(env);
+  check("feedSplitTick split: returns 'split'", r === "split", String(r));
+  check("feedSplitTick split: exactly one self-fetch, live (no dry)", jobCalls.length === 1 && jobCalls[0].url.includes("/?job=feed") && !jobCalls[0].url.includes("dry=1"), JSON.stringify(jobCalls));
+  check("feedSplitTick split: caller does NOT rewrite lastrun (callee owns it)", (await env.STATE.get("feed:lastrun")) === before);
+  check("feedSplitTick split: logs feed_split_ok", (await guardWhats(env)).includes("feed_split_ok"));
+}
+{
+  // fallback on fetch throw -> inline-fail, lastrun refreshed by the inline run
+  await drainGuard();
+  const env = makeEnv();
+  await env.STATE.put("feed:lastrun", new Date(Date.now() - 30000).toISOString());
+  const before = await env.STATE.get("feed:lastrun");
+  jobCalls = []; bskyMode = "empty";
+  jobBehavior = async () => { throw new Error("self-fetch blocked"); };
+  const r = await feedSplitTick(env);
+  check("feedSplitTick fetch-throw: returns 'inline-fail'", r === "inline-fail", String(r));
+  check("feedSplitTick fetch-throw: inline run refreshes lastrun", (await env.STATE.get("feed:lastrun")) !== before && !isNaN(Date.parse(await env.STATE.get("feed:lastrun"))));
+  const whats = await guardWhats(env);
+  check("feedSplitTick fetch-throw: logs feed_split_fail + feed_inline_fallback", whats.includes("feed_split_fail") && whats.includes("feed_inline_fallback"), JSON.stringify(whats));
+}
+{
+  // fallback on callee ok:false -> inline-fail
+  await drainGuard();
+  const env = makeEnv();
+  await env.STATE.put("feed:lastrun", new Date(Date.now() - 30000).toISOString());
+  jobCalls = [];
+  jobBehavior = async () => ({ ok: true, status: 200, json: async () => ({ ok: false, err: "boom" }) });
+  const r = await feedSplitTick(env);
+  check("feedSplitTick callee ok:false: returns 'inline-fail'", r === "inline-fail", String(r));
+  check("feedSplitTick callee ok:false: logs feed_split_fail", (await guardWhats(env)).includes("feed_split_fail"));
+}
+{
+  // stale lastrun -> inline WITHOUT a self-fetch attempt
+  await drainGuard();
+  const env = makeEnv();
+  await env.STATE.put("feed:lastrun", new Date(Date.now() - 600000).toISOString());
+  const before = await env.STATE.get("feed:lastrun");
+  jobCalls = []; bskyMode = "empty";
+  jobBehavior = async () => { throw new Error("must not be called"); };
+  const r = await feedSplitTick(env);
+  check("feedSplitTick stale: returns 'inline-stale'", r === "inline-stale", String(r));
+  check("feedSplitTick stale: NO self-fetch attempted", jobCalls.length === 0);
+  check("feedSplitTick stale: inline run refreshes lastrun (next tick retries split)", (await env.STATE.get("feed:lastrun")) !== before);
+  const whats = await guardWhats(env);
+  check("feedSplitTick stale: logs feed_watchdog_stale + feed_inline_fallback", whats.includes("feed_watchdog_stale") && whats.includes("feed_inline_fallback"), JSON.stringify(whats));
+}
+{
+  // SELF_URL unset -> inline without any fetch
+  await drainGuard();
+  const env = makeEnv({ SELF_URL: "" });
+  jobCalls = []; bskyMode = "empty";
+  jobBehavior = async () => { throw new Error("must not be called"); };
+  const r = await feedSplitTick(env);
+  check("feedSplitTick no SELF_URL: returns 'inline-nouserlf'", r === "inline-nouserlf", String(r));
+  check("feedSplitTick no SELF_URL: NO fetch attempted", jobCalls.length === 0);
+  check("feedSplitTick no SELF_URL: lastrun written by inline run", !isNaN(Date.parse(await env.STATE.get("feed:lastrun") || "")));
+}
+
+// ---------- (8) two sequential live feed jobs: idempotent on an empty feed ----------
+{
+  await drainGuard();
+  const env = makeEnv();
+  bskyMode = "empty";
+  const r1 = await feedJob(env, {});
+  const r2 = await feedJob(env, {});
+  check("two sequential live feedJobs both ok, lastrun present", r1.ok === true && r2.ok === true && !isNaN(Date.parse(await env.STATE.get("feed:lastrun") || "")), JSON.stringify([r1, r2]));
+}
+
+// ---------- (9) service binding to self (Stage 1.5): URL self-fetch is DEAD (HTTP 404 live), the FEED_SELF binding is the primary transport ----------
+// Binding mock: records the Request (internal host, key header) and answers like a live feed job.
+const makeBinding = (behavior) => {
+  const calls = [];
+  return { calls, fetch: async (req) => { calls.push({ url: req.url, key: req.headers.get("x-kahwa-key") }); return behavior(req); } };
+};
+const okJob = async () => ({ ok: true, status: 200, json: async () => ({ ok: true, dry: true, posted: 0 }) });
+{
+  await drainGuard();
+  const binding = makeBinding(okJob);
+  const env = makeEnv({ FEED_SELF: binding });
+  jobCalls = [];
+  const { res, via } = await feedCallSelf(env, "/?job=feed&dry=1", 30000);
+  const j = await res.json();
+  check("feedCallSelf binding: uses FEED_SELF.fetch, via=binding", via === "binding" && binding.calls.length === 1, via);
+  check("feedCallSelf binding: internal host, dry path, key header", binding.calls[0].url === "https://feed-self/?job=feed&dry=1" && binding.calls[0].key === "test-quota-key", JSON.stringify(binding.calls));
+  check("feedCallSelf binding: callee body is the feed job", j.ok === true && j.dry === true, JSON.stringify(j));
+  check("feedCallSelf binding: NO global fetch (URL transport untouched)", jobCalls.length === 0);
+}
+{
+  await drainGuard();
+  const env = makeEnv(); // no binding -> URL fallback
+  jobCalls = [];
+  jobBehavior = async () => ({ ok: true, status: 200, json: async () => ({ ok: true, dry: true, posted: 0 }) });
+  const { res, via } = await feedCallSelf(env, "/?job=feed&dry=1", 30000);
+  check("feedCallSelf no binding: falls back to URL, via=url", via === "url" && jobCalls.length === 1, via + " " + JSON.stringify(jobCalls));
+  check("feedCallSelf no binding: callee body is the feed job", (await res.json()).ok === true);
+}
+{
+  const env = makeEnv({ SELF_URL: "" }); // no binding, no URL -> throws (never fetches another worker)
+  let threw = false;
+  try { await feedCallSelf(env, "/?job=feed&dry=1", 30000); } catch (e) { threw = /no feed transport/.test(String(e && e.message)); }
+  check("feedCallSelf no transport: throws 'no feed transport'", threw);
+  check("feedHasTransport: binding=true, url=true, neither=false", feedHasTransport(makeEnv({ FEED_SELF: makeBinding(okJob) })) === true && feedHasTransport(makeEnv()) === true && feedHasTransport(makeEnv({ SELF_URL: "" })) === false);
+}
+{
+  // probe=self via binding even with SELF_URL unset — the binding replaces the URL dependency entirely
+  await drainGuard();
+  const env = makeEnv({ SELF_URL: "", FEED_SELF: makeBinding(okJob) });
+  jobCalls = [];
+  const r = await feedJob(env, { probe: "self" });
+  check("probe=self via binding: ok:true via=binding with SELF_URL unset", r.ok === true && r.via === "binding" && r.calleeShapeOk === true, JSON.stringify(r));
+  check("probe=self via binding: NO global fetch", jobCalls.length === 0);
+}
+{
+  // feedSplitTick via binding -> "split", no global fetch, feed_split_ok logged
+  await drainGuard();
+  const binding = makeBinding(async () => ({ ok: true, status: 200, json: async () => ({ ok: true, dry: false, posted: 0, ms: 5 }) }));
+  const env = makeEnv({ FEED_SELF: binding });
+  await env.STATE.put("feed:lastrun", new Date(Date.now() - 30000).toISOString());
+  jobCalls = []; bskyMode = "empty";
+  const r = await feedSplitTick(env);
+  check("feedSplitTick via binding: returns 'split'", r === "split", String(r));
+  check("feedSplitTick via binding: binding called once, live path (no dry)", binding.calls.length === 1 && binding.calls[0].url === "https://feed-self/?job=feed", JSON.stringify(binding.calls));
+  check("feedSplitTick via binding: NO global fetch", jobCalls.length === 0);
+  check("feedSplitTick via binding: logs feed_split_ok", (await guardWhats(env)).includes("feed_split_ok"));
+}
+{
+  // feedSplitTick binding throw -> inline-fail (same fallback as a URL failure)
+  await drainGuard();
+  const binding = makeBinding(async () => { throw new Error("binding down"); });
+  const env = makeEnv({ FEED_SELF: binding });
+  await env.STATE.put("feed:lastrun", new Date(Date.now() - 30000).toISOString());
+  jobCalls = []; bskyMode = "empty";
+  const r = await feedSplitTick(env);
+  check("feedSplitTick binding-throw: returns 'inline-fail'", r === "inline-fail", String(r));
+  check("feedSplitTick binding-throw: NO global fetch", jobCalls.length === 0);
+  const whats = await guardWhats(env);
+  check("feedSplitTick binding-throw: logs feed_split_fail + feed_inline_fallback", whats.includes("feed_split_fail") && whats.includes("feed_inline_fallback"), JSON.stringify(whats));
+}
+
+// ---------- (10) Stage 2 wiring pin: the per-minute scheduled chain calls feedSplitTick, not run() directly ----------
+// scheduled() itself cannot run in a unit test (needs a cron event + full env), so pin the wiring in source: the chain line must route the feed step through feedSplitTick. If a later edit reverts it to run(env), this fails loudly instead of silently re-coupling the budgets.
+import { readFileSync } from "node:fs";
+{
+  const src = readFileSync(new URL("./worker.js", import.meta.url), "utf-8");
+  const chainLine = src.split("\n").find((l) => l.includes("kickoffTick(env)") && l.includes("mustCoverTick(env)") && l.includes("storyDrain(env)"));
+  check("stage2: per-minute chain line exists", typeof chainLine === "string" && chainLine.length > 0);
+  check("stage2: chain routes the feed step through feedSplitTick", typeof chainLine === "string" && chainLine.includes(".then(() => feedSplitTick(env)"), chainLine ? chainLine.slice(0, 200) : "no chain line");
+  check("stage2: chain does NOT call run(env) directly as the feed step", typeof chainLine === "string" && !chainLine.includes(".then(() => run(env)"), chainLine ? chainLine.slice(0, 200) : "no chain line");
+  check("stage2: feedSplitTick is exported", typeof feedSplitTick === "function");
+}
+
+globalThis.fetch = realFetch;
+console.log(`\nfeed-split: ${pass} passed, ${fail} failed`);
+process.exit(fail ? 1 : 0);

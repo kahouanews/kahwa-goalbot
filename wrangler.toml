@@ -26,6 +26,10 @@ class_name = "QuotaDO"
 binding = "VOICE"
 service = "kahwa-voice"
 
+[[services]]
+binding = "FEED_SELF"
+service = "kahwa-goalbot"
+
 [vars]
 AP_OVERFLOW = "true"
 AP_WEBHOOK = "https://cloud.activepieces.com/api/v1/webhooks/7oxZN8zM9XynmeiL3A9ux"
