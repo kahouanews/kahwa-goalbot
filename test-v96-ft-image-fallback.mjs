@@ -35,7 +35,9 @@ check("card URL is the l7scqr2u FT card", url.startsWith("https://res.cloudinary
 
 // --- stub fetch: Cloudinary card URLs 400 (the live font error), statics per live state ---
 const realFetch = globalThis.fetch;
-const imgOk = { ok: true, status: 200, headers: { get: (n) => (String(n).toLowerCase() === "content-type" ? "image/jpeg" : null) } };
+const JPEG_MAGIC = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01]).buffer; // minimal real JPEG header (FF D8 FF E0 + JFIF)
+const imgOk = { ok: true, status: 200, headers: { get: (n) => (String(n).toLowerCase() === "content-type" ? "image/jpeg" : null) }, arrayBuffer: async () => JPEG_MAGIC }; // 2026-11-22: firstGoodImage now validates magic bytes, so the stub must carry real JPEG bytes
+const imgCorrupt = { ok: true, status: 200, headers: { get: (n) => (String(n).toLowerCase() === "content-type" ? "image/jpeg" : null) }, arrayBuffer: async () => new Uint8Array([0xef, 0xbf, 0xbd, 0xef, 0xbf, 0xbd, 0xef, 0xbf, 0xbd, 0xef, 0xbf, 0xbd, 0x00, 0x10, 0x4a, 0x46]).buffer }; // live monobb558 /img/*.jpg: 200 + image/jpeg header, but U+FFFD-mangled bytes (not a JPEG)
 const err400 = { ok: false, status: 400, headers: { get: (n) => (String(n).toLowerCase() === "content-type" ? "application/json; charset=UTF-8" : null) } };
 const err404 = { ok: false, status: 404, headers: { get: () => "text/plain" } };
 const SELF = "https://kahwa-goalbot.tffhjhfxdguu.workers.dev/img/ft.jpg"; // live SELF_URL: /img/ft.jpg 404s
@@ -43,9 +45,13 @@ const MONO = "https://kahwa-goalbot.monobb558.workers.dev/img/ft.jpg"; // known-
 const plain = { ...card }; delete plain.hcr; delete plain.acr; delete plain.stats;
 const plainUrl = cardUrl("ft", plain);
 
-// 1) incident replay: card 400s, SELF static 404s, monobb558 static 200s -> static image, post proceeds
+// 1) incident replay (2026-11-22 update): card 400s, SELF static 404s, monobb558 static 200s BUT its bytes are corrupt (live-verified 22 Nov: U+FFFD header, not a JPEG) -> rejected, text-only, post proceeds instead of dying on every media leg (Mbappe pen 39')
+globalThis.fetch = async (u) => (String(u).includes("res.cloudinary.com") ? err400 : String(u).includes("monobb558") ? imgCorrupt : err404);
+check("incident replay: corrupt monobb558 static is rejected -> text-only (\"\")", (await firstGoodImage([url, plainUrl, SELF, MONO])) === "");
+
+// 1b) healthy static still works: monobb558 static returns real JPEG bytes -> static image, post proceeds
 globalThis.fetch = async (u) => (String(u).includes("res.cloudinary.com") ? err400 : String(u).includes("monobb558") ? imgOk : err404);
-check("incident replay: broken card falls back to the monobb558 static image", (await firstGoodImage([url, plainUrl, SELF, MONO])) === MONO);
+check("broken card falls back to a HEALTHY monobb558 static image", (await firstGoodImage([url, plainUrl, SELF, MONO])) === MONO);
 
 // 2) last resort: everything fails -> "" (text-only), post proceeds instead of throwing
 globalThis.fetch = async () => err400;

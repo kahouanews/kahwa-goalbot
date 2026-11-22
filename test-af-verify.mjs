@@ -2,7 +2,7 @@
 // Pure decision tests use canned API-Football /fixtures/events JSON (no live
 // calls); the end-to-end tests stub global fetch (fixtures + events + FotMob
 // bundle). Run: node test-af-verify.mjs
-import { verifyAfGoal, afGoalDecide, afFindFixture, afLeagueForFm, afTeamMatch } from "./worker.js";
+import { verifyAfGoal, afGoalDecide, afFindFixture, afLeagueForFm, afTeamMatch, setAfViaRelay } from "./worker.js";
 
 let pass = 0, fail = 0;
 const check = (name, got, want) => {
@@ -111,6 +111,65 @@ globalThis.fetch = mkBundleStub([{ name: "English Premier League", ccode: "ENG",
 check("epl-null", { v: String(await afLeagueForFm({}, { home: "Arsenal", away: "Chelsea" })) }, { v: "null" });
 globalThis.fetch = mkBundleStub([]);
 check("empty-bundle-null", { v: String(await afLeagueForFm({}, scAhly)) }, { v: "null" });
+// --- Relay path (2026-11-21): goalbot -> InstaBox relay (dedicated IPv6) ---
+console.log("== verifyAfGoal via relay (stubbed fetch) ==");
+const RELAY_HOST = "8787-agq4jvv5o5c5ojzem7zhgo4jqy.instabox.tech";
+const relayEnv = { API_FOOTBALL_KEY: "test-key", QUOTA_KEY: "test-quota" };
+// mode: "ok" | "down" (relay throws) | "403" (relay answers upstream 403) | "429" (relay own cap)
+const mkRelayStub = (mode, calls, seenAuth) => async (url, opts) => {
+  const u = String(url);
+  calls.push(u);
+  if (opts && opts.headers && opts.headers.authorization) seenAuth.push(opts.headers.authorization);
+  const isRelay = u.includes(RELAY_HOST);
+  const isDirect = u.includes("v3.football.api-sports.io");
+  if (isRelay) {
+    if (mode === "down") throw new Error("relay down");
+    if (mode === "403") return { ok: false, status: 403, json: async () => ({ errors: { access: "Your account is suspended, check on https://dashboard.api-football.com." }, response: [] }) };
+    if (mode === "429") return { ok: false, status: 429, json: async () => ({ error: "relay daily/minute cap reached" }) };
+    if (u.includes("/fixtures?")) return { ok: true, json: async () => ({ errors: [], results: afList.length, response: afList }) };
+    if (u.includes("/fixtures/events")) return { ok: true, json: async () => ({ errors: [], results: 1, response: [afEv(23, "Al Ahly")] }) };
+  }
+  if (isDirect) {
+    if (u.includes("/fixtures?")) return { ok: true, json: async () => ({ errors: [], results: afList.length, response: afList }) };
+    if (u.includes("/fixtures/events")) return { ok: true, json: async () => ({ errors: [], results: 1, response: [afEv(23, "Al Ahly")] }) };
+  }
+  return { ok: false, json: async () => null };
+};
+const noDirect = (calls) => ({ v: calls.some((u) => u.includes("v3.football.api-sports.io")) ? "yes" : "no" });
+const sawDirect = (calls) => ({ v: calls.some((u) => u.includes("v3.football.api-sports.io")) ? "yes" : "no" });
+const sawRelay = (calls) => ({ v: calls.some((u) => u.includes(RELAY_HOST)) ? "yes" : "no" });
+
+// Relay ON + relay healthy -> confirmed via relay, direct never touched, bearer sent.
+setAfViaRelay(true);
+let calls = [], seenAuth = [];
+globalThis.fetch = mkRelayStub("ok", calls, seenAuth);
+check("relay-ok-confirmed", await verifyAfGoal({ ...relayEnv }, scAhly, 23, "Al Ahly", 233), { v: "confirmed", why: "C-AF1-minute-team" });
+check("relay-ok-no-direct", noDirect(calls), { v: "no" });
+check("relay-ok-bearer", { v: seenAuth.includes("Bearer test-quota") ? "yes" : "no" }, { v: "yes" });
+// Relay ON + relay down (throws) -> falls back to direct, still confirmed.
+calls = []; seenAuth = [];
+globalThis.fetch = mkRelayStub("down", calls, seenAuth);
+check("relay-down-fallback-confirmed", await verifyAfGoal({ ...relayEnv }, scAhly, 23, "Al Ahly", 233), { v: "confirmed", why: "C-AF1-minute-team" });
+check("relay-down-used-direct", sawDirect(calls), { v: "yes" });
+// Relay ON + relay answers 403 (upstream suspended passed through) -> unknown,
+// direct NEVER called (a relay answer is an upstream answer, not a relay failure).
+calls = []; seenAuth = [];
+globalThis.fetch = mkRelayStub("403", calls, seenAuth);
+check("relay-403-unknown", await verifyAfGoal({ ...relayEnv }, scAhly, 23, "Al Ahly", 233), { v: "unknown", why: "U1-af-nofixture" });
+check("relay-403-no-direct", noDirect(calls), { v: "no" });
+// Relay ON + relay own 429 cap -> unknown, direct never called.
+calls = []; seenAuth = [];
+globalThis.fetch = mkRelayStub("429", calls, seenAuth);
+check("relay-429-unknown", await verifyAfGoal({ ...relayEnv }, scAhly, 23, "Al Ahly", 233), { v: "unknown", why: "U1-af-nofixture" });
+check("relay-429-no-direct", noDirect(calls), { v: "no" });
+// Relay OFF (default) -> direct only, relay host never touched.
+setAfViaRelay(false);
+calls = []; seenAuth = [];
+globalThis.fetch = mkRelayStub("ok", calls, seenAuth);
+check("relay-off-direct-confirmed", await verifyAfGoal({ ...relayEnv }, scAhly, 23, "Al Ahly", 233), { v: "confirmed", why: "C-AF1-minute-team" });
+check("relay-off-no-relay", sawRelay(calls), { v: "no" });
+setAfViaRelay(false);
+
 globalThis.fetch = realFetch;
 
 console.log(`\n${pass} passed, ${fail} failed`);

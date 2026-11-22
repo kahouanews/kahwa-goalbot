@@ -84,6 +84,21 @@ check("swapped-orientation", verifyGoalDecide(swapped, scBiskra, 32, "US Biskra"
 check("later-same-team-goal-P1", verifyGoalDecide(setifDet("54'", false, [
   goalEv(20, true, "Merouane Zerrouki", 0, 0),
 ]), scSetif, 9, "ES Setif"), { v: "contradicted", why: "P1-arithmetic" });
+// 13b. Espi 85' (Real Madrid 2-1 Celta Vigo, 21 Nov 2026): the actor says 85', FotMob
+//      records the SAME goal at 86' (pre [1,1]). P1 must NOT fire on FotMob's own
+//      goal — the ±1 tolerance matches C1. Before the fix this dropped a real goal.
+const espiDet = {
+  header: {
+    status: { finished: false, started: true, ongoing: true, liveTime: { short: "86'", long: "", maxTime: 90 } },
+    teams: [{ name: "Real Madrid", score: 2 }, { name: "Celta Vigo", score: 1 }],
+  },
+  content: { matchFacts: { events: { events: [
+    goalEv(6, false, "Pablo Duran", 0, 0),
+    goalEv(66, true, "Jude Bellingham", 0, 1),
+    goalEv(86, true, "Carlos Espi", 1, 1),
+  ] } } },
+};
+check("espi-85-vs-fotmob-86-P1-no-fire", verifyGoalDecide(espiDet, { home: "Real Madrid", away: "Celta Vigo", hs: "2", as: "1" }, 85, "Real Madrid"), { v: "confirmed", why: "C1-minute-team" });
 // 14. Clock from events when liveTime is absent (e.g. "HT"): the fallback clock is the latest
 //     event minute (55). The 55' Sétif goal's pre-score [1,0] is CONSISTENT with the claimed
 //     9' goal (P1 does not fire), but no FotMob goal sits at 9'±1 and the clock is past 9+10,
