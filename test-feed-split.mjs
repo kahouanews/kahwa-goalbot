@@ -26,12 +26,69 @@
 // Dedupe itself (no double-post from two feed runs) rests on claimOnce/evK,
 // already covered by test-dup-goal-fix (49/0); the split calls the SAME run(),
 // never a copy — that identity is what these tests pin down.
-import { feedJob, feedSplitTick, feedSelfUrl, feedCallSelf, feedHasTransport, feedWatchdogStale, feedAuthOk, FEED_SPLIT_STALE_MS, guardFlush } from "./worker.js";
+import { feedJob, feedSplitTick, feedSelfUrl, feedCallSelf, feedHasTransport, feedWatchdogStale, feedAuthOk, FEED_SPLIT_STALE_MS, guardFlush, wrapState, kvbReset } from "./worker.js";
 
 let pass = 0, fail = 0;
 const check = (name, cond, extra = "") => { console.log((cond ? "PASS" : "FAIL") + " — " + name + (cond ? "" : " " + extra)); cond ? pass++ : fail++; };
 
 const realFetch = globalThis.fetch;
+
+// ---------- mock Durable Object (healthy): kc_*/sp_*/quota ops in memory ----------
+// KV BURN FIX (2026-11-23): the test envs must be WRAPPED (like live — fetchMain
+// and scheduled() both wrap env0), so state lands in the DO and guardFlush routes
+// via putBatched. The old raw envs made guardWhats depend on guardFlush's raw-KV
+// fallback — the very bug that burned 1,084 raw puts/day. This mock is the same
+// shape as test-kv-burn-2026-11-23.mjs's makeDo.
+function makeDo() {
+  const st = new Map(); // "kc:<key>" -> {v, e} | {tomb, e}
+  const ops = {};
+  const K = (k) => "kc:" + k;
+  const now = () => Date.now();
+  async function handle(b) {
+    ops[b.op] = (ops[b.op] || 0) + 1;
+    if (b.op === "kc_mget") {
+      const m = {};
+      for (const k of (b.keys || []).slice(0, 128)) {
+        const e = st.get(K(k));
+        if (e && (!e.e || e.e > now())) m[k] = e.tomb ? { tomb: 1 } : { v: e.v };
+      }
+      return { ok: true, m };
+    }
+    if (b.op === "kc_put") { st.set(K(b.k), { v: String(b.v), e: b.ttl ? now() + b.ttl * 1000 : 0 }); return { ok: true }; }
+    if (b.op === "kc_mput") {
+      for (const it of (b.items || []).slice(0, 128)) { const k = it.k ?? it[0], v = it.v ?? it[1], ttl = it.ttl ?? it[2] ?? 0; st.set(K(k), { v: String(v), e: ttl ? now() + ttl * 1000 : 0 }); }
+      return { ok: true, n: (b.items || []).length };
+    }
+    if (b.op === "kc_claim") {
+      const e = st.get(K(b.k));
+      if (e && !e.tomb && (!e.e || e.e > now())) return { ok: false, v: e.v };
+      st.set(K(b.k), { v: String(b.v || "1"), e: now() + (b.ttl || 43200) * 1000 });
+      return { ok: true };
+    }
+    if (b.op === "kc_claims") {
+      const results = [];
+      for (const it of (b.items || []).slice(0, 128)) {
+        const e = st.get(K(it.k));
+        if (e && !e.tomb && (!e.e || e.e > now())) results.push({ ok: false, v: e.v });
+        else { st.set(K(it.k), { v: String(it.v || "1"), e: now() + (it.ttl || 43200) * 1000 }); results.push({ ok: true }); }
+      }
+      return { ok: true, results };
+    }
+    if (b.op === "kc_del") { st.set(K(b.k), { tomb: 1, e: now() + 30 * 864e5 }); return { ok: true }; }
+    if (b.op === "kc_stats") {
+      return { ok: true, day: new Date().toISOString().slice(0, 10), r: 0, w: 0, d: 0, err: 0, q: 0, lvl: 0, tot: { r: 0, w: 0, d: 0, l: 0 }, pct: { r: 0, w: 0, d: 0, l: 0, q: 0 }, reserve: { r: 0, w: 0, d: 0, l: 0 } };
+    }
+    if (b.op === "sp_next") return { ok: false, why: "empty" };
+    if (b.op === "sp_check") return { ok: true };
+    if (b.op === "sp_release" || b.op === "sp_big") return { ok: true };
+    if (b.op === "status") return { ok: true, kind: b.kind, max: b.max || 0, count: 0, left: b.max || 0 };
+    if (b.op === "reserve") return { ok: true, ts: Date.now() };
+    if (b.op === "release" || b.op === "seed") return { ok: true };
+    return { ok: true };
+  }
+  const stub = { fetch: async (_url, opts) => ({ json: async () => handle(JSON.parse(opts.body)) }) };
+  return { QUOTA: { idFromName: (_n) => "page", get: (_id) => stub }, _ops: ops, _st: st };
+}
 
 function makeEnv(vars = {}) {
   const store = new Map();
@@ -41,7 +98,9 @@ function makeEnv(vars = {}) {
     delete: async (k) => { store.delete(k); },
   };
   STATE.raw = STATE;
-  return { QUOTA_KEY: "test-quota-key", SELF_URL: "https://kahwa-goalbot.tffhjhfxdguu.workers.dev", KV_BUDGET: "false", ...vars, STATE, _store: store };
+  const { QUOTA, _ops, _st } = makeDo();
+  const raw = { QUOTA_KEY: "test-quota-key", SELF_URL: "https://kahwa-goalbot.tffhjhfxdguu.workers.dev", KV_BUDGET: "false", ...vars, STATE, QUOTA, _store: store, _doStore: _st, _doOps: _ops };
+  return wrapState(raw); // live path: fetchMain/scheduled wrap env0 — the test must too
 }
 const mockReq = (url, keyHeader = null, kParam = null) => {
   const u = new URL(url + (kParam ? (url.includes("?") ? "&" : "?") + "k=" + kParam : ""));
@@ -49,6 +108,8 @@ const mockReq = (url, keyHeader = null, kParam = null) => {
 };
 const drainGuard = async () => { await guardFlush(makeEnv()); }; // flush any leftover buffered lines into a throwaway env
 const guardWhats = async (env) => { await guardFlush(env); return JSON.parse((await env.STATE.get("guard:log")) || "[]").map((l) => l.what); };
+// DO-backed keys (the wrapped env writes state to the DO, not the raw store)
+const doKeys = (env, prefix) => [...env._doStore.keys()].filter((k) => k.startsWith("kc:" + prefix)).map((k) => k.slice(3));
 
 // ---------- (1) feedSelfUrl ----------
 check("feedSelfUrl returns SELF_URL", feedSelfUrl(makeEnv()) === "https://kahwa-goalbot.tffhjhfxdguu.workers.dev");
@@ -104,7 +165,7 @@ let jobBehavior = async () => ({ ok: true, status: 200, json: async () => ({ ok:
   const r = await feedJob(env, { dry: true });
   check("feedJob dry returns ok:true dry:true posted:0", r.ok === true && r.dry === true && r.posted === 0, JSON.stringify(r));
   check("feedJob dry writes NO feed:lastrun", (await env.STATE.get("feed:lastrun")) === null);
-  check("feedJob dry writes NO last:* marks", [...env._store.keys()].filter((k) => k.startsWith("last:")).length === 0);
+  check("feedJob dry writes NO last:* marks (raw store or DO)", [...env._store.keys()].filter((k) => k.startsWith("last:")).length === 0 && doKeys(env, "last:").length === 0);
   check("feedJob dry makes no self-fetch", jobCalls.length === 0);
 }
 
