@@ -58,7 +58,11 @@ console.log("== G2. claimMinKeys: adjacent-minute goals ==");
   const r51 = await claimMinKeys(env3, "red", cap51, "test", day);
   check("G2e named 51' red blocked by the nameless 50' claim", r51 === null, JSON.stringify(r51));
   // minScorerKey units
-  check("G2f minScorerKey goal surname", minScorerKey("goal", goal44) === "صلاح", minScorerKey("goal", goal44));
+  // 2026-11-23 (sports audit, Esposito duplicate): sibilants collapse to
+  // one class in the KEY only (ص/ز/ظ/ذ/ث -> س), so "صلاح" keys as "سلاح"
+  // and collides with a "سلاح" rendering of the same scorer.
+  check("G2f minScorerKey goal surname (sibilant-normalised)", minScorerKey("goal", goal44) === "سلاح", minScorerKey("goal", goal44));
+  check("G2f2 صلاح vs سلاح renderings of one scorer collide", minScorerKey("goal", goal44) === minScorerKey("goal", goal44.replace("صلاح", "سلاح")));
   check("G2g minScorerKey strips diacritics (بَهْرَام -> بهرام)", minScorerKey("goal", "⚽ هدف! أبْدُوَلي بَهْرَام يسجل للصين في الدقيقة 38") === "بهرام", minScorerKey("goal", "⚽ هدف! أبْدُوَلي بَهْرَام يسجل للصين في الدقيقة 38"));
   check("G2h minScorerKey nameless red is empty", minScorerKey("red", cap50) === "");
   check("G2i minScorerKey VAR is empty", minScorerKey("var", "❌ إلغاء الهدف بعد العودة لتقنية الفيديو في الدقيقة 78") === "");
