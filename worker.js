@@ -801,16 +801,19 @@ const AF_BASE = "https://v3.football.api-sports.io";
 // the sandbox's own dedicated IPv6 (no NAT, not shared with other customers;
 // the sandbox's shared NAT IPv4 would be the same failure mode). Verified
 // live 21 Nov: /status through the relay returns the upstream suspended
-// error, egress 2600:1f14:34cf:7b15:105b::13a. Flip AF_VIA_RELAY to true ONLY
-// after the account is reinstated; until then the hook stays dormant (fail
-// open). Relay auth reuses env.QUOTA_KEY (already a Worker secret — no new
-// binding, no new var). Fallback: "direct" (as specified) re-exposes the
-// shared-IP suspension risk on every relay outage; "skip" keeps verification
-// off when the relay is down (fail open). Relay code + report:
+// error, egress 2600:1f14:34cf:7b15:105b::13a. Flipped to true 2026-11-23
+// on Momo's order: support's bot asked for the switch to the dedicated-IP
+// relay (plus a follow-up message once switched) as the reinstatement
+// precondition; the reinstatement request is already filed. Until the
+// account is reinstated the hook stays dormant (upstream returns the
+// suspended error -> fail open). Relay auth reuses env.QUOTA_KEY (already
+// a Worker secret — no new binding, no new var). Fallback "skip" keeps
+// verification off when the relay is down (fail open) — never falls back
+// to direct shared IPs. Relay code + report:
 // ~/workspace/kahwa-project/api-football-relay-2026-11-21/
 const AF_RELAY_URL = "https://8787-agq4jvv5o5c5ojzem7zhgo4jqy.instabox.tech";
-let AF_VIA_RELAY = false; // flip to true after reinstatement
-const AF_RELAY_FALLBACK = "direct"; // "direct" | "skip"
+let AF_VIA_RELAY = true; // flipped 2026-11-23 (was false until reinstatement)
+const AF_RELAY_FALLBACK = "skip"; // "direct" | "skip"
 const AF_SEASON = 2026;
 const AF_LEAGUE = { "egy.1": 233, "caf.champions": 12 }; // bot lg key -> API-Football league id
 const AF_CAP = 8; // verifications per tick (run__0 and mustCoverTick each)
@@ -6952,7 +6955,7 @@ async function fpReport(env) {
 }
 
 export const setReach = (v) => { REACH_ON = !!v; };
-export const setAfViaRelay = (v) => { AF_VIA_RELAY = !!v; }; // test hook for the AF relay flip (2026-11-21) — live flip is the AF_VIA_RELAY const, after reinstatement
+export const setAfViaRelay = (v) => { AF_VIA_RELAY = !!v; }; // test hook for the AF relay flip (2026-11-21) — live flip is the AF_VIA_RELAY const (flipped true 2026-11-23)
 export { tgNorm, tgChoose, tgRetag, tgSplit, tgIndex, tagsValidate, tagsSelftest, tagsLoad, tagsRoute, tagsState, tagsReset, tagsSet, TAGS_SEED, TG_LATIN_ALLOW, kvbReset, hasBait, reachClean, kvFlush, guardFlush, guardLog, foRecord, foEvaluate, kvCacheClear, KV_LIMITS, KV_GW_RESERVE, CAF_LG, CAF_LG_NAMES, CAF_LOGO_KEYS, CAF_OFFICIAL, cafEmbL, cafMarkL, cafLayerId, cxLogoL, xl, xurlBig, csz, CARD_AR_F, CARD_COMP_F, isTopTeam, isTopMatch, isPopTeam, topLine, popular, leagueAr, capUndo, fpPlan, fpMegaFrom, fpFlush, fpNote, fpDaily, fpReport, fpQuiet, fpAlign, fpIsNU, FP, TOP_RE, send2, publishAlbum, albDrain, albQueue, holdUntil, capAllowed, dayCap, threeClockOk, luKey, t2RoundAlbum, scorersCapture, dzHM, asList, crestFor, crestMatch, crestList, crestFotmob, fmBadgeId, FM_BADGE_SEED, cardCrests, crestLayers, NAT_ISO, sha16, claimOnce, claimMany, unclaim, unclaimAll, evKey, evGoalMinKey, evMinKey, minScorerKey, claimMinKeys, zernioFind, ytRun, fixturesRun, onThisDayRun, spHandle, spDecide, spFresh, postStory, storyDrain, ftStar, playerPk, ppLayers, portraitFor, getLastSc, SP, spDO, isBanned, uaeOk, uaeLive, wrapState, kcHandle, kvUsage, KV_ONLY, _setBanUae, run, bufferPost, bufferPost0, zernioPost, woopPost, shapelessPost, hermosoPost, classifyFbErr, pubHealth, cxSetBudget, cxFmCrest, cupsTick, cxActive, cxGroupTick, cxRoundTick, cxFinalTick, cxFinalPost, cxRoundTies, cxMatchCard, cxMatchLayers, cxStandings, cxCards, cxGroupLayers, cxChain, cxNames, cxWikiBoxes, cxClinched, cxCrestPrep, cxPrep, cxComps, CX_GROUPS, CX_ROUNDS, CX_FINALS, CUPS_WIN, bracketRun, cupDay, cupRun, cupNote, cupSide, roundAr, table2Tick, t2Form, t2Standings, t2Layers, t2Render, t2Caption, T2_COMPS, teamKey, playerKey, toArabic, HT_RESUME_LINE, resolve, resolveCheap, cardUrl, firstGoodImage, scorersBlock, espnScorersFallback, fotmobScorersByTeams, verifyFeedGoal, verifyGoalDecide, verifyFtDecide, verifyFeedFt, verifyAfGoal, afGoalDecide, afFindFixture, afLeagueForFm, afTeamMatch, afFetch, afFixtures, feedLeagueKey, fmFindMatch, fmClock, goalMin, parseScore, fmScorersFrom, tr, pl, teamLookup, playerLookup, guardText, guardImageUrl, translitName, phonOK, resolveNames, isBadScorer, tagify, bigTeam, coachOf, badCoachName, groupedLines, POSRANK, POSGRP_AR, koDtLine, espnStatsFor, statsCardUrl, fifaRankingFetch, fifaRankingFetchFifa, fifaRankingFetchWiki, fifaIsoDate, fotmobReferee, refereeLine, fmStartedSet, FM_LG, fmMatchLeagues, fmLgKey, fmLiveRecs, fmFinishedRecs, fmKoEvent, FM_FT_ONLY, rankingCardUrl, rankingCaption, rankingTick, rankingSeed, fifaRowAr, fifaDateStr, kickoffTick, koDecide, koGatePass, koCaption, koFetchDay, t2Day, espnEvents, fotmobDay, fotmobEvents, koKey, koSharedKey, koPublish, fmLineupsFrom, fmLineupsByTeams, lineupRun, mustCoverTick, mcPublish, mcGoalKey, postedGoalMinutes, mcGoalScore, mcWrite, mcGet, mcDay, concacafImportantNow, isSauDomestic, sauImportantMatch, isBraDomestic, braImportantMatch, isArgDomestic, argImportantMatch, isEgyDomestic, egyImportantMatch, isNewLeagueCup, isCupFinal, cupFinalRound, isEgyBig, LG_EN, makeAccept, extractFbPostId, bumpOkDay, foPost, manualFtTick, manualRound, AMPUTEE_WC, cleanTeamAr, LR, feedJob, feedSplitTick, feedSelfUrl, feedCallSelf, feedHasTransport, feedWatchdogStale, feedAuthOk, FEED_SPLIT_STALE_MS, FEED_SPLIT_TIMEOUT_MS };
 export const getCard = () => CARD;
 export const setClaimCrit = (v) => { CLAIM_CRIT = !!v; };
