@@ -148,13 +148,18 @@ globalThis.fetch = async (url) => {
 };
 const finRecs = await fmFinishedRecs({}, ["20261123"]);
 const finIds = finRecs.map((r) => String(r.fmId)).sort();
-check("fmFinishedRecs returns 3 (2 league + 1 cup)", finRecs.length, 3);
-check("fmFinishedRecs ids", JSON.stringify(finIds), JSON.stringify(["5996762", "5996763", "5996801"]));
+// 2026-11-23 (sports audit, Atalanta–Inter): fmFinishedRecs now covers ALL
+// covered leagues, not just FM_FT_ONLY (Egypt) — the Egypt-only filter left
+// every other league's FT dependent on a lineup having posted. The ENG
+// match is now included too; Egypt recs are unchanged.
+check("fmFinishedRecs returns 4 (2 league + 1 cup + 1 ENG)", finRecs.length, 4);
+check("fmFinishedRecs ids", JSON.stringify(finIds), JSON.stringify(["5996762", "5996763", "5996801", "999001"]));
 check("fmFinishedRecs league rec lg=egy.1", finRecs.find((r) => String(r.fmId) === "5996763")?.lg, "egy.1");
 check("fmFinishedRecs cup rec lg=egy.cup", finRecs.find((r) => String(r.fmId) === "5996801")?.lg, "egy.cup");
+check("fmFinishedRecs ENG rec lg=eng.1", finRecs.find((r) => String(r.fmId) === "999001")?.lg, "eng.1");
 check("fmFinishedRecs stale (6h) excluded", !finIds.includes("5996767"), true);
 check("fmFinishedRecs ongoing excluded", !finIds.includes("5996770"), true);
-check("fmFinishedRecs ENG excluded", !finIds.includes("999001"), true);
+check("fmFinishedRecs ENG included (all-leagues policy)", finIds.includes("999001"), true);
 check("fmFinishedRecs recs carry lgAr", finRecs.find((r) => String(r.fmId) === "5996763")?.lgAr, "الدوري المصري");
 const capRecs = await fmFinishedRecs({}, ["20261124"]);
 check("fmFinishedRecs capped at 6", capRecs.length, 6);
