@@ -68,6 +68,9 @@ check("different-teams", { v: afTeamMatch("Al Ahly", "Zamalek") ? "yes" : "no" }
 check("ahly-vs-ahli-tripoli", { v: afTeamMatch("Al Ahly", "Al Ahli Tripoli") ? "yes" : "no" }, { v: "no" });
 
 // --- End-to-end verifyAfGoal with stubbed fetch ---
+// Direct-path cases: relay OFF (module default is relay-ON since the
+// 2026-11-23 flip; these cases stub only the direct AF host).
+setAfViaRelay(false);
 console.log("== verifyAfGoal (stubbed fetch) ==");
 const realFetch = globalThis.fetch;
 const afList = [afFixture("Al Ahly", "El Gouna", 1, 0, "2H")];
@@ -146,11 +149,12 @@ globalThis.fetch = mkRelayStub("ok", calls, seenAuth);
 check("relay-ok-confirmed", await verifyAfGoal({ ...relayEnv }, scAhly, 23, "Al Ahly", 233), { v: "confirmed", why: "C-AF1-minute-team" });
 check("relay-ok-no-direct", noDirect(calls), { v: "no" });
 check("relay-ok-bearer", { v: seenAuth.includes("Bearer test-quota") ? "yes" : "no" }, { v: "yes" });
-// Relay ON + relay down (throws) -> falls back to direct, still confirmed.
+// Relay ON + relay down (throws) -> fallback is "skip" (2026-11-23 flip):
+// unknown, direct NEVER called (no shared-IP fallback).
 calls = []; seenAuth = [];
 globalThis.fetch = mkRelayStub("down", calls, seenAuth);
-check("relay-down-fallback-confirmed", await verifyAfGoal({ ...relayEnv }, scAhly, 23, "Al Ahly", 233), { v: "confirmed", why: "C-AF1-minute-team" });
-check("relay-down-used-direct", sawDirect(calls), { v: "yes" });
+check("relay-down-skip-unknown", await verifyAfGoal({ ...relayEnv }, scAhly, 23, "Al Ahly", 233), { v: "unknown", why: "U1-af-nofixture" });
+check("relay-down-no-direct", sawDirect(calls), { v: "no" });
 // Relay ON + relay answers 403 (upstream suspended passed through) -> unknown,
 // direct NEVER called (a relay answer is an upstream answer, not a relay failure).
 calls = []; seenAuth = [];
