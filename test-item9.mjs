@@ -16,8 +16,9 @@ const check = (name, got, want) => {
 };
 const approx = (name, got, want, eps = 0.01) => check(name, Math.abs(got - want) < eps, true);
 
-// Parse a text layer: l_text:Cairo@google_<size>_700:<enc>,co_rgb:<col>/fl_layer_apply,g_<g>,x_<x>,y_<y>
-const layers = (url) => [...url.matchAll(/l_text:Cairo@google_(\d+)_700:([^,]+),co_rgb:([0-9A-F]+)\/fl_layer_apply,g_([a-z_]+),x_(-?\d+),y_(-?\d+)/g)]
+// Parse a text layer: l_text:Cairo@google_<size>_700[_center_line_spacing_<ls>]:<enc>,co_rgb:<col>/fl_layer_apply,g_<g>,x_<x>,y_<y>
+// (the optional _center_line_spacing_<ls> suffix is the stats scorer layer, 2026-11-23 radical fix v2; ls is negative)
+const layers = (url) => [...url.matchAll(/l_text:Cairo@google_(\d+)_700(?:_center_line_spacing_-?\d+)?:([^,]+),co_rgb:([0-9A-F]+)\/fl_layer_apply,g_([a-z_]+),x_(-?\d+),y_(-?\d+)/g)]
   .map((m) => ({ size: +m[1], txt: decodeURIComponent(m[2]), col: m[3], g: m[4], x: +m[5], y: +m[6] }));
 const teamLayer = (url, g, x) => layers(url).find((l) => l.g === g && l.x === x && l.col === "FFFFFF" && l.y === 200);
 const compLayer = (url, y) => layers(url).find((l) => l.col === "FFD400" && l.g === "north" && l.y === y);
@@ -72,11 +73,16 @@ const stAway = layers(st).find((l) => l.g === "north" && l.x === 305 && l.y === 
 check("stats away name size 23", stAway?.size, 23);
 approx("stats away bound width <= 250px", stAway.size * CARD_AR_F * [..."مولودية الجزائر"].length <= 250, true);
 
-// --- (2) stats scorer lines ---
-const stHsc = layers(st).find((l) => l.g === "north" && l.x === -305 && l.y === 416);
-check("stats home scorer line size 28 (was 30; min floor 28 binds)", stHsc?.size, 28);
-// realistic bound: measured scorer-line factor 0.425 local (~0.45 Cloudinary)
-approx("stats scorer realistic bound <= 400px", stHsc.size * 0.45 * [..."بن يحيى 12'، سليماني 67'"].length <= 400, true);
+// --- (2) stats scorer lines (2026-11-23 radical fix v2: 2 scorers -> Zone A above the rule, ls -20) ---
+// Fixture hsc "بن يحيى 12'، سليماني 67'" splits into 2 entries (nMax=2, longest 11) -> fs 28, ls -20, yTop 336.
+const stHsc = layers(st).find((l) => l.g === "north" && l.x === -305 && l.col === "FFD400" && l.txt.includes("بن يحيى"));
+check("stats home scorer is a multi-line layer, size 28", stHsc?.size, 28);
+check("stats home scorer yTop 336 (Zone A, above the gold rule)", stHsc?.y, 336);
+check("stats home scorer has 2 lines (no joined one-liner)", stHsc?.txt.split("\n").length, 2);
+check("stats home scorer has no joined '، ' line", stHsc?.txt.includes("، "), false);
+approx("stats scorer width bound <= 470px (0.64 worst, longest 11)", stHsc.size * 0.64 * 11 <= 470, true);
+const stAsc = layers(st).find((l) => l.g === "north" && l.x === 305 && l.col === "FFD400" && l.txt.includes("بلايلي"));
+check("stats away scorer shares fs 28 + yTop 336 (shared nMax=2)", stAsc?.size === 28 && stAsc?.y === 336, true);
 
 check("stats base unchanged", st.includes("/q_87/kahwa_br/kahwa_stats_pro3_ftr.jpg"), true);
 // csz itself untouched (default factor preserved for other callers)

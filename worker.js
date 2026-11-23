@@ -1411,6 +1411,48 @@ function cardUrl(type, c) {
 // on the kahwa_br/kahwa_stats_pro3 base (blue number cells + white numbers, scorer line under the score
 // band). Caller uses it ONLY when c.stats exists AND both teams have crests (hcr/acr); otherwise the
 // standard cardUrl above. Geometry verified against the rendered pro3 sample (merged-ft.jpg, 2026-11-14).
+// 2026-11-23 stats-scorer radical fix, DESIGN v2 (Momo: "شوف حل جذري بعد بحث عميق وطبقه").
+// v1 (multi-line, ls -4, block growing up from y448) is DEAD: real renders proved the
+// line pitch is 1.75*fs, not 0.9*fs (the round-2 plain-card pitch measurement was wrong —
+// the pitch experiment stats-exp1/exp2.jpg proves BOTH formats pitch 49px at fs 28, and
+// 38px at fs 22: the pitch is a Cairo font property, natural line height ~= 1.89*fs).
+// v1's 4-line block ran y334-507: line 2 struck through by the gold rule (y404-408), line 4
+// inside the first stats row. The fix: CHOOSE the pitch via a dynamic line_spacing and
+// place the block where it fits — see STATS-SCORER-RADICAL-FIX-2026-11-23.md (design v2).
+// Measured model (real renders): box pitch = 1.89*fs + line_spacing; ink height ~= 0.93*fs;
+// ink top ~= box top (+0-1px); per-line glyph variation shifts ink tops by up to ~4px.
+// Dynamic ls = -round(0.7*fs) gives pitch ~= 1.19*fs, gap ~= 0.24*fs (lines never touch).
+// Placement (by nMax = max(home, away) line counts, shared fs so both sides match):
+//   nMax <= 1: the OLD single line at y416, untouched (it never broke the canvas).
+//   nMax == 2: Zone A, above the gold rule (y336-403, inside the blue name box under the
+//     team name), fs 28, yTop 336 — worst-case block 64px, ink bottom <= 400, rule clear.
+//   nMax >= 3: Zone C, below the stats table (y900-1018), bottom-aligned at 1008 so the
+//     worst case (+4px) still clears the footer at 1018; per-side yTop (each side's own
+//     line count). Still per-side (home left, away right) — the owner rule "scorer under
+//     HIS team" is about left/right, and both zones keep it.
+// Caps (unreachable in practice, close the proof): 40 chars/entry (truncate + "…"),
+// 7 lines/side (8th+ folded into "…+N" — a 7-goal game is the rarest case).
+function statsScorerLayout(hsc, asc) { // -> {home, away, nMax, longest, zone, fs?, ls?, yTopHome?, yTopAway?} | null (no scorers)
+  const split = (s) => String(s || "").split(/\n|، /).map((x) => x.trim()).filter(Boolean); // real data is "\n"-joined (worker.js:2104); old fixtures join with "، " — split both, so a pre-joined string can never become one overflowing line
+  const capEntry = (s) => { const cp = [...s]; return cp.length > 40 ? cp.slice(0, 40).join("") + "…" : s; }; // 40-char cap: a "Name minute" entry is ~35 max; the cap only binds pathological input
+  const capLines = (arr) => { if (arr.length <= 7) return arr.map(capEntry); const kept = arr.slice(0, 7).map(capEntry); kept[6] = kept[6] + "…+" + (arr.length - 7); return kept; }; // 7-line cap: Zone C fits 7 lines at fs >= 12 (see fsV below); 8+ goals by one team is a once-a-season event
+  const home = capLines(split(hsc)), away = capLines(split(asc));
+  const nMax = Math.max(home.length, away.length);
+  if (!nMax) return null;
+  const longest = Math.max(1, ...[...home, ...away].map((x) => [...x].length));
+  if (nMax === 1) return { home: home.join("\n"), away: away.join("\n"), nMax, longest, zone: "single" }; // caller renders the old single line; entries <= 40 chars are untouched, so real renders are byte-identical to today
+  const fsH = Math.floor(470 / (CARD_AR_F * longest)); // horizontal: width ~= 0.64*len*fs <= 470 (0.7 factor is conservative vs measured worst 0.64)
+  const lsFor = (f) => -Math.round(0.7 * f); // dynamic line_spacing: pitch ~= 1.19*fs at any size
+  const blockH = (n, f) => (n - 1) * 1.19 * f + 0.95 * f; // nominal block height (ink top of line 1 to ink bottom of line n); worst case +4px (per-line glyph variation)
+  if (nMax === 2) {
+    const fs = Math.max(12, Math.min(28, fsH));
+    return { home: home.join("\n"), away: away.join("\n"), nMax, longest, zone: "A", fs, ls: lsFor(fs), yTopHome: 336, yTopAway: 336 };
+  }
+  const fsV = Math.floor(106 / (1.19 * (nMax - 1) + 0.95)); // worst-case block (nMax-1)*1.19*fs + 4 + 0.95*fs <= 110 (Zone C is 118px: y900-1018)
+  const fs = Math.max(12, Math.min(28, fsV, fsH));
+  const yTop = (n) => 1008 - Math.round(blockH(Math.max(1, n), fs)); // bottom-align each side at 1008 (worst case 1012, footer at 1018)
+  return { home: home.join("\n"), away: away.join("\n"), nMax, longest, zone: "C", fs, ls: lsFor(fs), yTopHome: yTop(home.length), yTopAway: yTop(away.length) };
+}
 function statsCardUrl(type, c) {
   const L = [];
   const t = (txt, size, col, g, x, y) => L.push(`l_text:Cairo@google_${size}_700:${cenc(guardText(txt, true).text)},co_rgb:${col}/fl_layer_apply,g_${g},x_${x},y_${y}`);
@@ -1420,12 +1462,22 @@ function statsCardUrl(type, c) {
   fl(c.hcr, "north_west"); fl(c.acr, "north_east");
   if (c.home) t(c.home, csz(c.home, 250, 32, CARD_AR_F, 20), "FFFFFF", "north", -305, 295); // 2026-11-21 item 9: min 20 (was 28) so a 24-char name (النادي الرياضي القسنطيني) shrinks to fit its 250px blue box instead of spilling outside it
   if (c.away) t(c.away, csz(c.away, 250, 32, CARD_AR_F, 20), "FFFFFF", "north", 305, 295);
-  t(String(c.hs), 140, "FFD400", "center", -72, -250); t("-", 140, "FFFFFF", "center", 0, -250); t(String(c.as), 140, "FFD400", "center", 72, -250);
+  const SS = (String(c.hs).length > 1 || String(c.as).length > 1) ? 84 : 140; // 2026-11-23 stats-scorer fix: two-digit scores at 140px overlap the dash by 17px (measured, round 3) — shrink both scores AND the dash to 84 (same R2-3 value as the plain FT card: "10" ~= 83px wide, ~18px clear of the shrunken dash; dash centre stays (540,290))
+  t(String(c.hs), SS, "FFD400", "center", -72, -250); t("-", SS, "FFFFFF", "center", 0, -250); t(String(c.as), SS, "FFD400", "center", 72, -250);
   // owner 2026-11-16: scorer under HIS team, not centred in the middle — home scorers under the home (left) box, away scorers under the away (right) box (matches cardUrl's split).
-  const hscLine = (c.hsc || "").split("\n").filter(Boolean).join("، ");
-  const ascLine = (c.asc || "").split("\n").filter(Boolean).join("، ");
-  if (hscLine) t(hscLine, csz(hscLine, 400, 30, CARD_AR_F), "FFD400", "north", -305, 416);
-  if (ascLine) t(ascLine, csz(ascLine, 400, 30, CARD_AR_F), "FFD400", "north", 305, 416);
+  // 2026-11-23 stats-scorer radical fix, design v2 (see statsScorerLayout above): 1 scorer keeps
+  // the old single line at y416 (never broke); 2 scorers go above the gold rule (Zone A, ls -20);
+  // 3+ go below the stats table (Zone C, bottom-aligned). The joined one-liner is gone.
+  const sc = statsScorerLayout(c.hsc, c.asc);
+  if (sc) {
+    if (sc.zone === "single") {
+      if (sc.home) t(sc.home, csz(sc.home, 400, 30, CARD_AR_F), "FFD400", "north", -305, 416);
+      if (sc.away) t(sc.away, csz(sc.away, 400, 30, CARD_AR_F), "FFD400", "north", 305, 416);
+    } else {
+      const scL = (txt, x, yTop) => txt && L.push(`l_text:Cairo@google_${sc.fs}_700_center_line_spacing_${sc.ls}:${cenc(guardText(txt, true).text)},co_rgb:FFD400/fl_layer_apply,g_north,x_${x},y_${yTop}`);
+      scL(sc.home, -305, sc.yTopHome); scL(sc.away, 305, sc.yTopAway);
+    }
+  }
   const rows = [["الاستحواذ (%)", c.stats.home.poss, c.stats.away.poss], ["التسديدات", c.stats.home.shots, c.stats.away.shots], ["على المرمى", c.stats.home.onTarget, c.stats.away.onTarget], ["التمريرات", c.stats.home.passes, c.stats.away.passes], ["دقة التمرير (%)", c.stats.home.passPct, c.stats.away.passPct], ["الركنيات", c.stats.home.corners, c.stats.away.corners]];
   rows.forEach(([label, h, a], r) => { const y0 = 455 + r * 75; t(label, 30, "FFFFFF", "north", 0, y0 + 22); t(String(h), 40, "FFFFFF", "north", -395, y0 + 17); t(String(a), 40, "FFFFFF", "north", 395, y0 + 17); });
   if (c.caf && CAF_EMB_ON) L.push(cafMarkL(c.caf === true ? "" : c.caf, 70, "north", 0, 920));
@@ -6956,7 +7008,7 @@ async function fpReport(env) {
 
 export const setReach = (v) => { REACH_ON = !!v; };
 export const setAfViaRelay = (v) => { AF_VIA_RELAY = !!v; }; // test hook for the AF relay flip (2026-11-21) — live flip is the AF_VIA_RELAY const (flipped true 2026-11-23)
-export { tgNorm, tgChoose, tgRetag, tgSplit, tgIndex, tagsValidate, tagsSelftest, tagsLoad, tagsRoute, tagsState, tagsReset, tagsSet, TAGS_SEED, TG_LATIN_ALLOW, kvbReset, hasBait, reachClean, kvFlush, guardFlush, guardLog, foRecord, foEvaluate, kvCacheClear, KV_LIMITS, KV_GW_RESERVE, CAF_LG, CAF_LG_NAMES, CAF_LOGO_KEYS, CAF_OFFICIAL, cafEmbL, cafMarkL, cafLayerId, cxLogoL, xl, xurlBig, csz, CARD_AR_F, CARD_COMP_F, isTopTeam, isTopMatch, isPopTeam, topLine, popular, leagueAr, capUndo, fpPlan, fpMegaFrom, fpFlush, fpNote, fpDaily, fpReport, fpQuiet, fpAlign, fpIsNU, FP, TOP_RE, send2, publishAlbum, albDrain, albQueue, holdUntil, capAllowed, dayCap, threeClockOk, luKey, t2RoundAlbum, scorersCapture, dzHM, asList, crestFor, crestMatch, crestList, crestFotmob, fmBadgeId, FM_BADGE_SEED, cardCrests, crestLayers, NAT_ISO, sha16, claimOnce, claimMany, unclaim, unclaimAll, evKey, evGoalMinKey, evMinKey, minScorerKey, claimMinKeys, zernioFind, ytRun, fixturesRun, onThisDayRun, spHandle, spDecide, spFresh, postStory, storyDrain, ftStar, playerPk, ppLayers, portraitFor, getLastSc, SP, spDO, isBanned, uaeOk, uaeLive, wrapState, kcHandle, kvUsage, KV_ONLY, _setBanUae, run, bufferPost, bufferPost0, zernioPost, woopPost, shapelessPost, hermosoPost, classifyFbErr, pubHealth, cxSetBudget, cxFmCrest, cupsTick, cxActive, cxGroupTick, cxRoundTick, cxFinalTick, cxFinalPost, cxRoundTies, cxMatchCard, cxMatchLayers, cxStandings, cxCards, cxGroupLayers, cxChain, cxNames, cxWikiBoxes, cxClinched, cxCrestPrep, cxPrep, cxComps, CX_GROUPS, CX_ROUNDS, CX_FINALS, CUPS_WIN, bracketRun, cupDay, cupRun, cupNote, cupSide, roundAr, table2Tick, t2Form, t2Standings, t2Layers, t2Render, t2Caption, T2_COMPS, teamKey, playerKey, toArabic, HT_RESUME_LINE, resolve, resolveCheap, cardUrl, firstGoodImage, scorersBlock, espnScorersFallback, fotmobScorersByTeams, verifyFeedGoal, verifyGoalDecide, verifyFtDecide, verifyFeedFt, verifyAfGoal, afGoalDecide, afFindFixture, afLeagueForFm, afTeamMatch, afFetch, afFixtures, feedLeagueKey, fmFindMatch, fmClock, goalMin, parseScore, fmScorersFrom, tr, pl, teamLookup, playerLookup, guardText, guardImageUrl, translitName, phonOK, resolveNames, isBadScorer, tagify, bigTeam, coachOf, badCoachName, groupedLines, POSRANK, POSGRP_AR, koDtLine, espnStatsFor, statsCardUrl, fifaRankingFetch, fifaRankingFetchFifa, fifaRankingFetchWiki, fifaIsoDate, fotmobReferee, refereeLine, fmStartedSet, FM_LG, fmMatchLeagues, fmLgKey, fmLiveRecs, fmFinishedRecs, fmKoEvent, FM_FT_ONLY, rankingCardUrl, rankingCaption, rankingTick, rankingSeed, fifaRowAr, fifaDateStr, kickoffTick, koDecide, koGatePass, koCaption, koFetchDay, t2Day, espnEvents, fotmobDay, fotmobEvents, koKey, koSharedKey, koPublish, fmLineupsFrom, fmLineupsByTeams, lineupRun, mustCoverTick, mcPublish, mcGoalKey, postedGoalMinutes, mcGoalScore, mcWrite, mcGet, mcDay, concacafImportantNow, isSauDomestic, sauImportantMatch, isBraDomestic, braImportantMatch, isArgDomestic, argImportantMatch, isEgyDomestic, egyImportantMatch, isNewLeagueCup, isCupFinal, cupFinalRound, isEgyBig, LG_EN, makeAccept, extractFbPostId, bumpOkDay, foPost, manualFtTick, manualRound, AMPUTEE_WC, cleanTeamAr, LR, feedJob, feedSplitTick, feedSelfUrl, feedCallSelf, feedHasTransport, feedWatchdogStale, feedAuthOk, FEED_SPLIT_STALE_MS, FEED_SPLIT_TIMEOUT_MS };
+export { tgNorm, tgChoose, tgRetag, tgSplit, tgIndex, tagsValidate, tagsSelftest, tagsLoad, tagsRoute, tagsState, tagsReset, tagsSet, TAGS_SEED, TG_LATIN_ALLOW, kvbReset, hasBait, reachClean, kvFlush, guardFlush, guardLog, foRecord, foEvaluate, kvCacheClear, KV_LIMITS, KV_GW_RESERVE, CAF_LG, CAF_LG_NAMES, CAF_LOGO_KEYS, CAF_OFFICIAL, cafEmbL, cafMarkL, cafLayerId, cxLogoL, xl, xurlBig, csz, CARD_AR_F, CARD_COMP_F, isTopTeam, isTopMatch, isPopTeam, topLine, popular, leagueAr, capUndo, fpPlan, fpMegaFrom, fpFlush, fpNote, fpDaily, fpReport, fpQuiet, fpAlign, fpIsNU, FP, TOP_RE, send2, publishAlbum, albDrain, albQueue, holdUntil, capAllowed, dayCap, threeClockOk, luKey, t2RoundAlbum, scorersCapture, dzHM, asList, crestFor, crestMatch, crestList, crestFotmob, fmBadgeId, FM_BADGE_SEED, cardCrests, crestLayers, NAT_ISO, sha16, claimOnce, claimMany, unclaim, unclaimAll, evKey, evGoalMinKey, evMinKey, minScorerKey, claimMinKeys, zernioFind, ytRun, fixturesRun, onThisDayRun, spHandle, spDecide, spFresh, postStory, storyDrain, ftStar, playerPk, ppLayers, portraitFor, getLastSc, SP, spDO, isBanned, uaeOk, uaeLive, wrapState, kcHandle, kvUsage, KV_ONLY, _setBanUae, run, bufferPost, bufferPost0, zernioPost, woopPost, shapelessPost, hermosoPost, classifyFbErr, pubHealth, cxSetBudget, cxFmCrest, cupsTick, cxActive, cxGroupTick, cxRoundTick, cxFinalTick, cxFinalPost, cxRoundTies, cxMatchCard, cxMatchLayers, cxStandings, cxCards, cxGroupLayers, cxChain, cxNames, cxWikiBoxes, cxClinched, cxCrestPrep, cxPrep, cxComps, CX_GROUPS, CX_ROUNDS, CX_FINALS, CUPS_WIN, bracketRun, cupDay, cupRun, cupNote, cupSide, roundAr, table2Tick, t2Form, t2Standings, t2Layers, t2Render, t2Caption, T2_COMPS, teamKey, playerKey, toArabic, HT_RESUME_LINE, resolve, resolveCheap, cardUrl, firstGoodImage, scorersBlock, espnScorersFallback, fotmobScorersByTeams, verifyFeedGoal, verifyGoalDecide, verifyFtDecide, verifyFeedFt, verifyAfGoal, afGoalDecide, afFindFixture, afLeagueForFm, afTeamMatch, afFetch, afFixtures, feedLeagueKey, fmFindMatch, fmClock, goalMin, parseScore, fmScorersFrom, tr, pl, teamLookup, playerLookup, guardText, guardImageUrl, translitName, phonOK, resolveNames, isBadScorer, tagify, bigTeam, coachOf, badCoachName, groupedLines, POSRANK, POSGRP_AR, koDtLine, espnStatsFor, statsCardUrl, statsScorerLayout, fifaRankingFetch, fifaRankingFetchFifa, fifaRankingFetchWiki, fifaIsoDate, fotmobReferee, refereeLine, fmStartedSet, FM_LG, fmMatchLeagues, fmLgKey, fmLiveRecs, fmFinishedRecs, fmKoEvent, FM_FT_ONLY, rankingCardUrl, rankingCaption, rankingTick, rankingSeed, fifaRowAr, fifaDateStr, kickoffTick, koDecide, koGatePass, koCaption, koFetchDay, t2Day, espnEvents, fotmobDay, fotmobEvents, koKey, koSharedKey, koPublish, fmLineupsFrom, fmLineupsByTeams, lineupRun, mustCoverTick, mcPublish, mcGoalKey, postedGoalMinutes, mcGoalScore, mcWrite, mcGet, mcDay, concacafImportantNow, isSauDomestic, sauImportantMatch, isBraDomestic, braImportantMatch, isArgDomestic, argImportantMatch, isEgyDomestic, egyImportantMatch, isNewLeagueCup, isCupFinal, cupFinalRound, isEgyBig, LG_EN, makeAccept, extractFbPostId, bumpOkDay, foPost, manualFtTick, manualRound, AMPUTEE_WC, cleanTeamAr, LR, feedJob, feedSplitTick, feedSelfUrl, feedCallSelf, feedHasTransport, feedWatchdogStale, feedAuthOk, FEED_SPLIT_STALE_MS, FEED_SPLIT_TIMEOUT_MS };
 export const getCard = () => CARD;
 export const setClaimCrit = (v) => { CLAIM_CRIT = !!v; };
 export const getKvLvl = () => KV_LVL;
