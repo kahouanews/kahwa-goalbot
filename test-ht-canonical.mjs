@@ -25,7 +25,7 @@
 //      (test-ht-dedupe E / F8); unchanged here.
 //
 // Run: node test-ht-canonical.mjs
-import { mustCoverTick, run as runFeed, mcGoalKey, evKey, sha16, toArabic, tr, fmFindMatch, parseScore, kvFlush } from "./worker.js";
+import { mustCoverTick, run as runFeed, mcGoalKey, evKey, sha16, toArabic, tr, fmFindMatch, parseScore, kvFlush, guardFlush, wrapState } from "./worker.js";
 import { readFileSync } from "node:fs";
 
 let pass = 0, fail = 0;
@@ -47,6 +47,47 @@ function makeEnv(vars = {}) {
   STATE.raw = STATE;
   return { ...vars, STATE, _store: store, _puts: putCalls };
 }
+
+// ---------- mock Durable Object (healthy) + guard-log reader ----------
+// KV BURN FIX (2026-11-23): the guard log is diagnostics persisted to the DO
+// (live: kvFlush runs on a wrapped env). A raw env drops the batch now —
+// guardFlush must never raw-put diagnostics (that was the 1,084 raw puts/day
+// burn) — so guard:log can no longer be read off the raw store. This helper
+// flushes the module-level guard buffer through a DO-backed wrapped env (the
+// live path) and returns the recorded lines. Same mock shape as
+// test-feed-split.mjs / test-kv-burn-2026-11-23.mjs.
+function makeDo() {
+  const st = new Map();
+  const K = (k) => "kc:" + k;
+  const now = () => Date.now();
+  async function handle(b) {
+    if (b.op === "kc_mget") { const m = {}; for (const k of (b.keys || []).slice(0, 128)) { const e = st.get(K(k)); if (e && (!e.e || e.e > now())) m[k] = e.tomb ? { tomb: 1 } : { v: e.v }; } return { ok: true, m }; }
+    if (b.op === "kc_put") { st.set(K(b.k), { v: String(b.v), e: b.ttl ? now() + b.ttl * 1000 : 0 }); return { ok: true }; }
+    if (b.op === "kc_mput") { for (const it of (b.items || []).slice(0, 128)) { const k = it.k ?? it[0], v = it.v ?? it[1], ttl = it.ttl ?? it[2] ?? 0; st.set(K(k), { v: String(v), e: ttl ? now() + ttl * 1000 : 0 }); } return { ok: true, n: (b.items || []).length }; }
+    if (b.op === "kc_claim") { const e = st.get(K(b.k)); if (e && !e.tomb && (!e.e || e.e > now())) return { ok: false, v: e.v }; st.set(K(b.k), { v: String(b.v || "1"), e: now() + (b.ttl || 43200) * 1000 }); return { ok: true }; }
+    if (b.op === "kc_claims") { const results = []; for (const it of (b.items || []).slice(0, 128)) { const e = st.get(K(it.k)); if (e && !e.tomb && (!e.e || e.e > now())) results.push({ ok: false, v: e.v }); else { st.set(K(it.k), { v: String(it.v || "1"), e: now() + (it.ttl || 43200) * 1000 }); results.push({ ok: true }); } } return { ok: true, results }; }
+    if (b.op === "kc_del") { st.set(K(b.k), { tomb: 1, e: now() + 30 * 864e5 }); return { ok: true }; }
+    if (b.op === "kc_stats") { return { ok: true, day: new Date().toISOString().slice(0, 10), r: 0, w: 0, d: 0, err: 0, q: 0, lvl: 0, tot: { r: 0, w: 0, d: 0, l: 0 }, pct: { r: 0, w: 0, d: 0, l: 0, q: 0 }, reserve: { r: 0, w: 0, d: 0, l: 0 } }; }
+    if (b.op === "sp_next") return { ok: false, why: "empty" };
+    if (b.op === "sp_check") return { ok: true };
+    if (b.op === "sp_release" || b.op === "sp_big") return { ok: true };
+    if (b.op === "status") return { ok: true, kind: b.kind, max: b.max || 0, count: 0, left: b.max || 0 };
+    if (b.op === "reserve") return { ok: true, ts: Date.now() };
+    if (b.op === "release" || b.op === "seed") return { ok: true };
+    return { ok: true };
+  }
+  const stub = { fetch: async (_url, opts) => ({ json: async () => handle(JSON.parse(opts.body)) }) };
+  return { QUOTA: { idFromName: (_n) => "page", get: (_id) => stub } };
+}
+const readGuardLog = async () => {
+  const store = new Map();
+  const STATE = { get: async (k) => (store.has(k) ? store.get(k) : null), put: async (k, v) => { store.set(k, String(v)); }, delete: async (k) => { store.delete(k); } };
+  STATE.raw = STATE;
+  const { QUOTA } = makeDo();
+  const w = wrapState({ STATE, QUOTA });
+  await guardFlush(w);
+  return JSON.parse((await w.STATE.get("guard:log")) || "[]");
+};
 const BASE_ENV = { KV_BUDGET: "false", BUFFER_ON: "true", BUFFER_KEY: "test", DAILY_CAP: "200", ENABLED: "true", MAKE_WEBHOOK: "https://hook.example/make" }; // MAKE_WEBHOOK must be set: run__0 only calls bufferPost when ENABLED + MAKE_WEBHOOK are present (without it out.push records the item but nothing is sent — the sibling's test-ht-dedupe sets the same dummy)
 const ymdOf = (d) => d.toISOString().slice(0, 10).replace(/-/g, "");
 const iso = (minsAgo) => new Date(Date.now() - minsAgo * 60000).toISOString();
@@ -139,8 +180,7 @@ console.log("== A. must-cover first: canonical key claimed, feed blocked ==");
   check("A4 canonical HT claim written with 30-min TTL (1800)", canonPuts.length >= 1, JSON.stringify(env._puts.filter(([k]) => k.startsWith("ev:ht")).map(([k, o]) => [k, o && o.expirationTtl])));
   const out2 = await runFeed(env, false);
   check("A5 feed replay posts nothing new (1 HT total)", htPosts(mark0).length === 1, JSON.stringify(out2.map((o) => (o.message || "").slice(0, 60))));
-  await kvFlush(env);
-  const guard = JSON.parse((await env.STATE.get("guard:log")) || "[]");
+  const guard = await readGuardLog();
   check("A6 guard log records dup_event on the feed replay", guard.map((g) => g.what).includes("dup_event"), JSON.stringify(guard.map((g) => g.what).slice(-8)));
 }
 
@@ -186,8 +226,7 @@ console.log("== D. canonical seed blocks feed (PSG 3-1 Monaco) ==");
   const mark0 = posted.length;
   const out = await runFeed(env, false);
   check("D1 feed posts NO HT when the canonical key is held", htPosts(mark0).length === 0, JSON.stringify(out.map((o) => (o.message || "").slice(0, 60))));
-  await kvFlush(env);
-  const guard = JSON.parse((await env.STATE.get("guard:log")) || "[]");
+  const guard = await readGuardLog();
   check("D2 guard log records dup_event", guard.map((g) => g.what).includes("dup_event"), JSON.stringify(guard.map((g) => g.what).slice(-8)));
 }
 

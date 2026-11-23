@@ -377,11 +377,11 @@ let GUARD_BUF = [];
 async function guardFlush(env) {
   if (!GUARD_BUF.length) return;
   const lines = GUARD_BUF.splice(0, GUARD_BUF.length);
+  if (!env || !env.STATE || !env.STATE.putBatched) return; // KV BURN FIX (2026-11-23): diagnostics must NEVER cost a raw KV write. The fetch-path flush used to fall back to env.STATE.put on the raw env — every split feed invocation wrote guard:log to raw KV (1 put/tick = 48/hour = the 1,084/day burn that exceeded the free 1,000/day limit). A dropped batch is diagnostics only — never a publish decision. The scheduled path always has putBatched; the fetch path now flushes a wrapped env (see GOALBOT.fetch).
   try {
     const L = JSON.parse((await env.STATE.get("guard:log")) || "[]");
     L.unshift(...lines);
-    const put = env.STATE.putBatched ? env.STATE.putBatched.bind(env.STATE) : env.STATE.put.bind(env.STATE); // batched on the scheduled path, plain put on the raw-env fetch path
-    await put("guard:log", JSON.stringify(L.slice(0, 100)));
+    await env.STATE.putBatched("guard:log", JSON.stringify(L.slice(0, 100)));
   } catch {}
 }
 async function guardLog(env, what, text, issues) { // never throws; buffered, flushed by kvFlush (one get + one putBatched per invocation, not per call)
@@ -6404,7 +6404,8 @@ const GOALBOT = {
     else ctx.waitUntil(kickoffTick(env).catch(() => null).then(() => mustCoverTick(env).catch(() => null)).then(() => manualFtTick(env).catch(() => null)).then(() => feedSplitTick(env).catch(() => null)).then(() => { CLAIM_CRIT = false; return storyDrain(env); }).catch(() => null).finally(() => unclaim(env, "tick:lock").catch(() => null))); // 2026-11-17 v78: reliable paths FIRST (ESPN kickoff detector + must-cover safety net) — the Bluesky feed is the flaky one; if it stalls, the KOs/FTs must still post. Dedupe is order-independent (shared keys), so reordering cannot duplicate; koPublish/mcPublish save+restore CLAIM_CRIT around their claims. 2026-11-22 Stage 2 (structural fix): the feed step is feedSplitTick — the feed loop runs in its own invocation via the FEED_SELF binding (fresh 50-fetch budget); any split failure falls back to the inline run(env) inside feedSplitTick, so the chain can never lose a post to a transport failure.
   },
   async _fetchMain(req, env0) { // GET /?dry=1 to preview without posting
-    const env = wrapState(env0); NM_BUDGET = 5; CLAIM_CRIT = false;
+    const env = wrapState(env0); if (env !== env0) env0.STATE = env.STATE; // KV BURN FIX (2026-11-23): share the ONE wrapper with GOALBOT.fetch's finally, so kvFlush flushes THIS invocation's putBatch (guard log + state claims) — never a fresh empty wrapper, and never the raw env (which cost 1 raw KV put per split feed invocation = 48/hour, 1,084/day).
+    NM_BUDGET = 5; CLAIM_CRIT = false;
     if (new URL(req.url).pathname === "/tags") { try { return await tagsRoute(req, env); } catch (e) { return Response.json({ ok: false, err: String(e).slice(0, 160) }, { status: 500 }); } }
     await tagsLoad(env).catch(() => null); // hashtag dictionary (KV tags:dict, <= 1 read / 10 min / isolate)
     if (new URL(req.url).pathname === "/dostats") { // #27: QuotaDO rows written today (self-counted); x-kahwa-key = QUOTA_KEY
@@ -6598,7 +6599,7 @@ const GOALBOT = {
   },
 };
 const fetchMain = GOALBOT._fetchMain; delete GOALBOT._fetchMain;
-GOALBOT.fetch = async (req, env0, ctx0) => { try { return await fetchMain(req, env0); } finally { try { if (ctx0 && ctx0.waitUntil) ctx0.waitUntil(kvFlush(env0)); } catch {} } }; // KV guard v2: count fetch-path KV ops too
+GOALBOT.fetch = async (req, env0, ctx0) => { try { return await fetchMain(req, env0); } finally { try { if (ctx0 && ctx0.waitUntil) ctx0.waitUntil(kvFlush(wrapState(env0))); } catch {} } }; // KV guard v2: count fetch-path KV ops too — KV BURN FIX (2026-11-23): flush the WRAPPED env, not the raw env0. _fetchMain shares its wrapper onto env0.STATE, so wrapState here is a no-op returning env0 and kvFlush flushes the handler's own batch (guard log + state claims) to the DO. The raw flush used to let guardFlush fall back to a raw KV put of guard:log on every invocation that logged a line — the split feed job logs feed_job_ok on every run, so every non-m5 tick cost 1 raw KV put (48/hour, 1,084/day, over the free 1,000/day limit).
 export default GOALBOT;
 export const __foTest = { foCheck, foEvaluate, foRecord, foPost }; // test/diagnostic hook (tffh copy only): lets a node harness call the failover detector/poster with a mock env; the Worker runtime uses only the default export
 
