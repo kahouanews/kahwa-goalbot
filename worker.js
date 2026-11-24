@@ -6768,7 +6768,8 @@ const BRA_LG_RE = /^Serie A$/i;
 const BRA_CUP_RE = /^Copa do Brasil$/i; // exact match: "Copa do Brasil U20" must NOT pass
 const BRA_BIG8 = ["Flamengo", "Corinthians", "Santos", "Palmeiras",
   "São Paulo", "Sao Paulo", "Vasco da Gama", "Vasco Da Gama",
-  "Grêmio", "Gremio", "Atlético Mineiro", "Atletico Mineiro"];
+  "Grêmio", "Gremio", "Atlético Mineiro", "Atletico Mineiro",
+  "Botafogo"]; // owner 2026-11-24 (Momo): Botafogo added — 2024 Brasileirão + Libertadores champions; BOT–SAO 2026-11-23 missed every live event without it
 const BRA_BIG8_K = keySet(BRA_BIG8);
 const isBraBig = (n) => { const t = teamKey(n || ""); return !!t.k && !t.women && !t.youth && BRA_BIG8_K.has(t.k); };
 function isBraDomestic(league, actor) {

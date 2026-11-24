@@ -153,5 +153,20 @@ check("kickoff Flamengo–Bahia blocked (one big)", ko1 === "brazil", "got: " + 
 const ko2 = koGatePass({ home: "Inter", away: "Lecce" }, "Italian Serie A");
 check("kickoff Inter–Lecce passes (Italy unchanged)", ko2 === "", "got: " + ko2);
 
+// 26. BOTAFOGO (owner 2026-11-24, Momo): Botafogo–São Paulo goal posts —
+// the actual 28' goal of 2026-11-23 was dropped because Botafogo was not big.
+const gB = "GOAL! 28' — Pedro Lima scores for Sao Paulo. Botafogo 0–1 Sao Paulo. Serie A";
+const arB = await toArabic(gB, BRA);
+check("Botafogo–Sao Paulo goal posts (Botafogo big now)", arB !== null && arB.startsWith("⚽") && arB.includes("ساو باولو") && arB.includes("الدوري البرازيلي"), "got: " + (arB || "null").slice(0, 80));
+
+// 27. BOTAFOGO: Botafogo–São Paulo FT posts
+const ftB = "🏁 FULLTIME — Botafogo 0–1 Sao Paulo. Serie A";
+const arFtB = await toArabic(ftB, BRA);
+check("Botafogo–Sao Paulo FT posts (Botafogo big now)", arFtB !== null && arFtB.startsWith("🏁") && arFtB.includes("الدوري البرازيلي"), "got: " + (arFtB || "null").slice(0, 60));
+
+// 28. BOTAFOGO: kickoff Botafogo–São Paulo passes
+const koB = koGatePass({ home: "Botafogo", away: "São Paulo" }, "Brazilian Serie A");
+check("kickoff Botafogo–São Paulo passes (both big)", koB === "", "got: " + koB);
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
