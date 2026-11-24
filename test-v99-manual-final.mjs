@@ -166,7 +166,11 @@ check("manualRound(undefined) -> QF (default)", manualRound(undefined) === "QF")
   check("live run increments zokday by 3", (await env.STATE.get("zokday:" + TODAY)) === "3", await env.STATE.get("zokday:" + TODAY));
   check("DAILY_CAP accounting: pday +3", (await pday(env)) === before + 3, String(await pday(env)));
   const out2 = await manualFtTick(env, false);
-  check("second tick skips all 3 as already posted (no double post)", out2.length === 3 && out2.every((o) => o.skip === "already posted"), JSON.stringify(out2));
+  // 2026-11-24 (sports audit, duplicate Amputee final FT): posted entries
+  // are now PRUNED from the manual:ft list, so the second tick finds an
+  // empty list and returns [] — the "already posted" marker path is still
+  // the guard for an entry re-added concurrently (see test-audit-2026-11-24).
+  check("second tick finds the list pruned (posted entries removed, no double post)", out2.length === 0 && (await env.STATE.get("manual:ft", "json")).length === 0, JSON.stringify(out2));
   check("second tick does NOT increment pday again", (await pday(env)) === before + 3, String(await pday(env)));
 }
 
@@ -223,7 +227,7 @@ check("no 'ko/goal not built yet' string remains in worker.js", !src.includes("k
 check("manualFtTick builds the KO raw (mustCover format)", src.includes('`⚽ KICKOFF. ${e.home} 0–0 ${e.away}. ${lgEn}`'));
 check("manualFtTick builds the goal raw (mustCover format)", src.includes("scores for ${credited}"));
 check("manualFtTick builds the own-goal raw", src.includes("Own goal, for ${credited}"));
-check("manualFtTick routes all kinds through mcPublish", src.includes("mcPublish(env, ar, kind, top, ev, key, dry)"));
+check("manualFtTick routes all kinds through mcPublish (with the captured card)", src.includes("mcPublish(env, ar, kind, top, ev, key, dry, mcard)")); // 2026-11-24 (sports audit, JSK–MCA FT card): mcPublish takes the card captured with the caption
 check("manualRound exported", src.includes("manualRound, AMPUTEE_WC"));
 check("/manual endpoint comment documents ko+goal+ft", src.includes("Final: ko+goal+ft"));
 
