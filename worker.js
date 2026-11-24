@@ -4439,6 +4439,234 @@ async function kickoffTick(env, dry = false) { // poll today's popular matches, 
   return out;
 }
 
+
+// ===== NBA leg (2026-11-24, Momo: "طبق الامر") — RESULTS ONLY, never in-game =====
+// Per-phase model (PLAN.md §1/§6) is law: regular season + Round 1 = ONE nightly
+// summary 09:00 CET (08:00 UTC); NBA Cup knockout + Play-In + conf semis + conf
+// finals + Finals = 1 post per game, Final status only. All-Star 21 Feb 2027 NOT covered.
+// Source: ESPN NBA scoreboard, same shape as the soccer scoreboard (espnEvents /
+// koFetchDay): events[].competitions[0].status.type.{name,state,detail},
+// competitors[].team.{id,displayName}, competitors[].score,
+// competitors[].leaders[] (name "points" -> leaders[0].athlete.{displayName,fullName}, value),
+// event.season.{type (2 regular / 3 post-season), slug},
+// competitions[0].series.{summary, completed, totalCompetitions, competitors:[{id, wins}]}.
+// Verified live 24 Nov 2026: 20261123 = 10 finished, 20261124 = 3 scheduled,
+// 20260418 (playoffs) = 4 finished WITH series info. The regular-season payload
+// has NO series object — the KV-counted fallback below covers that case.
+// GUARD NOTE: guardText() blocks ANY Latin letter in a caption (#NBA is NOT in
+// TG_LATIN_ALLOW), so NBA captions are Arabic-only: team names from NBA_AR,
+// scorer names via translitName(), Arabic hashtags only (#مع_قهوة_سبور #كرة_السلة).
+// Kill-switch: NBA_ON="false" disables both ticks (absent = on). ENABLED/DRY_RUN
+// and the daily cap are respected exactly like the football FT path — never bypassed.
+// Cards are OUT of scope here (other AI delivers the templates): nbaCardUrl() is
+// the single slot; while EM_BASE has no nba_* entry it returns "" and the tick
+// posts text-only + guardLog "nba_card_missing". NEVER a legacy football card.
+const NBA_AR = { "Atlanta Hawks": "أتلانتا هوكس", "Boston Celtics": "بوسطن سيلتيكس", "Brooklyn Nets": "بروكلين نتس", "Charlotte Hornets": "تشارلوت هورنتس", "Chicago Bulls": "شيكاغو بولز", "Cleveland Cavaliers": "كليفلاند كافالييرز", "Dallas Mavericks": "دالاس مافريكس", "Denver Nuggets": "دنفر ناغتس", "Detroit Pistons": "ديترويت بيستونز", "Golden State Warriors": "غولدن ستايت ووريورز", "Houston Rockets": "هيوستن روكتس", "Indiana Pacers": "إنديانا بيسرز", "LA Clippers": "لوس أنجلوس كليبرز", "Los Angeles Lakers": "لوس أنجلوس ليكرز", "Memphis Grizzlies": "ممفيس غريزليز", "Miami Heat": "ميامي هيت", "Milwaukee Bucks": "ميلووكي باكس", "Minnesota Timberwolves": "مينيسوتا تمبروولفز", "New Orleans Pelicans": "نيو أورليانز بيليكانز", "New York Knicks": "نيويورك نيكس", "Oklahoma City Thunder": "أوكلاهوما سيتي ثاندر", "Orlando Magic": "أورلاندو ماجيك", "Philadelphia 76ers": "فيلادلفيا سفنتي سيكسرز", "Phoenix Suns": "فينيكس صنز", "Portland Trail Blazers": "بورتلاند تريل بليزرز", "Sacramento Kings": "ساكرامنتو كينغز", "San Antonio Spurs": "سان أنطونيو سبيرز", "Toronto Raptors": "تورونتو رابتورز", "Utah Jazz": "يوتا جاز", "Washington Wizards": "واشنطن ويزاردز" };
+const NBA_CARD_SUMMARY = "kahwa_emerald_nba_summary"; // summary template slot (other AI delivers)
+const NBA_CARD_MATCH = "kahwa_emerald_nba_match"; // match template slot (other AI delivers)
+const NBA_PHASE_AR = { "cup-qf": "ربع نهائي الكأس", "cup-sf": "نصف نهائي الكأس", "cup-f": "نهائي الكأس", "playin": "البلاي إن", "conf-semi": "نصف نهائي المؤتمر", "conf-final": "نهائي المؤتمر", "finals": "النهائي الكبير" }; // Arabic-only: guardText() blocks ANY Latin letter, so no "NBA" anywhere in caption text
+const NBA_PER_GAME = new Set(["cup-qf", "cup-sf", "cup-f", "playin", "conf-semi", "conf-final", "finals"]); // phases with 1 post per game (Final only)
+const NBA_PHASES = [["cup-qf", "20261204", "20261205"], ["cup-sf", "20261208", "20261209"], ["cup-f", "20261211", "20261211"], ["playin", "20270413", "20270416"], ["round1", "20270417", "20270502"], ["conf-semi", "20270503", "20270518"], ["conf-final", "20270519", "20270602"], ["finals", "20270603", "20270619"]]; // PLAN.md §6 date table (conf-semi/final windows are the plan's ~dates)
+function nbaDayStr(date) { // "YYYYMMDD" | "YYYY-MM-DD" | Date -> "YYYYMMDD", "" when unparseable
+  if (date instanceof Date) return ymd(date);
+  const s = String(date || "").trim();
+  if (/^\d{8}$/.test(s)) return s;
+  const m = s.match(/^(\d{4})-(\d{2})-(\d{2})/); if (m) return m[1] + m[2] + m[3];
+  const t = Date.parse(s); if (!Number.isNaN(t)) return ymd(new Date(t));
+  return "";
+}
+function nbaPhase(date) { // pure date classifier; ESPN season type is secondary only (never consulted here)
+  const d = nbaDayStr(date); if (!d) return "off";
+  if (d === "20270221") return "off"; // All-Star — NOT covered
+  for (const [ph, a, b] of NBA_PHASES) if (d >= a && d <= b) return ph;
+  if (d >= "20261020" && d <= "20270411") return "regular";
+  return "off";
+}
+function nbaParseEvent(e) { // ESPN scoreboard event -> flat game record; null when unusable; never throws
+  try {
+    const c = e.competitions?.[0]; if (!c) return null;
+    const cs = c.competitors || [];
+    const h = cs.find((x) => x.homeAway === "home"), a = cs.find((x) => x.homeAway === "away");
+    if (!h || !a) return null;
+    const topOf = (comp) => { const L = (comp.leaders || []).find((x) => x.name === "points"); const l = L?.leaders?.[0]; if (!l?.athlete) return null; return { name: l.athlete.displayName || l.athlete.fullName || "", pts: Math.round(Number(l.value ?? l.displayValue) || 0) }; };
+    const ht = topOf(h), at = topOf(a);
+    const top = (!ht && !at) ? null : (!at || (ht && ht.pts >= at.pts)) ? { ...ht, team: h.team?.displayName || "" } : { ...at, team: a.team?.displayName || "" };
+    const sr = c.series || null;
+    return { id: String(e.id), date: e.date || "", st: e.status?.type?.state || c.status?.type?.state || "", stName: e.status?.type?.name || c.status?.type?.name || "", stDetail: e.status?.type?.detail || c.status?.type?.detail || "", home: h.team?.displayName || "", away: a.team?.displayName || "", homeId: String(h.team?.id || ""), awayId: String(a.team?.id || ""), hs: parseInt(h.score, 10) || 0, as: parseInt(a.score, 10) || 0, ot: /OT/i.test(c.status?.type?.detail || ""), seasonType: e.season?.type ?? null, top, series: sr ? { summary: sr.summary || "", completed: !!sr.completed, total: sr.totalCompetitions || 7, wins: (sr.competitors || []).map((x) => ({ id: String(x.id), wins: Number(x.wins) || 0 })) } : null };
+  } catch { return null; }
+}
+async function nbaFetchDay(env, day) { // ESPN NBA scoreboard for one US date (YYYYMMDD); 60 s cache under nbasb:; never throws
+  const d = nbaDayStr(day) || ymd(new Date());
+  const key = `nbasb:${d}`;
+  try { const c = await env.STATE.get(key, "json"); if (c) return c; } catch {}
+  let ev = [];
+  try {
+    const j = await (await fetch(`https://site.api.espn.com/apis/site/v2/sports/basketball/nba/scoreboard?dates=${d}`, EH)).json();
+    ev = (j.events || []).map((e) => nbaParseEvent(e)).filter(Boolean);
+    try { await env.STATE.put(key, JSON.stringify(ev), { expirationTtl: 60 }); } catch {}
+  } catch {}
+  return ev;
+}
+function nbaSeriesId(g) { if (!g.homeId || !g.awayId) return ""; return [g.homeId, g.awayId].sort().join("-"); }
+function nbaSeriesText(g, hw, aw, completed) { // Arabic series line from win counts; "" when unusable
+  const hAr = NBA_AR[g.home] || "", aAr = NBA_AR[g.away] || ""; if (!hAr || !aAr) return "";
+  if (completed) { const wAr = hw > aw ? hAr : aAr; return `${wAr} يحسم السلسلة ${Math.max(hw, aw)}–${Math.min(hw, aw)}`; }
+  if (hw === aw) return `السلسلة متعادلة ${hw}–${aw}`;
+  const leadAr = hw > aw ? hAr : aAr; return `${leadAr} يتقدم ${Math.max(hw, aw)}–${Math.min(hw, aw)} في السلسلة`;
+}
+async function nbaSeriesLine(env, g, phase, includeThis) { // series standing: ESPN series wins win; else KV-counted fallback (read-only here — nbaSeriesRecord writes after a successful post). Cup/Play-In are single-elimination: no series line.
+  if (phase === "cup-qf" || phase === "cup-sf" || phase === "cup-f" || phase === "playin") return "";
+  if (g.series && Array.isArray(g.series.wins) && g.series.wins.length === 2) {
+    const byId = Object.fromEntries(g.series.wins.map((x) => [x.id, x.wins]));
+    return nbaSeriesText(g, byId[g.homeId] ?? 0, byId[g.awayId] ?? 0, g.series.completed);
+  }
+  const sid = nbaSeriesId(g); if (!sid) return "";
+  let rec = null; try { rec = JSON.parse((await env.STATE.get("nba:series:" + sid)) || "null"); } catch {}
+  let hw = (rec?.wins?.[g.homeId]) || 0, aw = (rec?.wins?.[g.awayId]) || 0;
+  if (includeThis && Number.isFinite(g.hs) && Number.isFinite(g.as) && g.hs !== g.as) { if (g.hs > g.as) hw++; else aw++; }
+  if (!hw && !aw) return "";
+  return nbaSeriesText(g, hw, aw, false);
+}
+async function nbaSeriesRecord(env, g) { // KV-counted fallback: record this FT win under nba:series:<idA-idB> (30d TTL). Called only after a successful post, only when ESPN gave no series.
+  const sid = nbaSeriesId(g); if (!sid) return;
+  if (!Number.isFinite(g.hs) || !Number.isFinite(g.as) || g.hs === g.as) return;
+  let rec = null; try { rec = JSON.parse((await env.STATE.get("nba:series:" + sid)) || "null"); } catch {}
+  rec = rec || { ids: [g.homeId, g.awayId].sort(), wins: {} };
+  const wk = g.hs > g.as ? g.homeId : g.awayId;
+  rec.wins[wk] = (rec.wins[wk] || 0) + 1;
+  try { await env.STATE.put("nba:series:" + sid, JSON.stringify(rec), { expirationTtl: 30 * 86400 }); } catch {}
+}
+function nbaScorerAr(g) { // top scorer name transliterated to Arabic; "" when unknown (caption omits the name, keeps the points only where the caller allows)
+  if (!g.top || !g.top.pts) return "";
+  const nm = translitName(g.top.name || "").trim();
+  return (!nm || /[A-Za-z]/.test(nm)) ? "" : nm;
+}
+function nbaSummaryLine(g, seriesLine) { // winner-first result line, e.g. "ممفيس 117–111 تشارلوت (جيروم 29 نقطة)"
+  const hAr = NBA_AR[g.home], aAr = NBA_AR[g.away];
+  const homeWon = g.hs > g.as;
+  const wAr = homeWon ? hAr : aAr, lAr = homeWon ? aAr : hAr;
+  const ws = homeWon ? g.hs : g.as, ls = homeWon ? g.as : g.hs;
+  let s = `${wAr} ${ws}–${ls} ${lAr}`;
+  if (g.ot) s += " (بعد التمديد)";
+  const nm = nbaScorerAr(g); if (nm) s += ` (${nm} ${g.top.pts} نقطة)`;
+  if (seriesLine) s += ` — ${seriesLine}`;
+  return s;
+}
+function nbaSummaryCaption(games, lines) { // all results + top scorer per game + night star; Arabic only
+  if (!games.length || !lines.length) return "";
+  let star = null;
+  for (const g of games) if (g.top && g.top.pts && (!star || g.top.pts > star.pts)) star = { ...g.top };
+  const out = ["🏀 نتائج كرة السلة الأمريكية الليلة:", ...lines];
+  if (star) { const nm = nbaScorerAr({ top: star }); const tAr = NBA_AR[star.team] || ""; if (nm) out.push(`🌟 نجم الليلة: ${nm} — ${star.pts} نقطة${tAr ? " مع " + tAr : ""}.`); }
+  out.push("#مع_قهوة_سبور #كرة_السلة");
+  return out.join("\n");
+}
+function nbaGameCaption(g, phase, seriesLine) { // result + series standing + top scorer; champion angle on the clincher
+  const hAr = NBA_AR[g.home], aAr = NBA_AR[g.away]; if (!hAr || !aAr) return "";
+  const homeWon = g.hs > g.as;
+  const wAr = homeWon ? hAr : aAr, lAr = homeWon ? aAr : hAr;
+  const ws = homeWon ? g.hs : g.as, ls = homeWon ? g.as : g.hs;
+  const ot = g.ot ? " بعد التمديد" : "";
+  const ph = NBA_PHASE_AR[phase] || "NBA";
+  const clinch = !!(g.series && g.series.completed);
+  const result = `${wAr} يفوز على ${lAr} ${ws}–${ls}${ot} في ${ph}.`;
+  const lines = [];
+  if (phase === "cup-f" && clinch) lines.push(`🏀 ${wAr} بطل الكأس!`, result);
+  else if (phase === "finals" && clinch) lines.push(`🏀 ${wAr} بطل الدوري الأمريكي!`, result);
+  else lines.push(`🏀 ${result}`);
+  if (seriesLine) lines.push(`السلسلة: ${seriesLine}.`);
+  const nm = nbaScorerAr(g); if (nm) lines.push(`🌟 ${nm} — ${g.top.pts} نقطة.`);
+  lines.push("#مع_قهوة_سبور #كرة_السلة");
+  return lines.join("\n");
+}
+function nbaCardUrl(kind, card) { // the ONE card slot. Builds via the existing emerald path; the nba_* templates do not exist yet (other AI delivers them), so emeraldCardUrl() throws "no template" today and this returns "" — the tick then posts text-only. NEVER a legacy football kind, NEVER a broken image (the tick verifies with firstGoodImage).
+  const slot = kind === "summary" ? NBA_CARD_SUMMARY : kind === "match" ? NBA_CARD_MATCH : "";
+  if (!slot) return "";
+  try { return emeraldCardUrl(kind === "summary" ? "nba_summary" : "nba_match", card || {}); } catch { return ""; }
+}
+async function nbaPost(env, caption, kind, card, evId, dry) { // publish via the existing koPublish chain (buffer > zernio > woop > hermoso > shapeless, then Make). Any card failure/missing template -> text-only + guardLog "nba_card_missing".
+  let image = "";
+  if (!dry) {
+    try { const u = nbaCardUrl(kind, card); if (u) image = await firstGoodImage([u]); } catch { image = ""; }
+    if (!image) await guardLog(env, "nba_card_missing", String(caption).slice(0, 120), [kind, kind === "summary" ? NBA_CARD_SUMMARY : NBA_CARD_MATCH]);
+  }
+  if (dry) return { posted: false, dry: true, image, caption };
+  let res = null;
+  try { res = await koPublish(env, caption, image, false, { id: evId || "nba" }); } catch { res = null; }
+  if (!res || res.via === "guard_block" || res.via === "dup_block" || res.via === "quota_skip" || res.via === "make_cap" || res.via === "make_failed" || res.via === "ap_failed") return { posted: false, via: res ? res.via : "publish_fail", image };
+  return { posted: true, via: res.via, image };
+}
+async function nbaSummaryTick(env, opts = {}) { // 09:00 CET summary (08:00 UTC slot): the US night that just ended (US date = CET date - 1 at 09:00 CET = UTC date - 1). 0 finished games -> no post. Games already posted per-game (nba:ft:<id>) are skipped. Regular + Round 1 only.
+  const out = [];
+  const dry = !!opts.dry;
+  const now = opts.now || Date.now();
+  if (!dry && env.NBA_ON === "false") return out;
+  if (!dry && env.ENABLED !== "true") { out.push({ skip: "disabled" }); return out; }
+  const usDay = nbaDayStr(opts.day) || ymd(new Date(now - 86400000));
+  const phase = nbaPhase(usDay);
+  if (phase === "off") { out.push({ day: usDay, skip: "off" }); return out; }
+  if (NBA_PER_GAME.has(phase)) { out.push({ day: usDay, phase, skip: "per_game_phase" }); return out; }
+  let games = [];
+  try { games = await nbaFetchDay(env, usDay); } catch { games = []; }
+  const finals = (games || []).filter((g) => g && g.st === "post" && Number.isFinite(g.hs) && Number.isFinite(g.as));
+  if (!finals.length) { out.push({ day: usDay, phase, skip: "no_games" }); return out; }
+  const fresh = [];
+  for (const g of finals) { let claimed = false; try { claimed = !!(await env.STATE.get("nba:ft:" + g.id)); } catch {} if (!claimed) fresh.push(g); }
+  if (!fresh.length) { out.push({ day: usDay, phase, skip: "all_posted_per_game" }); return out; }
+  const known = fresh.filter((g) => NBA_AR[g.home] && NBA_AR[g.away]);
+  if (!known.length) { out.push({ day: usDay, phase, skip: "bad_name" }); return out; }
+  const lines = [];
+  for (const g of known) lines.push(nbaSummaryLine(g, await nbaSeriesLine(env, g, phase, false)));
+  const caption = nbaSummaryCaption(known, lines);
+  if (!caption) { out.push({ day: usDay, phase, skip: "bad_caption" }); return out; }
+  if (dry) { out.push({ day: usDay, phase, dry: true, games: known.length, caption, image: "" }); return out; }
+  let claimedSum = false;
+  try { claimedSum = await claimOnce(env, "nba:summary:" + usDay, 2 * 86400, "1"); } catch { claimedSum = false; }
+  if (!claimedSum) { out.push({ day: usDay, phase, skip: "dup_summary" }); return out; }
+  if (!(await dayCap(env, false))) { await unclaim(env, "nba:summary:" + usDay).catch(() => {}); out.push({ day: usDay, phase, skip: "cap" }); return out; }
+  const r = await nbaPost(env, caption, "summary", { lg: "NBA", games: known.length, day: usDay }, "nba-summary-" + usDay, false);
+  if (!r.posted) { await capUndo(env); await unclaim(env, "nba:summary:" + usDay).catch(() => {}); out.push({ day: usDay, phase, skip: r.via || "publish_fail", caption }); return out; }
+  out.push({ day: usDay, phase, posted: true, via: r.via, games: known.length, caption, image: r.image });
+  return out;
+}
+async function nbaGameTick(env, opts = {}) { // per-game FT trigger (Cup knockout / Play-In / conf semis / conf finals / Finals): Final status only, claimOnce "nba:ft:<id>", caption = result + series standing + top scorer. Runs on the per-minute tick; never posts live/quarter scores.
+  const out = [];
+  const dry = !!opts.dry;
+  const now = opts.now || Date.now();
+  if (!dry && env.NBA_ON === "false") return out;
+  if (!dry && env.ENABLED !== "true") { out.push({ skip: "disabled" }); return out; }
+  const days = opts.day ? [nbaDayStr(opts.day)] : [ymd(new Date(now - 86400000)), ymd(new Date(now))];
+  const seen = new Set();
+  for (const d of days) {
+    let games = [];
+    try { games = await nbaFetchDay(env, d); } catch { games = []; }
+    for (const g of (games || [])) {
+      if (!g || seen.has(g.id)) continue; seen.add(g.id);
+      const phase = nbaPhase(d);
+      const base = { id: g.id, day: d, phase, home: g.home, away: g.away };
+      if (phase === "off" || !NBA_PER_GAME.has(phase)) { out.push({ ...base, skip: phase === "off" ? "off" : "summary_phase" }); continue; }
+      if (g.st !== "post") { out.push({ ...base, skip: "not_final" }); continue; }
+      if (!Number.isFinite(g.hs) || !Number.isFinite(g.as)) { out.push({ ...base, skip: "no_score" }); continue; }
+      const tip = Date.parse(g.date);
+      if (!dry && !Number.isNaN(tip) && now - tip > 12 * 3600000) { out.push({ ...base, skip: "stale" }); continue; }
+      if (!NBA_AR[g.home] || !NBA_AR[g.away]) { out.push({ ...base, skip: "bad_name" }); continue; }
+      const seriesLine = await nbaSeriesLine(env, g, phase, true);
+      const caption = nbaGameCaption(g, phase, seriesLine);
+      if (!caption) { out.push({ ...base, skip: "bad_caption" }); continue; }
+      if (dry) { out.push({ ...base, dry: true, caption, series: seriesLine || "" }); continue; }
+      let claimed = false;
+      try { claimed = await claimOnce(env, "nba:ft:" + g.id, 5 * 86400, "1"); } catch { claimed = false; }
+      if (!claimed) { out.push({ ...base, skip: "dup" }); continue; }
+      if (!(await dayCap(env, false))) { await unclaim(env, "nba:ft:" + g.id).catch(() => {}); out.push({ ...base, skip: "cap" }); continue; }
+      const r = await nbaPost(env, caption, "match", { lg: NBA_PHASE_AR[phase] || "NBA", home: g.home, away: g.away, hs: g.hs, as: g.as }, g.id, false);
+      if (!r.posted) { await capUndo(env); await unclaim(env, "nba:ft:" + g.id).catch(() => {}); out.push({ ...base, skip: r.via || "publish_fail", caption }); continue; }
+      if (!g.series) { try { await nbaSeriesRecord(env, g); } catch {} } // KV-counted fallback only when ESPN gave no series
+      out.push({ ...base, posted: true, via: r.via, caption, image: r.image, series: seriesLine || "" });
+    }
+  }
+  return out;
+}
+
 // ===== Must-cover safety net (lineup -> coverage linkage, part 2) =====
 // Runs on the per-minute path after kickoffTick. For every must-cover match
 // ===== Manual FT results (2026-11-19 v98 — Amputee World Cup Mexico 2026, Momo 23:46 CET) =====
@@ -7170,6 +7398,7 @@ const GOALBOT = {
     ctx.waitUntil(foEvaluate(env).catch(() => null)); // failover liveness check on every tick (tffh copy only; shadow mode logs WOULD POST, armed mode posts via foPost)
     if (c === "0 6 * * *" || (daily && hU === 6)) { ctx.waitUntil(fixturesRun(env)); return; }
     if (c === "0 9 * * *" || (daily && hU === 9)) { ctx.waitUntil(standingsRun(env).then(() => bracketRun(env))); return; }
+    if (daily && hU === 8) { ctx.waitUntil(nbaSummaryTick(env).catch(() => null)); return; } // NBA nightly summary 09:00 CET (08:00 UTC) — regular season + Round 1 only; 0 games = no post
     if (daily && hU !== 10) return;
     if (c === "0 10 * * *" || daily) { ctx.waitUntil(onThisDayRun(env).then(() => cxPrep(env))); return; } // weekly scorersRun replaced by per-league scorersCard after each round (2026-10-26)
     if ((c === "*/5 * * * *" || m5) && env.TABLE_V2 === "true" && env.TABLE_V2_CRON === "slot" && mU % 15 === 10) { ctx.waitUntil(table2Tick(env).finally(() => fpFlush(env))); return; }
@@ -7180,7 +7409,7 @@ const GOALBOT = {
     let tickLock = true;
     try { tickLock = await claimOnce(env, "tick:lock", 180, "tick"); } catch { tickLock = true; }
     if (!tickLock) { await guardLog(env, "tick_overlap", "per-minute tick skipped — previous tick still running", [c || "cron"]).catch(() => null); }
-    else ctx.waitUntil(kickoffTick(env).catch(() => null).then(async (ko) => { await logTickSkips(env, "ko", ko); await lineupKoWatch(env).catch(() => null); return mustCoverTick(env).catch(() => null); }).then(async (mc) => { await logTickSkips(env, "mc", mc); return manualFtTick(env).catch(() => null); }).then(() => feedSplitTick(env).catch(() => null)).then(() => { CLAIM_CRIT = false; return storyDrain(env); }).catch(() => null).finally(() => unclaim(env, "tick:lock").catch(() => null))); // 2026-11-17 v78: reliable paths FIRST (ESPN kickoff detector + must-cover safety net) — the Bluesky feed is the flaky one; if it stalls, the KOs/FTs must still post. Dedupe is order-independent (shared keys), so reordering cannot duplicate; koPublish/mcPublish save+restore CLAIM_CRIT around their claims. 2026-11-22 Stage 2 (structural fix): the feed step is feedSplitTick — the feed loop runs in its own invocation via the FEED_SELF binding (fresh 50-fetch budget); any split failure falls back to the inline run(env) inside feedSplitTick, so the chain can never lose a post to a transport failure. 2026-11-24 (Botafogo radical fix): the tick return values are NO LONGER discarded — their skip reasons are guard-logged (logTickSkips), and the lineup-without-KO detector (lineupKoWatch) runs right after kickoffTick.
+    else ctx.waitUntil(kickoffTick(env).catch(() => null).then(async (ko) => { await logTickSkips(env, "ko", ko); await lineupKoWatch(env).catch(() => null); return mustCoverTick(env).catch(() => null); }).then(async (mc) => { await logTickSkips(env, "mc", mc); return manualFtTick(env).catch(() => null); }).then(() => nbaGameTick(env).catch(() => null)).then(() => feedSplitTick(env).catch(() => null)).then(() => { CLAIM_CRIT = false; return storyDrain(env); }).catch(() => null).finally(() => unclaim(env, "tick:lock").catch(() => null))); // 2026-11-17 v78: reliable paths FIRST (ESPN kickoff detector + must-cover safety net) — the Bluesky feed is the flaky one; if it stalls, the KOs/FTs must still post. Dedupe is order-independent (shared keys), so reordering cannot duplicate; koPublish/mcPublish save+restore CLAIM_CRIT around their claims. 2026-11-22 Stage 2 (structural fix): the feed step is feedSplitTick — the feed loop runs in its own invocation via the FEED_SELF binding (fresh 50-fetch budget); any split failure falls back to the inline run(env) inside feedSplitTick, so the chain can never lose a post to a transport failure. 2026-11-24 (Botafogo radical fix): the tick return values are NO LONGER discarded — their skip reasons are guard-logged (logTickSkips), and the lineup-without-KO detector (lineupKoWatch) runs right after kickoffTick.
   },
   async _fetchMain(req, env0) { // GET /?dry=1 to preview without posting
     const env = wrapState(env0); if (env !== env0) env0.STATE = env.STATE; // KV BURN FIX (2026-11-23): share the ONE wrapper with GOALBOT.fetch's finally, so kvFlush flushes THIS invocation's putBatch (guard log + state claims) — never a fresh empty wrapper, and never the raw env (which cost 1 raw KV put per split feed invocation = 48/hour, 1,084/day).
@@ -7739,7 +7968,7 @@ async function fpReport(env) {
 
 export const setReach = (v) => { REACH_ON = !!v; };
 export const setAfViaRelay = (v) => { AF_VIA_RELAY = !!v; }; // test hook for the AF relay flip (2026-11-21) — live flip is the AF_VIA_RELAY const (flipped true 2026-11-23)
-export { tgNorm, tgChoose, tgRetag, tgSplit, tgIndex, tagsValidate, tagsSelftest, tagsLoad, tagsRoute, tagsState, tagsReset, tagsSet, TAGS_SEED, TG_LATIN_ALLOW, kvbReset, hasBait, reachClean, kvFlush, guardFlush, guardLog, foRecord, foEvaluate, kvCacheClear, KV_LIMITS, KV_GW_RESERVE, CAF_LG, CAF_LG_NAMES, CAF_LOGO_KEYS, CAF_OFFICIAL, cafEmbL, cafMarkL, cafLayerId, cxLogoL, xl, xurlBig, csz, CARD_AR_F, CARD_COMP_F, isTopTeam, isTopMatch, isPopTeam, topLine, popular, leagueAr, capUndo, fpPlan, fpMegaFrom, fpFlush, fpNote, fpDaily, fpReport, fpQuiet, fpAlign, fpIsNU, FP, TOP_RE, send2, publishAlbum, albDrain, albQueue, holdUntil, capAllowed, dayCap, threeClockOk, luKey, t2Publish, t2RoundAlbum, scorersCapture, dzHM, asList, crestFor, crestMatch, crestList, crestFotmob, fmBadgeId, FM_BADGE_SEED, cardCrests, crestLayers, NAT_ISO, sha16, claimOnce, claimMany, unclaim, unclaimAll, evKey, evGoalMinKey, evMinKey, minScorerKey, claimMinKeys, zernioFind, ytRun, fixturesRun, onThisDayRun, spHandle, spDecide, spFresh, postStory, storyDrain, ftStar, playerPk, ppLayers, portraitFor, getLastSc, SP, spDO, isBanned, uaeOk, uaeLive, wrapState, kcHandle, kvUsage, KV_ONLY, _setBanUae, run, bufferPost, bufferPost0, zernioPost, woopPost, shapelessPost, hermosoPost, classifyFbErr, pubHealth, cxSetBudget, cxFmCrest, cupsTick, cxActive, cxGroupTick, cxRoundTick, cxFinalTick, cxFinalPost, cxRoundTies, cxMatchCard, cxMatchLayers, cxStandings, cxCards, cxGroupLayers, cxChain, cxNames, cxWikiBoxes, cxClinched, cxCrestPrep, cxPrep, cxComps, CX_GROUPS, CX_ROUNDS, CX_FINALS, CUPS_WIN, bracketRun, cupDay, cupRun, cupNote, cupSide, roundAr, table2Tick, standingsRun, stRoundGate, stTableSig, t2Form, t2Standings, t2Layers, t2Render, t2Caption, T2_COMPS, teamKey, playerKey, toArabic, HT_RESUME_LINE, resolve, resolveCheap, EMERALD_ON, emeraldCardUrl, emeraldStatsCardUrl, emeraldFixtureCard, emeraldLineupLayers, emeraldLineupsUrl, emeraldEndroundCard, endroundZonesFromNotes, endroundPayload, endroundPayloadFromT2, endroundArNames, endroundForm, endroundCrest, t2LeagueGames, ENDROUND_RENDER_URL, ENDROUND_ZONES, ENDROUND_BASE, cardImageFor, xurlSplit, cardUrl, firstGoodImage, scorersBlock, espnScorersFallback, fotmobScorersByTeams, verifyFeedGoal, verifyGoalDecide, verifyFtDecide, verifyFeedFt, verifyAfGoal, afGoalDecide, afFindFixture, afLeagueForFm, afTeamMatch, afFetch, afFixtures, feedLeagueKey, fmFindMatch, fmClock, goalMin, parseScore, fmScorersFrom, tr, pl, teamLookup, playerLookup, guardText, guardImageUrl, translitName, phonOK, resolveNames, isBadScorer, tagify, bigTeam, coachOf, badCoachName, groupedLines, POSRANK, POSGRP_AR, koDtLine, espnStatsFor, statsCardUrl, statsScorerLayout, fifaRankingFetch, fifaRankingFetchFifa, fifaRankingFetchWiki, fifaIsoDate, fotmobReferee, refereeLine, fmStartedSet, FM_LG, fmMatchLeagues, fmLgKey, fmLiveRecs, fmFinishedRecs, fmKoEvent, FM_FT_ONLY, rankingCardUrl, rankingCaption, rankingTick, rankingSeed, fifaRowAr, fifaDateStr, kickoffTick, koDecide, koGatePass, logTickSkips, lineupKoWatch, gateDropReason, koCaption, koFetchDay, t2Day, espnEvents, fotmobDay, fotmobEvents, koKey, koSharedKey, koPublish, fmLineupsFrom, fmLineupsByTeams, lineupRun, mustCoverTick, mcPublish, mcGoalKey, postedGoalMinutes, mcGoalScore, mcWrite, mcGet, mcDay, concacafImportantNow, isSauDomestic, sauImportantMatch, isBraDomestic, braImportantMatch, isArgDomestic, argImportantMatch, isEgyDomestic, egyImportantMatch, isNewLeagueCup, isCupFinal, cupFinalRound, isEgyBig, isBraBig, isArgBig, isAlgBig7, isSauBig, LG_EN, makeAccept, extractFbPostId, bumpOkDay, foPost, manualFtTick, manualRound, AMPUTEE_WC, cleanTeamAr, LR, feedJob, feedSplitTick, feedSelfUrl, feedCallSelf, feedHasTransport, feedWatchdogStale, feedAuthOk, FEED_SPLIT_STALE_MS, FEED_SPLIT_TIMEOUT_MS };
+export { tgNorm, tgChoose, tgRetag, tgSplit, tgIndex, tagsValidate, tagsSelftest, tagsLoad, tagsRoute, tagsState, tagsReset, tagsSet, TAGS_SEED, TG_LATIN_ALLOW, kvbReset, hasBait, reachClean, kvFlush, guardFlush, guardLog, foRecord, foEvaluate, kvCacheClear, KV_LIMITS, KV_GW_RESERVE, CAF_LG, CAF_LG_NAMES, CAF_LOGO_KEYS, CAF_OFFICIAL, cafEmbL, cafMarkL, cafLayerId, cxLogoL, xl, xurlBig, csz, CARD_AR_F, CARD_COMP_F, isTopTeam, isTopMatch, isPopTeam, topLine, popular, leagueAr, capUndo, fpPlan, fpMegaFrom, fpFlush, fpNote, fpDaily, fpReport, fpQuiet, fpAlign, fpIsNU, FP, TOP_RE, send2, publishAlbum, albDrain, albQueue, holdUntil, capAllowed, dayCap, threeClockOk, luKey, t2Publish, t2RoundAlbum, scorersCapture, dzHM, asList, crestFor, crestMatch, crestList, crestFotmob, fmBadgeId, FM_BADGE_SEED, cardCrests, crestLayers, NAT_ISO, sha16, claimOnce, claimMany, unclaim, unclaimAll, evKey, evGoalMinKey, evMinKey, minScorerKey, claimMinKeys, zernioFind, ytRun, fixturesRun, onThisDayRun, spHandle, spDecide, spFresh, postStory, storyDrain, ftStar, playerPk, ppLayers, portraitFor, getLastSc, SP, spDO, isBanned, uaeOk, uaeLive, wrapState, kcHandle, kvUsage, KV_ONLY, _setBanUae, run, bufferPost, bufferPost0, zernioPost, woopPost, shapelessPost, hermosoPost, classifyFbErr, pubHealth, cxSetBudget, cxFmCrest, cupsTick, cxActive, cxGroupTick, cxRoundTick, cxFinalTick, cxFinalPost, cxRoundTies, cxMatchCard, cxMatchLayers, cxStandings, cxCards, cxGroupLayers, cxChain, cxNames, cxWikiBoxes, cxClinched, cxCrestPrep, cxPrep, cxComps, CX_GROUPS, CX_ROUNDS, CX_FINALS, CUPS_WIN, bracketRun, cupDay, cupRun, cupNote, cupSide, roundAr, table2Tick, standingsRun, stRoundGate, stTableSig, t2Form, t2Standings, t2Layers, t2Render, t2Caption, T2_COMPS, teamKey, playerKey, toArabic, HT_RESUME_LINE, resolve, resolveCheap, EMERALD_ON, emeraldCardUrl, emeraldStatsCardUrl, emeraldFixtureCard, emeraldLineupLayers, emeraldLineupsUrl, emeraldEndroundCard, endroundZonesFromNotes, endroundPayload, endroundPayloadFromT2, endroundArNames, endroundForm, endroundCrest, t2LeagueGames, ENDROUND_RENDER_URL, ENDROUND_ZONES, ENDROUND_BASE, cardImageFor, xurlSplit, cardUrl, firstGoodImage, scorersBlock, espnScorersFallback, fotmobScorersByTeams, verifyFeedGoal, verifyGoalDecide, verifyFtDecide, verifyFeedFt, verifyAfGoal, afGoalDecide, afFindFixture, afLeagueForFm, afTeamMatch, afFetch, afFixtures, feedLeagueKey, fmFindMatch, fmClock, goalMin, parseScore, fmScorersFrom, tr, pl, teamLookup, playerLookup, guardText, guardImageUrl, translitName, phonOK, resolveNames, isBadScorer, tagify, bigTeam, coachOf, badCoachName, groupedLines, POSRANK, POSGRP_AR, koDtLine, espnStatsFor, statsCardUrl, statsScorerLayout, fifaRankingFetch, fifaRankingFetchFifa, fifaRankingFetchWiki, fifaIsoDate, fotmobReferee, refereeLine, fmStartedSet, FM_LG, fmMatchLeagues, fmLgKey, fmLiveRecs, fmFinishedRecs, fmKoEvent, FM_FT_ONLY, rankingCardUrl, rankingCaption, rankingTick, rankingSeed, fifaRowAr, fifaDateStr, kickoffTick, koDecide, koGatePass, logTickSkips, lineupKoWatch, gateDropReason, koCaption, koFetchDay, t2Day, espnEvents, fotmobDay, fotmobEvents, koKey, koSharedKey, koPublish, fmLineupsFrom, fmLineupsByTeams, lineupRun, mustCoverTick, mcPublish, mcGoalKey, postedGoalMinutes, mcGoalScore, mcWrite, mcGet, mcDay, concacafImportantNow, isSauDomestic, sauImportantMatch, isBraDomestic, braImportantMatch, isArgDomestic, argImportantMatch, isEgyDomestic, egyImportantMatch, isNewLeagueCup, isCupFinal, cupFinalRound, isEgyBig, isBraBig, isArgBig, isAlgBig7, isSauBig, LG_EN, makeAccept, extractFbPostId, bumpOkDay, foPost, manualFtTick, manualRound, AMPUTEE_WC, NBA_AR, NBA_CARD_SUMMARY, NBA_CARD_MATCH, nbaFetchDay, nbaPhase, nbaSummaryTick, nbaGameTick, nbaCardUrl, nbaParseEvent, nbaSummaryCaption, nbaGameCaption, nbaSeriesLine, cleanTeamAr, LR, feedJob, feedSplitTick, feedSelfUrl, feedCallSelf, feedHasTransport, feedWatchdogStale, feedAuthOk, FEED_SPLIT_STALE_MS, FEED_SPLIT_TIMEOUT_MS };
 export const getCard = () => CARD;
 export const setClaimCrit = (v) => { CLAIM_CRIT = !!v; };
 export const getKvLvl = () => KV_LVL;
