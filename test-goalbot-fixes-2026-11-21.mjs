@@ -147,13 +147,19 @@ console.log("== G5. mustCoverTick HT branch ==");
   const mark0 = posted.length;
   const outHT = await mustCoverTick(env);
   const htOut = outHT.find((o) => o.kind === "ht");
-  check("G5a HT tick posts exactly 1 (the HT)", posted.length - mark0 === 1, JSON.stringify(outHT.map((o) => [o.kind, o.posted, o.skip])));
+  // CONTRACT CHANGE 2026-11-24 (Al-Sadd Waad 22', late recovery): this env is
+  // FRESH — Ronaldo 14' was never posted anywhere — so the HT tick now posts
+  // the HT summary AND the missed goal (2 posts, HT first). In production the
+  // goal already posted at 14' (mcgoal marker), so a live HT tick posts only
+  // the HT. Was: exactly 1 post (the HT); the stale guard dropped the goal.
+  check("G5a HT tick posts exactly 2 (the HT + the never-posted Ronaldo 14' recovery)", posted.length - mark0 === 2, JSON.stringify(outHT.map((o) => [o.kind, o.posted, o.skip])));
+  check("G5a2 second post is the Ronaldo 14' goal", (posted[mark0 + 1] || "").startsWith("⚽") && (posted[mark0 + 1] || "").includes("رونالدو"), (posted[mark0 + 1] || "").slice(0, 80));
   check("G5b HT out entry is kind ht, posted", !!htOut && htOut.posted === true, JSON.stringify(htOut));
   check("G5c HT caption is the halftime post", (posted[mark0] || "").includes("نهاية الشوط الأول"), (posted[mark0] || "").slice(0, 80));
   check("G5d HT caption carries scorers + minutes (رونالدو 14')", (posted[mark0] || "").includes("رونالدو") && (posted[mark0] || "").includes("14'"), (posted[mark0] || "").slice(0, 200));
   check("G5e mcht: marker set in STATE", (await env.STATE.get("mcht:5970153")) != null, "mcht:5970153=" + JSON.stringify(await env.STATE.get("mcht:5970153")));
   const outHT2 = await mustCoverTick(env);
-  check("G5f second HT tick posts nothing new (mcht claimed)", posted.length - mark0 === 1, JSON.stringify(outHT2.map((o) => [o.kind, o.posted, o.skip])));
+  check("G5f second HT tick posts nothing new (mcht claimed)", posted.length - mark0 === 2, JSON.stringify(outHT2.map((o) => [o.kind, o.posted, o.skip])));
   detNow = det46;
   const env2 = makeEnv();
   await env2.STATE.put("mcday:" + ymdOf(new Date()), JSON.stringify([{ espnId: "5970153", fmId: "5970153", lg: "sau.1" }]));

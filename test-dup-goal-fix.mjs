@@ -206,19 +206,26 @@ console.log("== A. incident replay (mustCoverTick, FotMob path) ==");
   globalThis.__envA = env;
 }
 
-// ---------- (B) Stale guard at HT (fresh env, different fixture id so the ----------
+// ---------- (B) Stale guard at HT — CONTRACT CHANGE 2026-11-24 (Al-Sadd Waad
+// 22'): a stale goal neither path posted now posts live (late recovery),
+// it is no longer skipped as "stale". Only a stale goal ALREADY posted (ev:
+// claim held) skips ("stale-posted"). Fresh env, different fixture id so the
 // module-level CLAIM_MEM from section A cannot collide — the guard runs
-// BEFORE any claim, so the fixture id does not change the behaviour.) -----
-console.log("== B. stale guard at HT ==");
+// BEFORE any claim, so the fixture id does not change it. Benzema 14' was
+// never posted anywhere (fresh env), so at HT it posts via late recovery;
+// Al-Dawsari 40' posts as before. In production Al-Dawsari already posted at
+// 40' and its mcgoal marker skips the replay, so a live HT tick posts only
+// the HT + any genuinely-missed goal. ----------
+console.log("== B. stale guard at HT (late recovery) ==");
 {
   phase = 2; bundleMode = "empty";
   const env = makeEnv(BASE_ENV);
   await seedMcDay(env, "5970154");
   const mark0 = posted.length;
   const outB = await mustCoverTick(env);
-  check("B1 Benzema (14') skipped stale at HT", outB.some((o) => o.player === "Karim Benzema" && o.skip === "stale"), JSON.stringify(outB.map((o) => [o.player, o.skip])));
+  check("B1 Benzema (14') posts at HT via late recovery (never posted before)", outB.some((o) => o.player === "Karim Benzema" && o.posted === true), JSON.stringify(outB.map((o) => [o.player, o.posted, o.skip])));
   check("B2 Al-Dawsari (40') still posts at HT", outB.some((o) => o.player === "Salem Al-Dawsari" && o.posted === true), JSON.stringify(outB.map((o) => [o.player, o.posted, o.skip])));
-  check("B3 fresh-env HT tick posts 2 (HT summary + Al-Dawsari goal — the HT branch is new 2026-11-21; in production Al-Dawsari already posted at 40' and its mcgoal marker skips the replay, so a live HT tick posts only the HT)", posted.length - mark0 === 2 && posted[mark0].includes("نهاية الشوط الأول") && posted[mark0 + 1].startsWith("⚽") && posted[mark0 + 1].includes("الهلال"), JSON.stringify(posted.slice(mark0).map((t) => t.slice(0, 60))));
+  check("B3 fresh-env HT tick posts 3 (HT summary + Benzema recovery + Al-Dawsari goal)", posted.length - mark0 === 3 && posted[mark0].includes("نهاية الشوط الأول") && posted[mark0 + 1].startsWith("⚽") && posted[mark0 + 1].includes("الهلال") && posted[mark0 + 2].startsWith("⚽") && posted[mark0 + 2].includes("الهلال"), JSON.stringify(posted.slice(mark0).map((t) => t.slice(0, 60))));
 }
 
 // ---------- (C) Feed + FotMob same-goal collision (one post, not two) ----------
@@ -264,12 +271,15 @@ console.log("== D. units ==");
   const det55 = detFor([GALENO, RONALDO], "55'", 1, 1);
   const d11 = verifyGoalDecide(det55, scDemiral, 32, "Al Ahli");
   check("D11 Demiral-class: claimed 32' goal, Galeno pre-score disproves it -> contradicted P1", d11.v === "contradicted" && d11.why === "P1-arithmetic", JSON.stringify(d11));
-  // S1 itself: a claimed 50' Al Ahli goal, FotMob has no goal at 49-51',
-  // clock 60' (>= 50+10) -> contradicted via S1-absence-clock.
+  // S1 itself, DEFERRED not dropped (2026-11-24, Al-Sadd Waad 22'): a claimed
+  // 50' Al Ahli goal, FotMob has no goal at 49-51', clock 60' (>= 50+10) ->
+  // unknown U4-late-unconfirmed. Absence alone never contradicts any more;
+  // only P1/P2 (positive arithmetic proof, D11 above) drop a goal. run__0
+  // holds the item and retries it while fresh; a false goal ages out unposted.
   const scLate = parseScore("GOAL! 50' — M. Demiral scores for Al Ahli. Al Ahli 1–1 Al Nassr FC. Saudi Pro League");
   const det60 = detFor([GALENO, RONALDO], "60'", 1, 1);
   const d12 = verifyGoalDecide(det60, scLate, 50, "Al Ahli");
-  check("D12 S1: claimed 50' goal, none in FotMob, clock 60' -> contradicted S1", d12.v === "contradicted" && d12.why === "S1-absence-clock", JSON.stringify(d12));
+  check("D12 S1 deferred: claimed 50' goal, none in FotMob, clock 60' -> unknown U4", d12.v === "unknown" && d12.why === "U4-late-unconfirmed", JSON.stringify(d12));
 }
 
 // ---------- (E) bufferPost pub: claim released on early returns ----------
