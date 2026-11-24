@@ -114,7 +114,11 @@ check("AMPUTEE_WC: Final allows ko+goal+ft", JSON.stringify(AMPUTEE_WC.rounds.F)
   check("success sets the claim key (exactly-once)", (await env.STATE.get("manual:ft:amputee-egy-gha-qf-2026-11-19")) === "1");
   check("success increments the Zernio success counter (zokday)", (await env.STATE.get("zokday:" + TODAY)) === "1", await env.STATE.get("zokday:" + TODAY));
   const out2 = await manualFtTick(env, false);
-  check("second tick skips the posted entry (no double post)", out2.some((o) => o.skip === "already posted"), JSON.stringify(out2));
+  // 2026-11-24 (sports audit, duplicate Amputee final FT): posted entries
+  // are now PRUNED from the manual:ft list, so the second tick finds an
+  // empty list and returns [] — the "already posted" marker path is still
+  // the guard for an entry re-added concurrently (see test-audit-2026-11-24).
+  check("second tick finds the list pruned (no double post)", out2.length === 0 && (await env.STATE.get("manual:ft", "json")).length === 0, JSON.stringify(out2));
 }
 
 globalThis.fetch = realFetch;

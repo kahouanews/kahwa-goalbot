@@ -178,5 +178,28 @@ check("Botafogo–Sao Paulo FT posts (Botafogo big now)", arFtB !== null && arFt
 const koB = koGatePass({ home: "Botafogo", away: "São Paulo" }, "Brazilian Serie A");
 check("kickoff Botafogo–São Paulo passes (both big)", koB === "", "got: " + koB);
 
+// 29. SPORTS AUDIT 2026-11-24: the live 81' goal post rendered "فرانسيسكو
+// سواريس" — the upstream scorer string carried the full name of Tiquinho
+// Soares (Francisco das Chagas Soares dos Santos) and no variant was in
+// PLAYERS_AR, so it fell through to phonetic translit. All variants now map
+// to "تيكينيو سواريس" (Sportradar/ESPN/FotMob agree: Tiquinho Soares, 81').
+check("pl Francisco Soares -> تيكينيو سواريس", pl("Francisco Soares", "Botafogo") === "تيكينيو سواريس", "got: " + pl("Francisco Soares", "Botafogo"));
+check("pl Tiquinho Soares -> تيكينيو سواريس", pl("Tiquinho Soares", "Botafogo") === "تيكينيو سواريس", "got: " + pl("Tiquinho Soares", "Botafogo"));
+check("pl Francisco das Chagas Soares dos Santos -> تيكينيو سواريس", pl("Francisco das Chagas Soares dos Santos", "Botafogo") === "تيكينيو سواريس", "got: " + pl("Francisco das Chagas Soares dos Santos", "Botafogo"));
+const gS = "GOAL! 81' — Francisco Soares scores for Botafogo. Botafogo 1–1 Sao Paulo. Serie A";
+const arS = await toArabic(gS, BRA);
+check("Botafogo–Sao Paulo 81' goal posts as تيكينيو سواريس", arS !== null && arS.startsWith("⚽") && arS.includes("تيكينيو سواريس"), "got: " + (arS || "null").slice(0, 120));
+
+// 30. SPORTS AUDIT 2026-11-24: the Santos lineup rendered "ديوغينيس لارا"
+// — pl("Diógenes") missed the table and Wikidata matched a wrong
+// "Diógenes Lara"; the correct keeper is Diógenes Vinicius da Silva.
+check("pl Diógenes -> ديوغينيس", pl("Diógenes", "Santos") === "ديوغينيس", "got: " + pl("Diógenes", "Santos"));
+check("pl Diógenes Vinicius da Silva -> ديوغينيس", pl("Diógenes Vinicius da Silva", "Santos") === "ديوغينيس", "got: " + pl("Diógenes Vinicius da Silva", "Santos"));
+
+// 31. SPORTS AUDIT 2026-11-24: "Diego Kaito" — the correct spelling is
+// Diego Caito (no K); pin the table entry (the published Arabic "ديغو كايتو"
+// was already the correct rendering of "Caito", so this is a pin, not a fix).
+check("pl Diego Caito -> دييغو كايتو", pl("Diego Caito", "Santos") === "دييغو كايتو", "got: " + pl("Diego Caito", "Santos"));
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
