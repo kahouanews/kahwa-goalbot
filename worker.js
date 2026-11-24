@@ -513,7 +513,8 @@ function ftLine(sc) {
   return hs > as ? `🏁 نهاية المباراة بفوز ${flagOf(sc.home)}${h} على ${flagOf(sc.away)}${a}` : `🏁 نهاية المباراة بفوز ${flagOf(sc.away)}${a} على ${flagOf(sc.home)}${h}`;
 }
 // ESPN fallback for the scorers list when the feed never posted the goals (Uganda-Botswana 2026-11-14: the caf actor posted FT but the goals sat past the fetch window). ESPN summary details carry minute + team but NO scorer names, so the fallback lists team + minute only.
-const ESPN_FALLBACK_LG = (lg) => { const L = String(lg || ""); if (/Africa Cup/i.test(L)) return /Qualif/i.test(L) ? "caf.nations_qual" : "caf.nations"; if (/Nations League/i.test(L)) return "uefa.nations"; if (/World Cup/i.test(L) && /Qualif/i.test(L)) return "fifa.worldq"; if (/^Premier League$/i.test(L)) return "eng.1"; if (/^La Liga$/i.test(L)) return "esp.1"; if (/^Serie A$/i.test(L)) return "ita.1"; if (/^Bundesliga$/i.test(L)) return "ger.1"; if (/^Ligue 1$/i.test(L)) return "fra.1"; if (/Champions League/i.test(L)) return "uefa.champions"; if (/Europa League/i.test(L) && !/Conference/i.test(L)) return "uefa.europa"; if (/CAF Champions League/i.test(L)) return "caf.champions"; if (/CAF Confederation Cup/i.test(L)) return "caf.confed"; return ""; }; // extended 2026-11-14 (merged stats card): top leagues too — same fail-closed mapping, also feeds the scorers fallback
+const ESPN_FALLBACK_LG = (lg) => { const L = String(lg || ""); if (/Africa Cup/i.test(L)) return /Qualif/i.test(L) ? "caf.nations_qual" : "caf.nations"; if (/Nations League/i.test(L)) return "uefa.nations"; if (/World Cup/i.test(L) && /Qualif/i.test(L)) return "fifa.worldq"; if (/^Premier League$/i.test(L)) return "eng.1"; if (/^La Liga$/i.test(L)) return "esp.1"; if (/^Serie A$/i.test(L)) return "ita.1"; if (/^Bundesliga$/i.test(L)) return "ger.1"; if (/^Ligue 1$/i.test(L)) return "fra.1"; if (/AFC Champions League Elite/i.test(L)) return "afc.champions"; // 2026-11-24: BEFORE the generic Champions League line or AFC CL maps to uefa.champions
+  if (/Champions League/i.test(L)) return "uefa.champions"; if (/Europa League/i.test(L) && !/Conference/i.test(L)) return "uefa.europa"; if (/CAF Champions League/i.test(L)) return "caf.champions"; if (/CAF Confederation Cup/i.test(L)) return "caf.confed"; return ""; }; // extended 2026-11-14 (merged stats card): top leagues too — same fail-closed mapping, also feeds the scorers fallback
 // FotMob matchDetails (same FMUA headers as the referee leg): one call gives goals + stats.
 // The fm id IS the FotMob match id ("fm" + mt.id), so no ESPN-id resolution is needed here.
 async function fmDetails(env, mid) { // 2026-11-20 RADICAL: per-invocation cache (same pattern as fmBundleCached) — isCupFinal and verifyFeedFt fetch the SAME match id in one tick; one live fetch, not two. The cache lives on env (fresh per tick, never shared across ticks), so the DO-cache staleness lesson does not apply. A match that finishes mid-tick is seen as unfinished by the later reader and retried next tick.
@@ -633,6 +634,7 @@ function feedLeagueKey(league, actor) { // feed league string + actor -> canonic
   if (/^La Liga$/i.test(L)) return "esp.1";
   if (/^Serie A$/i.test(L)) return "ita.1";
   if (/^Bundesliga$/i.test(L)) return "ger.1";
+  if (/AFC Champions League Elite/i.test(L)) return "afc.champions"; // 2026-11-24 (AFC CL Elite)
   return "";
 }
 async function fmFindMatch(env, sc, wantKey = "") { // FotMob match id for a parsed score, or null (unknown — match not found). wantKey (a canonical lg key, e.g. from feedLeagueKey) FILTERS by league: a team-name match in the wrong league is not a match. Without wantKey the old team-only behaviour is kept (existing callers).
@@ -1035,7 +1037,7 @@ function leagueAr(l) {
   const map = { "Premier League": "الدوري الإنجليزي", "La Liga": "الدوري الإسباني", "Serie A": "الدوري الإيطالي",
     "Bundesliga": "الدوري الألماني", "Ligue 1": "الدوري الفرنسي", "Algerian Ligue 1": "الرابطة المحترفة الأولى الجزائرية", "UEFA Champions League": "دوري أبطال أوروبا",
     "UEFA Europa League": "الدوري الأوروبي", "UEFA Europa Conference League": "دوري المؤتمر الأوروبي",
-    "Saudi Pro League": "الدوري السعودي", "Brazilian Serie A": "الدوري البرازيلي", "Argentine Liga Profesional de Fútbol": "الدوري الأرجنتيني", "Liga Profesional": "الدوري الأرجنتيني", "CAF Champions League": "دوري أبطال إفريقيا",
+    "Saudi Pro League": "الدوري السعودي", "Brazilian Serie A": "الدوري البرازيلي", "Argentine Liga Profesional de Fútbol": "الدوري الأرجنتيني", "Liga Profesional": "الدوري الأرجنتيني", "CAF Champions League": "دوري أبطال إفريقيا", "AFC Champions League Elite": "دوري أبطال آسيا للنخبة",
     "CAF Confederation Cup": "كأس الكونفدرالية الإفريقية", "World Cup": "كأس العالم", "Friendlies": "مباراة ودية",
     "UEFA Nations League": "دوري الأمم الأوروبية", "Africa Cup of Nations": "كأس أمم إفريقيا",
     "Africa Cup of Nations - Qualification": "تصفيات كأس أمم إفريقيا", "Euro Championship": "كأس أمم أوروبا",
@@ -1087,7 +1089,7 @@ const CARD_COMP_F = 0.9; // 2026-11-21 item 56a (§9 comp-line fix, Momo's order
 // seeded (FM_BADGE_SEED, 84 clubs) + harvested from day bundles into KV (fmid:<teamKey>, 30 d).
 const CREST_LG = { "epl.goalbot.dev": ["eng.1", "eng.2"], "laliga.goalbot.dev": ["esp.1", "esp.2"], "seriea.goalbot.dev": ["ita.1", "ita.2"], "bundesliga.goalbot.dev": ["ger.1", "ger.2"], "ligue1.goalbot.dev": ["fra.1", "fra.2"], // 2nd divisions 2026-11-14: cup matches bring 2nd-tier clubs (Clermont Foot, Ligue 2 — crest-miss 2026-11-14)
   "ucl.goalbot.dev": ["uefa.champions", "uefa.europa", "uefa.europa.conf"], "caf.goalbot.dev": ["caf.champions", "caf.confed"], "brasil.goalbot.dev": ["bra.1"] };
-const CREST_ALL = ["uefa.champions", "eng.1", "esp.1", "ita.1", "ger.1", "fra.1", "uefa.europa", "arg.1", "bra.1", "caf.champions", "caf.confed"]; // 2026-11-20 (universal crests): bra.1 + CAF added — ESPN works for them (probed 200) but the old slice(0,2) never reached them
+const CREST_ALL = ["uefa.champions", "eng.1", "esp.1", "ita.1", "ger.1", "fra.1", "uefa.europa", "arg.1", "bra.1", "caf.champions", "caf.confed", "afc.champions"]; // 2026-11-24: afc.champions added (AFC CL Elite) // 2026-11-20 (universal crests): bra.1 + CAF added — ESPN works for them (probed 200) but the old slice(0,2) never reached them
 // FotMob badge seed map — 84 clubs (Algeria Ligue 1, Saudi Pro League, Brazil Serie A, Argentina Liga Profesional)
 // Harvested 2026-11-20 from FotMob day bundles (17 days) + the Algeria league table.
 // Keys are teamKey() output; values are FotMob team ids for https://images.fotmob.com/image_resources/logo/teamlogo/{id}.png
@@ -3703,7 +3705,7 @@ const ESPN_LG = [
   { k: "alg", ar: "الرابطة المحترفة الأولى", src: "tsdb", dom: 1 }, { k: "caf.champions", ar: "دوري أبطال إفريقيا" }, { k: "caf.confed", ar: "كأس الكونفدرالية الإفريقية" }, { k: "caf.nations_qual", ar: "تصفيات كأس أمم إفريقيا" }, // owner 2026-11-14: lineups for the detailed AFCON-qualifier matches (Algeria-Togo etc.)
   { k: "eng.1", ar: "الدوري الإنجليزي", dom: 1 }, { k: "esp.1", ar: "الدوري الإسباني", dom: 1 }, { k: "ita.1", ar: "الدوري الإيطالي", dom: 1 },
   { k: "ger.1", ar: "الدوري الألماني", dom: 1 }, { k: "fra.1", ar: "الدوري الفرنسي", dom: 1 },
-  { k: "uefa.champions", ar: "دوري أبطال أوروبا" }, { k: "uefa.europa", ar: "الدوري الأوروبي" },   { k: "uefa.nations", ar: "دوري الأمم الأوروبية" },
+  { k: "uefa.champions", ar: "دوري أبطال أوروبا" }, { k: "uefa.europa", ar: "الدوري الأوروبي" }, { k: "afc.champions", ar: "دوري أبطال آسيا للنخبة" },   { k: "uefa.nations", ar: "دوري الأمم الأوروبية" },
   { k: "sau.1", ar: "الدوري السعودي", src: "fotmob", dom: 1 },
   { k: "egy.1", ar: "الدوري المصري", src: "fotmob", dom: 1 }, // 2026-11-21 (Egypt wiring, Momo: both-big only): FotMob-only, ESPN dead, no actor — goals/FTs via fmLiveRecs + fmFinishedRecs, KOs via the FotMob loop in kickoffTick
   { k: "bra.1", ar: "الدوري البرازيلي", dom: 1 },
@@ -4133,7 +4135,7 @@ const CONCACAF_ALL_IMPORTANT_UNTIL = "2027-04-01";
 const concacafImportantNow = (now = Date.now()) => { try { return now < Date.parse(CONCACAF_ALL_IMPORTANT_UNTIL + "T00:00:00Z"); } catch { return false; } };
 // English display names for the ESPN league keys (used when mustCoverTick synthesises
 // feed-style text for toArabic; the feed itself carries these names).
-const LG_EN = { "caf.champions": "CAF Champions League", "caf.confed": "CAF Confederation Cup", "caf.nations_qual": "Africa Cup of Nations - Qualification", "caf.nations": "Africa Cup of Nations", "eng.1": "English Premier League", "esp.1": "Spanish La Liga", "ita.1": "Italian Serie A", "ger.1": "German Bundesliga", "fra.1": "French Ligue 1", "uefa.champions": "UEFA Champions League", "uefa.europa": "UEFA Europa League", "uefa.nations": "UEFA Nations League", "concacaf.nations": "CONCACAF Nations League", "concacaf.gold": "CONCACAF Gold Cup", "concacaf.champions": "CONCACAF Champions Cup", "fifa.worldq": "FIFA World Cup Qualification", "fifa.worldq.caf": "FIFA World Cup Qualification", "sau.1": "Saudi Pro League", "bra.1": "Brazilian Serie A", "arg.1": "Argentine Liga Profesional de Fútbol", "alg": "Algerian Ligue 1", "egy.1": "Egyptian Premier League", "egy.cup": "Egypt Cup" };
+const LG_EN = { "caf.champions": "CAF Champions League", "caf.confed": "CAF Confederation Cup", "caf.nations_qual": "Africa Cup of Nations - Qualification", "caf.nations": "Africa Cup of Nations", "eng.1": "English Premier League", "esp.1": "Spanish La Liga", "ita.1": "Italian Serie A", "ger.1": "German Bundesliga", "fra.1": "French Ligue 1", "uefa.champions": "UEFA Champions League", "uefa.europa": "UEFA Europa League", "uefa.nations": "UEFA Nations League", "concacaf.nations": "CONCACAF Nations League", "concacaf.gold": "CONCACAF Gold Cup", "concacaf.champions": "CONCACAF Champions Cup", "fifa.worldq": "FIFA World Cup Qualification", "fifa.worldq.caf": "FIFA World Cup Qualification", "sau.1": "Saudi Pro League", "bra.1": "Brazilian Serie A", "arg.1": "Argentine Liga Profesional de Fútbol", "alg": "Algerian Ligue 1", "egy.1": "Egyptian Premier League", "egy.cup": "Egypt Cup", "afc.champions": "AFC Champions League Elite" };
 const koKey = (e) => `ko:${ymd(new Date(e.date))}:${e.id}`;
 // 2026-11-16 (radical, Somalia-Ghana double KO): ONE kickoff post per match, whichever
 // path detects it first. The feed path (run) and the ESPN detector (kickoffTick) are
@@ -5544,6 +5546,7 @@ const FM_LG = {
   "caf.nations_qual": ["Africa Cup of Nations Qualification", "INT"],
   "caf.nations": ["Africa Cup of Nations", "INT", "Africa Cup of Nations Qualification"],
   "caf.champions": ["CAF Champions League", "INT"], "caf.confed": ["CAF Confed Cup", "INT"],
+  "afc.champions": ["AFC Champions League Elite", "INT"],
   "afc.asian.cup": ["AFC Asian Cup", "INT"], "fifa.worldq.caf": ["World Cup Qualification CAF", "INT"],
   "eng.fa": ["FA Cup", "ENG"], "eng.league_cup": ["EFL Cup", "ENG"], "esp.copa_del_rey": ["Copa del Rey", "ESP"],
   "ita.coppa_italia": ["Coppa Italia", "ITA"], "ger.dfb_pokal": ["DFB Pokal", "GER"],
@@ -5554,7 +5557,7 @@ function fmNameOk(n, p) { // strict: exact, " Grp. X", " - ..." qualifier, or " 
   if (n === p) return true;
   if (!n.startsWith(p)) return false;
   const r = n.slice(p.length);
-  return r.startsWith(" Grp") || r.startsWith(" -") || /^ [A-D] Grp\./.test(r);
+  return r.startsWith(" Grp") || r.startsWith(" -") || /^ [A-D] Grp\./.test(r) || r.startsWith(" East") || r.startsWith(" West"); // 2026-11-24 (AFC CL Elite): FotMob splits it into "… Elite East" / "… Elite West" leagues
 }
 function fmMatchLeagues(j, lg) { // FotMob leagues of one day bundle that belong to ESPN lg
   const m = FM_LG[lg]; if (!m) return [];
@@ -5591,6 +5594,7 @@ function fmLgKey(name, ccode) { // v90: FotMob league name -> bot lg key ("" = n
   if (/CONCACAF Nations League/i.test(n)) return "concacaf.nations";
   if (/CONCACAF Gold Cup/i.test(n)) return "concacaf.gold";
   if (/CONCACAF Champions Cup/i.test(n)) return "concacaf.champions";
+  if (/AFC Champions League Elite/i.test(n)) return "afc.champions"; // 2026-11-24 (AFC CL Elite): FotMob names it "AFC Champions League Elite East/West" (ccode INT, verified live 24 Nov) — substring match catches both splits; "Two" and Women's never contain "Elite"
   if (/UEFA Champions League/i.test(n)) return "uefa.champions";
   if (/UEFA Europa League/i.test(n) && !/Conference/i.test(n)) return "uefa.europa";
   if (/CAF Champions League/i.test(n)) return "caf.champions";
