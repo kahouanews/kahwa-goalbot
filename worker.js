@@ -1484,6 +1484,227 @@ function statsCardUrl(type, c) {
   if (c.caf && CAF_EMB_ON) L.push(cafMarkL(c.caf === true ? "" : c.caf, 70, "north", 0, 920));
   return `https://res.cloudinary.com/l7scqr2u/image/upload/${L.join("/")}/q_87/kahwa_br/kahwa_stats_pro3_ftr.jpg`;
 }
+// ===== Emerald card swap (2026-11-24, Momo order: Sports card templates -> the new agent-final emerald kit; legacy kept as backup behind a MANUAL flip only) =====
+// Route: HYBRID — static PIL bases (uploaded to Cloudinary, root-level public_ids
+// kahwa_emerald_<template>) + Cloudinary text/crest overlays for dynamic data.
+// Geometry: kit specs spec-k1/k2/k3.json, ABSOLUTE 1080 coords; conversion to
+// Cloudinary gravity offsets: g_center x = x_abs - 540, y = y_abs - H/2 (H = 1080
+// for square templates, 1350 for lineups); rm anchor -> g_east x = 1080 - x_abs.
+// Bases are 4320px (4320x5400 lineups) and are delivered at w_1080 with a .jpg
+// suffix (Cloudinary converts the PNG base).
+// CARD_TEMPLATE env var: unset or "emerald" -> emerald (default, active on
+// deploy); "legacy" -> the exact pre-swap cardUrl/statsCardUrl paths. The flip
+// is read per card build and is NEVER triggered automatically.
+// LOUD FAIL: any emerald render failure logs emerald_card_fail (guardLog) and
+// degrades to the existing failed-card behaviour (text-only post) — a legacy
+// card is NEVER built as a substitute, so the page can never mix identities.
+// End-round/standings: BLOCKED hybrid (291-387 layers) — no emerald table card
+// exists; in emerald mode standings posts go text-only + emerald_endround_blocked.
+const EMERALD_ON = (env) => !env || env.CARD_TEMPLATE !== "legacy";
+const EM_BASE = { goal: "kahwa_emerald_goal", ht: "kahwa_emerald_halftime", red: "kahwa_emerald_redcard", ko: "kahwa_emerald_kickoff", fixture: "kahwa_emerald_fixture", statistics: "kahwa_emerald_statistics", ft: "kahwa_emerald_fulltime", lineups: "kahwa_emerald_lineups" };
+const EM_ACCENT = "kahwa_emerald_accent"; // 8x8 solid #35E5A0 — statistics fill bar
+const EM_PAL = { AC: "35E5A0", SUB: "AED0C1", WH: "F2FBF7", RED: "F23D53" };
+const EM_AR_F = 0.64; // Arabic width factor for emerald pre-fitting: measured worst 0.64 on real Cloudinary renders (legacy CARD_AR_F 0.7 is belt-and-braces for the old bases; the kit max-widths assume real Cairo metrics)
+const EM_LAT_F = 0.55; // Latin/digit width factor
+// mm-anchored text (kit anchor mm): centre at (x_abs, y_abs) on an H-tall canvas
+const emT = (L, txt, size, col, x, y, H = 1080, mw = 0, f = EM_AR_F, wt = 700) => { if (txt === undefined || txt === null || txt === "") return; const s = mw ? csz(String(txt), mw, size, f, 20) : size; L.push(`l_text:Cairo@google_${s}_${wt}:${cenc(guardText(String(txt), true).text)},co_rgb:${col}/fl_layer_apply,g_center,x_${x - 540},y_${y - Math.round(H / 2)}`); }; // wt: Cloudinary Cairo accepts 700 and 900 (950/1000 fall back or fail — probed 2026-11-24); kit hero weights are 800-950, 900 is the closest usable
+// rm-anchored text (kit anchor rm): right edge at x_abs, vertical centre y_abs
+const emTR = (L, txt, size, col, x, y, H = 1080, mw = 0, f = EM_AR_F) => { if (txt === undefined || txt === null || txt === "") return; const s = mw ? csz(String(txt), mw, size, f, 20) : size; L.push(`l_text:Cairo@google_${s}_700:${cenc(guardText(String(txt), true).text)},co_rgb:${col}/fl_layer_apply,g_east,x_${1080 - x},y_${y - Math.round(H / 2)}`); };
+// crest/flag centred at (cx, cy), size px (flag: same width, 2:3 height)
+const emCrest = (L, cr, cx, cy, size, H = 1080) => { if (!cr || !cr.u) return; L.push(cr.flag ? `l_fetch:${b64u(cr.u)},w_${size},h_${Math.round(size * 2 / 3)},c_fit,r_6/fl_layer_apply,g_center,x_${cx - 540},y_${cy - Math.round(H / 2)}` : `l_fetch:${b64u(cr.u)},w_${size},h_${size},c_pad,b_rgb:00000000/fl_layer_apply,g_center,x_${cx - 540},y_${cy - Math.round(H / 2)}`); };
+// shared Preview chrome: competition line (dynamic on every Preview template)
+const emComp = (L, lg) => { if (lg) emT(L, lg, 27, EM_PAL.SUB, 540, 190, 1080, 970, CARD_COMP_F); };
+// scorestrip contents (K1 family: goal y=843, red y=841) — home LEFT, away RIGHT (kit order; legacy had them mirrored)
+function emScorestrip(L, c, y) {
+  emCrest(L, c.hcr, 133, y, 90); emCrest(L, c.acr, 947, y, 90);
+  emT(L, c.home, 41, EM_PAL.WH, 282, y, 1080, 180); emT(L, c.away, 41, EM_PAL.WH, 790, y, 1080, 230);
+  emT(L, String(c.hs), 66, EM_PAL.WH, 470, y, 1080, 0, EM_LAT_F); emT(L, "-", 43, EM_PAL.WH, 540, y, 1080, 0, EM_LAT_F); emT(L, String(c.as), 66, EM_PAL.WH, 610, y, 1080, 0, EM_LAT_F);
+}
+// structured goal/red fields (set by toArabic next to CARD.sub; the sub-parse
+// below is only a fallback for cards built elsewhere)
+function emGoalOf(c) { // -> {min (digits only), player, team, side, own} | null
+  if (c.goal) return { min: String(c.goal.min || "").replace(/'$/, ""), player: c.goal.player || "", team: c.goal.team || "", side: c.goal.side || "left", own: !!c.goal.own };
+  const sub = String(c.sub || "");
+  const sideOf = (t) => (t === c.home ? "left" : t === c.away ? "right" : "left");
+  let m = sub.match(/^(.*?)\s*\((.+?)\)\s*في الدقيقة\s*(\d+(?:\+\d+)?)/);
+  if (m) return { min: m[3], player: m[1], team: m[2], side: sideOf(m[2]), own: false };
+  m = sub.match(/^هدف عكسي\s*—\s*(.*?)\s*لصالح\s*(.+?)\s*في الدقيقة\s*(\d+(?:\+\d+)?)/);
+  if (m) return { min: m[3], player: m[1], team: m[2], side: sideOf(m[2]), own: true };
+  m = sub.match(/^(.+?)\s*في الدقيقة\s*(\d+(?:\+\d+)?)/);
+  if (m) return { min: m[2], player: "", team: m[1], side: sideOf(m[1]), own: false };
+  return null;
+}
+function emRedOf(c) { // -> {min (exactly as stored, WITH apostrophe), player, team, reason} | null
+  if (c.red) return { min: c.red.min, player: c.red.player || "", team: c.red.team || "", reason: c.red.reason || "طرد مباشر" };
+  const m = String(c.sub || "").match(/^(.*?)\s*\((.+?)\)\s*في الدقيقة\s*(\d+(?:\+\d+)?)/);
+  if (!m) return null;
+  return { min: m[3] + "'", player: m[1], team: m[2], reason: "طرد مباشر" };
+}
+function emeraldCardUrl(kind, card, opts = {}) { // sync; throws on unknown kind / missing goal-red data — callers treat a throw as a loud emerald failure (never legacy)
+  const base = (opts && opts.base) || EM_BASE[kind];
+  if (!base) throw new Error("emerald: no template for kind " + kind);
+  const c = card || {}, L = [];
+  const sc = (txt, size, col, x, y, mw, f) => emT(L, txt, size, col, x, y, 1080, mw, f); // centred text (Latin digits)
+  if (kind === "goal") {
+    emComp(L, c.lg);
+    const g = emGoalOf(c);
+    if (!g) throw new Error("emerald: goal card without scorer/minute");
+    sc(g.min, 166, EM_PAL.AC, 210, 548, 300, EM_LAT_F);
+    emCrest(L, g.side === "right" ? c.acr : c.hcr, 929, 465, 100); // K1 correction: emblem of the SCORING side, not always left
+    emTR(L, g.player, 78, EM_PAL.WH, 969, 570, 1080, 530);
+    emTR(L, g.team, 42, EM_PAL.AC, 969, 680, 1080, 530);
+    emScorestrip(L, c, 843);
+  } else if (kind === "ht") {
+    emComp(L, c.lg);
+    emCrest(L, c.hcr, 243, 562, 130); emCrest(L, c.acr, 837, 562, 130);
+    sc(String(c.hs) + " - " + String(c.as), 150, EM_PAL.WH, 540, 693, 890, EM_LAT_F);
+    emT(L, c.home, 44, EM_PAL.WH, 243, 852, 1080, 340); emT(L, c.away, 44, EM_PAL.WH, 837, 852, 1080, 340);
+  } else if (kind === "red") {
+    emComp(L, c.lg);
+    const r = emRedOf(c);
+    if (!r) throw new Error("emerald: red card without player/minute");
+    sc(r.min, 64, EM_PAL.WH, 178, 756, 230, EM_LAT_F); // K1 correction: red minute EXACTLY as stored, WITH apostrophe (goal minute is stripped)
+    emTR(L, r.player, 81, EM_PAL.WH, 987, 502, 1080, 630);
+    emTR(L, r.team, 47, EM_PAL.SUB, 987, 614, 1080, 630);
+    emTR(L, r.reason, 45, EM_PAL.RED, 987, 709, 1080, 630);
+    emScorestrip(L, c, 841);
+  } else if (kind === "ko") {
+    emComp(L, c.lg);
+    emCrest(L, c.hcr, 235, 627, 123); emCrest(L, c.acr, 845, 627, 123);
+    sc(String(c.hs) + " - " + String(c.as), 144, EM_PAL.WH, 540, 724, 900, EM_LAT_F);
+    emT(L, c.home, 43, EM_PAL.WH, 235, 862, 1080, 330); emT(L, c.away, 43, EM_PAL.WH, 845, 862, 1080, 330);
+  } else if (kind === "ft") {
+    emT(L, c.lg, 42, EM_PAL.WH, 540, 263, 1080, 930, 0.55); // comp slot is wide with no tight neighbour — 0.55 tracks the kit's real-metric fit (measured: 31-char comp fits at 42)
+    const st = c.status || "نهاية المباراة";
+    if (st === "نهاية المباراة") emT(L, st, 137, EM_PAL.WH, 540, 435, 1080, 0, EM_AR_F, 900); // constant string: measured with the kit font — fits at 137 unshrunk (714px @ w400, ~800px @ w700 < 938); the 0.64 factor shrank it to 104. wt 900 (kit 950 — Cloudinary caps at 900, probed: 836px wide vs 778px @ 700)
+    else emT(L, st, 137, EM_PAL.WH, 540, 435, 1080, 938, 0.5, 900);
+    const ftEmb = (cr, cx) => { if (!cr) return; if (cr.flag) emCrest(L, cr, cx, 669, 148); else emCrest(L, cr, cx, 667, 136); }; // kit flag fallback: 148x98 at top y=620 (centre 669)
+    ftEmb(c.hcr, 208); ftEmb(c.acr, 874);
+    emT(L, c.home, 43, EM_PAL.WH, 208, 757, 1080, 256); emT(L, c.away, 43, EM_PAL.WH, 874, 757, 1080, 256);
+    const ss = (v) => csz(String(v), 142, 153, EM_LAT_F, 20);
+    emT(L, String(c.hs), ss(c.hs), EM_PAL.WH, 449, 692, 1080, 0, EM_LAT_F);
+    emT(L, "-", 88, EM_PAL.WH, 540, 692, 1080, 0, EM_LAT_F);
+    emT(L, String(c.as), ss(c.as), EM_PAL.WH, 635, 692, 1080, 0, EM_LAT_F);
+    emT(L, "أخبار الكرة لحظة بلحظة", 34, EM_PAL.WH, 708, 987, 1080, 0, EM_AR_F, 800); // constant string: measured 310px @ w400, fits at 34 unshrunk; kit weight 800
+  } else throw new Error("emerald: no template for kind " + kind);
+  return `https://res.cloudinary.com/l7scqr2u/image/upload/w_1080/${L.join("/")}/q_87/${base}.jpg`;
+}
+function emeraldStatsCardUrl(kind, card, opts = {}) { // 07-statistics: score + 4 stat rows (possession/shots/on-target/corners). The live merged FT/HT stats card has no emerald equivalent — this standalone card replaces it (see cardImageFor); passes/passPct leave the card.
+  const base = (opts && opts.base) || EM_BASE.statistics;
+  if (!base) throw new Error("emerald: no statistics base");
+  const c = card || {};
+  if (!c.stats || !c.stats.home || !c.stats.away) throw new Error("emerald: statistics card without stats");
+  const L = [];
+  emComp(L, c.lg);
+  emCrest(L, c.hcr, 140, 435, 77); emCrest(L, c.acr, 940, 435, 77);
+  emT(L, c.home, 32, EM_PAL.WH, 298, 435, 1080, 200); emT(L, c.away, 32, EM_PAL.WH, 780, 435, 1080, 250);
+  emT(L, String(c.hs) + " - " + String(c.as), 46, EM_PAL.WH, 540, 435, 1080, 230, EM_LAT_F);
+  const rows = [
+    ["الاستحواذ", String(c.stats.home.poss) + "%", String(c.stats.away.poss) + "%", parseFloat(c.stats.home.poss) || 0, parseFloat(c.stats.away.poss) || 0],
+    ["التسديدات", String(c.stats.home.shots), String(c.stats.away.shots), parseFloat(c.stats.home.shots) || 0, parseFloat(c.stats.away.shots) || 0],
+    ["على المرمى", String(c.stats.home.onTarget), String(c.stats.away.onTarget), parseFloat(c.stats.home.onTarget) || 0, parseFloat(c.stats.away.onTarget) || 0],
+    ["الركنيات", String(c.stats.home.corners), String(c.stats.away.corners), parseFloat(c.stats.home.corners) || 0, parseFloat(c.stats.away.corners) || 0],
+  ];
+  rows.forEach(([label, lv, rv, ln, rn], i) => {
+    const y = 548 + i * 104;
+    emT(L, lv, 55, EM_PAL.AC, 142, y, 1080, 150, EM_LAT_F);
+    emT(L, rv, 55, EM_PAL.WH, 938, y, 1080, 150, EM_LAT_F);
+    emT(L, label, 31, EM_PAL.WH, 540, y - 8, 1080, 520);
+    const w = (ln + rn) > 0 ? Math.round(560 * ln / (ln + rn)) : 0; // fill bar: accent overlay over the baked track (K2 condition)
+    if (w > 0) L.push(`l_${EM_ACCENT},w_${w},h_7,c_fill/fl_layer_apply,g_north,x_${260 + Math.round(w / 2) - 540},y_${y + 30}`);
+  });
+  return `https://res.cloudinary.com/l7scqr2u/image/upload/w_1080/${L.join("/")}/q_87/${base}.jpg`;
+}
+function emZone(iso, tz) { // -> {hm: "HH:MM", day: "YYYY-MM-DD"} in tz
+  const d = new Date(iso);
+  return {
+    hm: new Intl.DateTimeFormat("en-GB", { timeZone: tz, hour: "2-digit", minute: "2-digit", hour12: false }).format(d),
+    day: new Intl.DateTimeFormat("en-CA", { timeZone: tz, year: "numeric", month: "2-digit", day: "2-digit" }).format(d),
+  };
+}
+function emeraldFixtureCard(f, opts = {}) { // 04-fixture — NO live caller today (UNWIRED); f = {home, away, homeEn, awayEn, lg, fixtureUtc, hcr, acr}
+  const base = (opts && opts.base) || EM_BASE.fixture;
+  if (!base) throw new Error("emerald: no fixture base");
+  if (!f || !f.fixtureUtc) throw new Error("emerald: fixture card without fixtureUtc");
+  const L = [];
+  emComp(L, f.lg);
+  const gmt = emZone(f.fixtureUtc, "UTC");
+  emT(L, gmt.hm, 160, EM_PAL.WH, 540, 482, 1080, 940, EM_LAT_F);
+  emT(L, "GMT", 38, EM_PAL.AC, 540, 604, 1080, 300, EM_LAT_F);
+  emCrest(L, f.hcr, 135, 736, 95); emCrest(L, f.acr, 945, 736, 95);
+  emT(L, f.home, 48, EM_PAL.WH, 315, 736, 1080, 240); emT(L, f.away, 48, EM_PAL.WH, 765, 736, 1080, 300);
+  emT(L, "VS", 33, EM_PAL.AC, 540, 736, 1080, 0, EM_LAT_F);
+  for (const [x, label, tz] of [[218, "GMT", "UTC"], [540, "KSA", "Asia/Riyadh"], [862, "الجزائر", "Africa/Algiers"]]) {
+    const z = emZone(f.fixtureUtc, tz);
+    emT(L, z.hm, 43, EM_PAL.WH, x, 852, 1080, 260, EM_LAT_F);
+    emT(L, label, 29, EM_PAL.SUB, x, 900, 1080, 285);
+    if (z.day > gmt.day) emT(L, "اليوم التالي", 18, EM_PAL.SUB, x, 925, 1080, 285);
+  }
+  return `https://res.cloudinary.com/l7scqr2u/image/upload/w_1080/${L.join("/")}/q_87/${base}.jpg`;
+}
+function emeraldLineupLayers(d) { // PURE: d = {lg, home:{en,ar,formation,coach,hcr,xi:[{n,j,pos}]}, away:{...}, date} — xi grouped by POSRANK inside, source (tactical) order kept within each group; names/coach already Arabic
+  const H = 1350, L = [];
+  emT(L, d.lg, 27, EM_PAL.SUB, 540, 190, H, 970, CARD_COMP_F);
+  for (const [s, x1, x2] of [[d.home, 55, 526], [d.away, 554, 1025]]) {
+    emCrest(L, s.hcr, x1 + 37, 434, 37, H);
+    emTR(L, s.ar, 31, EM_PAL.AC, x2 - 18, 433, H, x2 - x1 - (s.hcr ? 96 : 40));
+    if (s.formation) emTR(L, s.formation, 28, EM_PAL.WH, x2 - 18, 477, H, 300, EM_LAT_F);
+    const xi = [...(s.xi || [])].sort((a, b) => (POSRANK[a.pos] ?? 9) - (POSRANK[b.pos] ?? 9)); // STABLE (ES2019): within a group the input (source/tactical) order is kept — the kit never re-sorts by jersey (trial defence: 14,23,42,6)
+    let r = 0, prevGi = -1; // y(r) = 522 + 37r + 12*gi(r); label on each group's first player
+    for (const p of xi) {
+      const gi = POSRANK[p.pos] ?? 3, y = 522 + 37 * r + 12 * gi;
+      emT(L, String(p.j), 24, EM_PAL.AC, x2 - 34, y, H, 52, EM_LAT_F);
+      emTR(L, p.n, 25, EM_PAL.WH, x2 - 74, y, H, 279);
+      if (gi !== prevGi) emT(L, POSGRP_AR[gi], 19, EM_PAL.SUB, x1 + 47, y, H, 80);
+      prevGi = gi; r++;
+    }
+    if (s.coach) emT(L, "المدرب: " + s.coach, 24, EM_PAL.SUB, Math.round((x1 + x2) / 2), 1060, H, x2 - x1 - 38);
+  }
+  const gmt = emZone(d.date, "UTC"); // kit trial-data order: Algeria, GMT, KSA
+  for (const [x, label, tz] of [[218, "الجزائر", "Africa/Algiers"], [540, "غرينتش", "UTC"], [862, "السعودية", "Asia/Riyadh"]]) {
+    const z = emZone(d.date, tz);
+    emT(L, z.hm, 34, EM_PAL.WH, x, 1136, H, 220, EM_LAT_F);
+    emT(L, label + (z.day > gmt.day ? " | اليوم التالي" : ""), 24, EM_PAL.SUB, x, 1181, H, 302);
+  }
+  return L;
+}
+async function emeraldLineupsUrl(env, d) { // -> Cloudinary URL (chained via xurlBig when >5.8K chars); throws on build/upload failure
+  const data = { ...d, home: { ...d.home }, away: { ...d.away } };
+  try { data.home.hcr = await crestFor(env, d.home.en); } catch { data.home.hcr = null; }
+  try { data.away.hcr = await crestFor(env, d.away.en); } catch { data.away.hcr = null; }
+  return xurlBig("lineups", emeraldLineupLayers(data), "kahwa_emerald_lineups", "w_1080");
+}
+// 2026-11-24 emerald swap: ONE image builder for the three match-card call sites
+// (feed, kickoff, must-cover). Emerald (default): only emerald variants + the
+// static /img/ fallback in the chain; a failed emerald card NEVER falls back to
+// a legacy card — it degrades to text-only (image "") with a guardLog
+// emerald_card_fail, per the existing failed-card behaviour of each call site.
+// Legacy (CARD_TEMPLATE=legacy): the exact pre-swap chains, byte-identical.
+// Stats: the call sites run the merged-stats gate exactly as before and pass
+// the legacy `merged` URL; in emerald mode the same card.stats drives the
+// standalone statistics card instead. A pre-set card.stats is used directly.
+// pen/var kinds have NO emerald template in the kit -> text-only + guardLog.
+async function cardImageFor(env, kind, card, actor, dry, merged, ar = "") {
+  const em = EMERALD_ON(env);
+  const staticFb = (k) => [`${env.SELF_URL || "https://kahwa-goalbot.monobb558.workers.dev"}/img/${k}.jpg`, `https://kahwa-goalbot.monobb558.workers.dev/img/${k}.jpg`];
+  if (!em) {
+    let image = merged || cardUrl(kind, card);
+    if (!dry) { const plain = { ...card }; delete plain.hcr; delete plain.acr; delete plain.stats; image = await firstGoodImage([image, cardUrl(kind, plain), ...staticFb(kind)]); if (card.hcr && card.acr && image && !image.includes("l_fetch:")) await guardLog(env, "crest_card_fail", ar, [actor, kind]); }
+    return image;
+  }
+  if (kind !== "goal" && kind !== "ht" && kind !== "red" && kind !== "ko" && kind !== "ft") { await guardLog(env, "emerald_card_fail", ar, [actor, kind, "no-emerald-template"]); return ""; }
+  try {
+    const stats = (card && card.stats) || null; // set by the call site's merged-stats gate (same fetch as legacy); a pre-set card.stats is used directly (tests)
+    const image = (stats && (kind === "ht" || kind === "ft")) ? emeraldStatsCardUrl(kind, card) : emeraldCardUrl(kind, card);
+    if (dry) return image;
+    const plain = { ...card }; delete plain.hcr; delete plain.acr; // plain keeps stats: the no-crest variant is the same template without emblems
+    const noCrest = (stats && (kind === "ht" || kind === "ft")) ? emeraldStatsCardUrl(kind, plain) : emeraldCardUrl(kind, plain);
+    const good = await firstGoodImage([image, noCrest, ...staticFb(kind)]);
+    if (!good) { await guardLog(env, "emerald_card_fail", ar, [actor, kind, "firstGoodImage-empty"]); return ""; }
+    if (card.hcr && card.acr && !good.includes("l_fetch:")) await guardLog(env, "emerald_crest_fail", ar, [actor, kind]);
+    return good;
+  } catch (e) { await guardLog(env, "emerald_card_fail", ar, [actor, kind, String(e && e.message || e).slice(0, 80)]); return ""; }
+}
 // ---------- FIFA ranking (owner 2026-11-15: post the ranking every time FIFA
 // publishes a new one; Momo waits for the OFFICIAL 18 Nov 2026 release, NOT
 // the live/unofficial projection). PRIMARY source (owner 2026-11-15, "ركبو
@@ -1769,6 +1990,7 @@ function toArabic(raw, actor = "", opts = {}) {
     if (mangledTeam(m[3])) { badNameGuard("bad_name_goal", text, actor); return null; } // safety net: scorer's team mangled — never publish
     const pen = /pen/i.test(text) ? " (ركلة جزاء)" : "";
     CARD.sub = `${pl(m[2], m[3])} (${tr(m[3])}) في الدقيقة ${m[1]}${pen}`;
+    CARD.goal = { min: m[1], player: pl(m[2], m[3]), team: tr(m[3]), teamEn: m[3], side: teamKey(m[3]).k === teamKey(sc.home).k ? "left" : "right", own: false }; // 2026-11-24 emerald: structured goal fields for the emerald goal card (emblem = scoring side)
     return `⚽ هدف! ${pl(m[2], m[3])} يسجل لـ${tr(m[3])} في الدقيقة ${m[1]}${pen}\n\n${scoreLine(sc)}${tag}`;
   }
   if ((m = text.match(/^(.+?)\s([\d+]+)'\s—\sGoal for\s(.+?)(?<!\bSt)(?<!\b[A-Z][a-z]?)(?<!\b[A-Z](?:\.[A-Z])+)(?<!\b\d)\.\s/))) {
@@ -1776,6 +1998,7 @@ function toArabic(raw, actor = "", opts = {}) {
     if (mangledTeam(m[3])) { badNameGuard("bad_name_goal", text, actor); return null; } // safety net: scorer's team mangled — never publish
     const pen = /pen/i.test(text) ? " (ركلة جزاء)" : "";
     CARD.sub = `${pl(m[1], m[3])} (${tr(m[3])}) في الدقيقة ${m[2]}${pen}`;
+    CARD.goal = { min: m[2], player: pl(m[1], m[3]), team: tr(m[3]), teamEn: m[3], side: teamKey(m[3]).k === teamKey(sc.home).k ? "left" : "right", own: false }; // 2026-11-24 emerald
     return `⚽ هدف! ${pl(m[1], m[3])} يسجل لـ${tr(m[3])} في الدقيقة ${m[2]}${pen}\n\n${scoreLine(sc)}${tag}`;
   }
   // 2026-11-23 (Momo order: Amputee WC no-scorer exception) — scorer-less goal
@@ -1786,6 +2009,7 @@ function toArabic(raw, actor = "", opts = {}) {
     if (sc.league !== "Amputee World Cup") return null;
     if (mangledTeam(m[2])) { badNameGuard("bad_name_goal", text, actor); return null; }
     CARD.sub = `هدف عكسي لصالح ${tr(m[2])} في الدقيقة ${m[1]}`;
+    CARD.goal = { min: m[1], player: "هدف عكسي", team: tr(m[2]), teamEn: m[2], side: teamKey(m[2]).k === teamKey(sc.home).k ? "left" : "right", own: true }; // 2026-11-24 emerald
     return `⚽ هدف عكسي! هدف عكسي لصالح ${tr(m[2])} في الدقيقة ${m[1]}\n\n${scoreLine(sc)}${tag}`;
   }
   if ((m = text.match(/^GOAL!\s([\d+]+)'\s—\s(.+?)\sscores\.\s/))) {
@@ -1793,12 +2017,14 @@ function toArabic(raw, actor = "", opts = {}) {
     if (mangledTeam(m[2])) { badNameGuard("bad_name_goal", text, actor); return null; }
     const pen = /pen/i.test(text) ? " (ركلة جزاء)" : "";
     CARD.sub = `${tr(m[2])} في الدقيقة ${m[1]}${pen}`;
+    CARD.goal = { min: m[1], player: "", team: tr(m[2]), teamEn: m[2], side: teamKey(m[2]).k === teamKey(sc.home).k ? "left" : "right", own: false }; // 2026-11-24 emerald (scorer-less: player layer skipped)
     return `⚽ هدف! ${tr(m[2])} يسجل في الدقيقة ${m[1]}${pen}\n\n${scoreLine(sc)}${tag}`;
   }
   if ((m = text.match(/^(.+?)\s([\d+]+)'\s—\sOwn goal, for\s(.+?)(?<!\bSt)(?<!\b[A-Z][a-z]?)(?<!\b[A-Z](?:\.[A-Z])+)(?<!\b\d)\.\s/))) {
     if (isBadScorer(m[1])) return null; // 2026-11-20 "تبد": placeholder scorer — bare alert in substance, the named post follows
     if (mangledTeam(m[3])) { badNameGuard("bad_name_goal", text, actor); return null; } // safety net: scorer's team mangled — never publish
     CARD.sub = `هدف عكسي — ${pl(m[1])} لصالح ${tr(m[3])} في الدقيقة ${m[2]}`;
+    CARD.goal = { min: m[2], player: pl(m[1]), team: tr(m[3]), teamEn: m[3], side: teamKey(m[3]).k === teamKey(sc.home).k ? "left" : "right", own: true }; // 2026-11-24 emerald
     return `⚽ هدف عكسي! ${pl(m[1])} يسجل خطأ في مرماه لصالح ${tr(m[3])} في الدقيقة ${m[2]}\n\n${scoreLine(sc)}${tag}`;
   }
   if ((m = text.match(/^GOAL!\s([\d+]+)'\s—\s(.+?)\.\s/))) {
@@ -1834,6 +2060,7 @@ function toArabic(raw, actor = "", opts = {}) {
     if (isBadScorer(m[2])) return null; // 2026-11-20 "تبد": placeholder player — skip, the named post follows
     if (mangledTeam(m[3])) { badNameGuard("bad_name_goal", text, actor); return null; } // safety net: team mangled — never publish
     CARD.sub = `${pl(m[2], m[3])} (${tr(m[3])}) في الدقيقة ${m[1]}`; // 2026-11-17 v82 (Momo: the red-card IMAGE never said which team the card was for): same player+team+minute convention as goals/penalties — without it sub stays = lg and cardUrl renders no sub line at all, so the image shows the score but never the carded team
+    CARD.red = { min: m[1] + "'", player: pl(m[2], m[3]), team: tr(m[3]), teamEn: m[3], reason: /Second Yellow/i.test(text) ? "إنذار ثانٍ" : "طرد مباشر" }; // 2026-11-24 emerald: red minute stored WITH the apostrophe (kit does not strip it, unlike the goal minute)
     return `🟥 بطاقة حمراء${m[2] ? " لـ" + pl(m[2], m[3]) : ""} (${tr(m[3])}) في الدقيقة ${m[1]}\n\n${scoreLine(sc)}${tag}`;
   }
   if (GOALS_ONLY) return null;
@@ -2185,8 +2412,7 @@ async function run__0(env, dry = false) {
       if (card) { for (const k of ["home", "away", "sub", "hsc", "asc"]) if (card[k]) card[k] = (await resolve(card[k], env)).replace(/^#/, ""); if (!dry || env.CREST_DRY === "true") await cardCrests(env, card, actor);
         let merged = null; // 2026-11-21 item 56b (Momo: stats INSIDE the FT card — the 16 Nov "FT always standard, merged is HT-only" premise is REVERSED): merged stats card on HT and FT; never a separate stats post
         if ((kind === "ht" || kind === "ft") && card.hcr && card.acr && card.lgEn) { try { const st = await espnStatsFor(env, { home: card.homeEn, away: card.awayEn, league: card.lgEn, hs: card.hs, as: card.as }); if (st) { card.stats = st; merged = statsCardUrl(kind, card); } } catch {} }
-        image = merged || cardUrl(kind, card);
-        if (!dry) { const plain = { ...card }; delete plain.hcr; delete plain.acr; delete plain.stats; image = await firstGoodImage([image, cardUrl(kind, plain), `${env.SELF_URL || "https://kahwa-goalbot.monobb558.workers.dev"}/img/${kind}.jpg`, `https://kahwa-goalbot.monobb558.workers.dev/img/${kind}.jpg`]); if (card.hcr && card.acr && image && !image.includes("l_fetch:")) await guardLog(env, "crest_card_fail", ar, [actor, kind]); } } // 2026-11-20: a FOUND crest that never renders (Sétif KO) is now visible in ?review=1 instead of silently text-only
+        image = await cardImageFor(env, kind, card, actor, dry, merged, ar); } // 2026-11-24 emerald swap: cardImageFor owns the flip + loud-fail (legacy chain byte-identical when CARD_TEMPLATE=legacy)
       CLAIM_CRIT = !!top; // KV guard v2: TOP events still go out if every dedupe store is down
       let evK = "", evgK = [], skK = ""; // 2026-11-17 v78: retain the shared KO key so a failed post can release it; v81: evgK is now the ARRAY of minute keys (exact ±1) from claimMinKeys
       try { // 2026-11-22 (Bellingham orphan): everything from the evK claim to the publish runs inside this try — a throw in between (subrequest budget, DO error) used to kill the whole tick and orphan the 6h claim, and the next tick swallowed the event as dup_event. The catch below releases every claim and holds the mark so the item retries next tick.
@@ -4076,8 +4302,7 @@ async function kickoffTick(env, dry = false) { // poll today's popular matches, 
       try {
         for (const k of ["home", "away", "sub"]) if (card[k]) card[k] = (await resolve(card[k], env)).replace(/^#/, "");
         if (!dry || env.CREST_DRY === "true") await cardCrests(env, card, "espn");
-        image = cardUrl("ko", card);
-        if (!dry) { const plain = { ...card }; delete plain.hcr; delete plain.acr; delete plain.stats; image = await firstGoodImage([image, cardUrl("ko", plain), `${env.SELF_URL || "https://kahwa-goalbot.monobb558.workers.dev"}/img/ko.jpg`, "https://kahwa-goalbot.monobb558.workers.dev/img/ko.jpg"]); if (card.hcr && card.acr && image && !image.includes("l_fetch:")) await guardLog(env, "crest_card_fail", ar, ["espn", "ko"]); }
+        image = await cardImageFor(env, "ko", card, "espn", dry, null, ar); // 2026-11-24 emerald swap (cardImageFor owns the flip + loud-fail)
       } catch {} // card build failure keeps the /img/ko.jpg fallback
       if (dry) { out.push({ ...base, dry: true, message: ar, image }); continue; }
       const prevCrit = CLAIM_CRIT; CLAIM_CRIT = !!top; // KV guard v2: TOP events still go out if every dedupe store is down
@@ -4482,8 +4707,7 @@ async function mcPublish(env, ar, kind, top, ev, claimKey, dry, cardObj) { // ca
       if (!dry || env.CREST_DRY === "true") await cardCrests(env, card, "espn");
       let merged = null; // 2026-11-21 item 56b: merged stats card restored on FT on this path too (FotMob/must-cover — the feed path alone would leave every FotMob FT on the standard card); HT unchanged here (standard card, as before — the merged HT card lives on the feed path only)
       if (kind === "ft" && card.hcr && card.acr && card.lgEn) { try { const st = await espnStatsFor(env, { home: card.homeEn, away: card.awayEn, league: card.lgEn, hs: card.hs, as: card.as }); if (st) { card.stats = st; merged = statsCardUrl(kind, card); } } catch {} }
-      image = merged || cardUrl(kind, card);
-      if (!dry) { const plain = { ...card }; delete plain.hcr; delete plain.acr; delete plain.stats; image = await firstGoodImage([image, cardUrl(kind, plain), `${env.SELF_URL || "https://kahwa-goalbot.monobb558.workers.dev"}/img/${kind}.jpg`, `https://kahwa-goalbot.monobb558.workers.dev/img/${kind}.jpg`]); if (card.hcr && card.acr && image && !image.includes("l_fetch:")) await guardLog(env, "crest_card_fail", ar, ["mustcover", kind]); }
+      image = await cardImageFor(env, kind, card, "mustcover", dry, merged, ar); // 2026-11-24 emerald swap (cardImageFor owns the flip + loud-fail; merged stats on FT only, as before)
     }
   } catch {}
   if (dry) return true;
@@ -4517,19 +4741,25 @@ async function resolveCheap(txt, env) {
 }
 const xl = (L, txt, size, col, g, x, y, fo = "", tr2 = "") => txt && L.push(`l_text:Cairo@google_${size}_700${fo}:${cenc(guardText(txt, true).text)},co_rgb:${col}${tr2}/fl_layer_apply,g_${g},x_${x},y_${y}`);
 // Cloudinary rejects URLs over ~6.1K chars: chain long layer lists by uploading intermediate images (unsigned preset kahwa_br, folder kahwa_br)
-async function xurlBig(type, L) {
-  const one = xurl(type, L); if (one.length < 5800) return one;
+function xurlSplit(L, cap = 5600) { // pure chunking (same loop xurlBig used inline): each chunk renders < ~5800 chars incl. the ~120-char URL overhead
+  const chunks = []; let i = 0;
+  while (i < L.length) { const chunk = []; let len = 120; while (i < L.length && len + L[i].length < cap) { len += L[i].length + 1; chunk.push(L[i++]); } chunks.push(chunk); }
+  return chunks;
+}
+async function xurlBig(type, L, baseOverride, pre) { // baseOverride: full base public_id (emerald bases are root-level, not kahwa_<type>); pre: leading transform (w_1080 for 4320 bases)
+  const base0 = baseOverride || `kahwa_${type}`;
+  const mk = (base, chunk) => `https://res.cloudinary.com/l7scqr2u/image/upload/${pre ? pre + "/" : ""}${chunk.join("/")}/q_86/${base}.jpg`;
+  const one = mk(base0, L); if (one.length < 5800) return one;
   let h = 0; for (const c of L.join("/")) h = (h * 31 + c.charCodeAt(0)) >>> 0;
-  let base = `kahwa_${type}`, i = 0, part = 0;
-  while (i < L.length) {
-    const chunk = []; let len = 120;
-    while (i < L.length && len + L[i].length < 5600) { len += L[i].length + 1; chunk.push(L[i++]); }
-    const url = `https://res.cloudinary.com/l7scqr2u/image/upload/${chunk.join("/")}/q_86/${base}.jpg`;
-    if (i >= L.length) return url;
-    const id = `${type}_${h.toString(36)}_${++part}`, fd = new FormData();
-    fd.append("upload_preset", "kahwa_br"); fd.append("public_id", id); fd.append("file", url);
-    try { await fetch("https://api.cloudinary.com/v1_1/l7scqr2u/image/upload", { method: "POST", body: fd }); } catch {}
-    base = `kahwa_br/${id}`;
+  let base = base0; const chunks = xurlSplit(L);
+  for (let ci = 0; ci < chunks.length; ci++) {
+    const url = mk(base, chunks[ci]);
+    if (ci === chunks.length - 1) return url;
+    const id = `${type}_${h.toString(36)}_${ci + 1}`, fd = new FormData();
+    fd.append("upload_preset", "kahwa_br"); fd.append("public_id", `kahwa_br/${id}`); fd.append("file", url); // explicit kahwa_br/ folder in the id: the preset does NOT force it (verified 24 Nov 2026: a bare id uploads root-level, so the old bare-id + kahwa_br/ reference 404d every chained card)
+    let pid = `kahwa_br/${id}`;
+    try { const r = await fetch("https://api.cloudinary.com/v1_1/l7scqr2u/image/upload", { method: "POST", body: fd }); const j = await r.json().catch(() => ({})); if (j.public_id) pid = j.public_id; } catch {}
+    base = pid;
   }
 }
 const xurl = (type, L) => `https://res.cloudinary.com/l7scqr2u/image/upload/${L.join("/")}/q_86/kahwa_${type}.jpg`;
@@ -4881,25 +5111,41 @@ async function lineupRun(env, dry = false) {
         } catch {}
       }
       if (ro.length !== 2 || ro.some((r) => r.xi.length !== 11)) continue;
+      const srcXi = new Map(ro.map((r) => [r.team, [...r.xi]])); // source (tactical) order for the emerald card — the kit keeps it within each group; the text caption below keeps the jersey-sorted order
       ro.sort((a, b) => b.home - a.home);
       for (const r of ro) { r.xi.sort((a, b) => (POSRANK[a.pos] ?? 9) - (POSRANK[b.pos] ?? 9) || (a.j || 99) - (b.j || 99)); if (!r.coach || badCoachName(r.coach)) r.coach = await coachOf(env, r.team); if (badCoachName(r.coach)) r.coach = ""; } // FotMob already carries the coach (authoritative, from the match data) — keep it; coachOf fills in only when empty. 2026-11-23: a federation name in the coach field (River–Lanús) is rejected and re-resolved, never posted.
       const side = (r, ic) => `${ic} ${tr(r.team)}${r.f ? ` (${r.f})` : ""}:\n${r.xi.map((p) => `${p.j}. ${pl(p.n, r.team)}`).join("، ")}${r.coach ? `\n🎽 المدرب: ${pl(r.coach, r.team)}` : ""}`;
       const refLine = await refereeLine(env, ro[0].team, ro[1].team, ymd(new Date(e.date))); // owner 2026-11-15: referee on the lineup caption (FotMob)
       const msg = await resolveCheap(`📋 التشكيلة الرسمية | ${tr(ro[0].team)} × ${tr(ro[1].team)}\n🏆 ${L.ar}\n\n${side(ro[0], "🔵")}\n\n${side(ro[1], "⚪")}${refLine ? `\n\n${refLine}` : ""}\n\n${times3(e.date)}\n\n#[[${tr(ro[0].team)}]] #[[${tr(ro[1].team)}]] #[[${L.ar}]] #التشكيلة_الرسمية ${TAIL}`, env);
       const im = (await resolveCheap([tr(ro[0].team), tr(ro[1].team), ro[0].xi.map((p) => `${p.j}. ${pl(p.n, ro[0].team)}`).join("\n"), ro[1].xi.map((p) => `${p.j}. ${pl(p.n, ro[1].team)}`).join("\n"), ro[0].coach ? pl(ro[0].coach, ro[0].team) : "-", ro[1].coach ? pl(ro[1].coach, ro[1].team) : "-"].join("\n@@\n"), env)).split("\n@@\n");
-      const IL = [];
-      xl(IL, L.ar, 32, "FFD400", "north", 0, 152); // competition name (owner 2026-11-14: world-class cards carry it)
-      const flagL = async (team, gx, y) => { const cr = await crestFor(env, team); if (!cr) return; IL.push(cr.flag ? `l_fetch:${b64u(cr.u)},w_84,h_56,c_fit,r_6/fl_layer_apply,g_north,x_${gx},y_${y}` : `l_fetch:${b64u(cr.u)},w_84,h_84,c_pad,b_rgb:00000000/fl_layer_apply,g_north,x_${gx},y_${y}`); };
-      await flagL(ro[0].team, 270, 176); await flagL(ro[1].team, -270, 176);
-      xl(IL, `${im[0]}${LR(ro[0].f)}`, csz(im[0], 380, 40), "FFD400", "north_east", 80, 240); xl(IL, `${im[1]}${LR(ro[1].f)}`, csz(im[1], 380, 40), "FFD400", "north_west", 80, 240);
-      xl(IL, groupedLines(im[2].split("\n"), ro[0].xi), 24, "FFFFFF", "north_east", 80, 295, "_left_line_spacing_-8"); xl(IL, groupedLines(im[3].split("\n"), ro[1].xi), 24, "FFFFFF", "north_west", 80, 295, "_right_line_spacing_-8");
-      if (ro[0].coach) xl(IL, `المدرب: ${im[4]}`, csz(im[4] + "xxxxxxx", 420, 32), "FFD400", "north_east", 80, 908);
-      if (ro[1].coach) xl(IL, `المدرب: ${im[5]}`, csz(im[5] + "xxxxxxx", 420, 32), "FFD400", "north_west", 80, 908);
-      xl(IL, `الجزائر ${hhmm(e.date, 1)} | غرينتش ${hhmm(e.date, 0)} | السعودية ${hhmm(e.date, 3)}`, 24, "FFFFFF", "north", 0, 958);
-      if (CAF_LG.has(L.k) && CAF_EMB_ON) IL.push(cafMarkL(CAF_LG_KEY[L.k], 88, "north_west", 378, 46)); // official competition logo between the KAHWA badge and the title
+      // 2026-11-24 emerald swap: the lineup card is the 06-lineups emerald template (same post, new design); legacy base kahwa_lineup stays behind CARD_TEMPLATE=legacy
+      let luImage = "";
+      if (EMERALD_ON(env)) {
+        try {
+          const luXi = (src, lines) => { const byJ = new Map(); for (const ln of lines) { const m = ln.match(/^(\d+)\.\s*(.*)$/); if (m) byJ.set(Number(m[1]), m[2]); } return (src || []).map((p) => ({ n: byJ.get(p.j) ?? p.n, j: p.j, pos: p.pos })); }; // names mapped by jersey: the translated lines are in jersey-sorted order, the card takes the source order
+          const luData = { lg: L.ar, date: e.date,
+            home: { en: ro[0].team, ar: im[0], formation: ro[0].f || "", coach: im[4] === "-" ? "" : im[4], xi: luXi(srcXi.get(ro[0].team), im[2].split("\n")) },
+            away: { en: ro[1].team, ar: im[1], formation: ro[1].f || "", coach: im[5] === "-" ? "" : im[5], xi: luXi(srcXi.get(ro[1].team), im[3].split("\n")) } };
+          const url = await emeraldLineupsUrl(env, luData);
+          luImage = dry ? url : await firstGoodImage([url]);
+          if (!dry && !luImage) await guardLog(env, "emerald_card_fail", msg, ["lineup", "firstGoodImage-empty"]);
+        } catch (err) { await guardLog(env, "emerald_card_fail", msg, ["lineup", String(err && err.message || err).slice(0, 80)]); luImage = ""; } // loud fail: text-only post, never the legacy lineup card
+      } else {
+        const IL = [];
+        xl(IL, L.ar, 32, "FFD400", "north", 0, 152); // competition name (owner 2026-11-14: world-class cards carry it)
+        const flagL = async (team, gx, y) => { const cr = await crestFor(env, team); if (!cr) return; IL.push(cr.flag ? `l_fetch:${b64u(cr.u)},w_84,h_56,c_fit,r_6/fl_layer_apply,g_north,x_${gx},y_${y}` : `l_fetch:${b64u(cr.u)},w_84,h_84,c_pad,b_rgb:00000000/fl_layer_apply,g_north,x_${gx},y_${y}`); };
+        await flagL(ro[0].team, 270, 176); await flagL(ro[1].team, -270, 176);
+        xl(IL, `${im[0]}${LR(ro[0].f)}`, csz(im[0], 380, 40), "FFD400", "north_east", 80, 240); xl(IL, `${im[1]}${LR(ro[1].f)}`, csz(im[1], 380, 40), "FFD400", "north_west", 80, 240);
+        xl(IL, groupedLines(im[2].split("\n"), ro[0].xi), 24, "FFFFFF", "north_east", 80, 295, "_left_line_spacing_-8"); xl(IL, groupedLines(im[3].split("\n"), ro[1].xi), 24, "FFFFFF", "north_west", 80, 295, "_right_line_spacing_-8");
+        if (ro[0].coach) xl(IL, `المدرب: ${im[4]}`, csz(im[4] + "xxxxxxx", 420, 32), "FFD400", "north_east", 80, 908);
+        if (ro[1].coach) xl(IL, `المدرب: ${im[5]}`, csz(im[5] + "xxxxxxx", 420, 32), "FFD400", "north_west", 80, 908);
+        xl(IL, `الجزائر ${hhmm(e.date, 1)} | غرينتش ${hhmm(e.date, 0)} | السعودية ${hhmm(e.date, 3)}`, 24, "FFFFFF", "north", 0, 958);
+        if (CAF_LG.has(L.k) && CAF_EMB_ON) IL.push(cafMarkL(CAF_LG_KEY[L.k], 88, "north_west", 378, 46)); // official competition logo between the KAHWA badge and the title
+        luImage = await xurlBig("lineup", IL);
+      }
       CAP_EXEMPT = isTopMatch(e.home, e.away); const topLu = CAP_EXEMPT, n0 = out.length;
       CAP_TIER = topLu ? "B" : "D"; // second-tier lineups are the first thing dropped near the daily cap
-      await send2(env, "lineup", msg, dry, out, await xurlBig("lineup", IL));
+      await send2(env, "lineup", msg, dry, out, luImage);
       CAP_EXEMPT = false; CAP_TIER = "";
       if (!dry && topLu && out.length > n0) await env.STATE.put(luKey(ro[0].team, ro[1].team), "1", { expirationTtl: 6 * 3600 }); // -> its kickoff card is skipped
       if (!dry && topLu && out.length > n0 && env.ENABLED2 === "true") { try { await postStory(env, { kind: "lineup", big: true, until: Date.parse(e.date) + 10 * 60000 }, msg.split("\n")[0], out[out.length - 1].image); } catch {} }
@@ -5043,16 +5289,22 @@ async function standingsRun(env, dry = false, force = false) {
       const lines = rows.map((r, i) => `${medal(i)} ${tr(r.t)} - ${pts(r.p)}`);
       const zt = tb.zone ? ` (المجموعة ${tb.zone})` : "";
       const msg = await resolveCheap(`📊 ترتيب ${L.ar}${zt} بعد الجولة ${rnd}\n\n${lines.join("\n")}\n\n#[[${L.ar}]] #ترتيب_الدوري ${TAIL}`, env);
-      const it = (await resolveCheap(rows.map((r, i) => `${i + 1}. ${tr(r.t)} - ${pts(r.p)}`).join("\n"), env)).split("\n");
-      const IL = []; xl(IL, `${L.ar}${tb.zone ? ` - المجموعة ${tb.zone}` : ""} - الجولة ${rnd}`, 44, "FFFFFF", "north", 0, 208);
-      const cols = it.length > 24 ? 3 : it.length > 10 ? 2 : 1, per = Math.ceil(it.length / cols), fs = Math.min(36, Math.floor(600 / per / 1.32));
-      for (let c = 0; c < cols; c++) { const part = it.slice(c * per, (c + 1) * per).join("\n");
-        xl(IL, part, cols === 3 ? 22 : cols > 1 ? Math.min(fs, 30) : fs, "FFFFFF", "north_east", cols === 3 ? 55 + c * 335 : cols > 1 ? 70 + c * 500 : 110, 290, `_left_line_spacing_${cols === 3 ? 4 : cols > 1 ? Math.round(fs * 0.25) : -2}`); }
-      await send2(env, "standings", msg, dry, out, await xurlBig("table", IL));
+      // 2026-11-24 emerald swap: the end-round table card is BLOCKED (hybrid needs 291-387 layers; no /render-table endpoint exists) — in emerald mode standings posts go TEXT-ONLY + guardLog, never the legacy kahwa_table card (never mix identities). The round key rk is still sealed below by the caller flow (see the `if (!dry) await env.STATE.put(rk...)` after send2), so the round is not re-posted.
+      if (EMERALD_ON(env)) {
+        await guardLog(env, "emerald_endround_blocked", msg, [L.k, "round " + rnd]);
+        await send2(env, "standings", msg, dry, out, "");
+      } else {
+        const it = (await resolveCheap(rows.map((r, i) => `${i + 1}. ${tr(r.t)} - ${pts(r.p)}`).join("\n"), env)).split("\n");
+        const IL = []; xl(IL, `${L.ar}${tb.zone ? ` - المجموعة ${tb.zone}` : ""} - الجولة ${rnd}`, 44, "FFFFFF", "north", 0, 208);
+        const cols = it.length > 24 ? 3 : it.length > 10 ? 2 : 1, per = Math.ceil(it.length / cols), fs = Math.min(36, Math.floor(600 / per / 1.32));
+        for (let c = 0; c < cols; c++) { const part = it.slice(c * per, (c + 1) * per).join("\n");
+          xl(IL, part, cols === 3 ? 22 : cols > 1 ? Math.min(fs, 30) : fs, "FFFFFF", "north_east", cols === 3 ? 55 + c * 335 : cols > 1 ? 70 + c * 500 : 110, 290, `_left_line_spacing_${cols === 3 ? 4 : cols > 1 ? Math.round(fs * 0.25) : -2}`); }
+        await send2(env, "standings", msg, dry, out, await xurlBig("table", IL));
+      }
       if (!dry) await env.STATE.put(rk, "1", { expirationTtl: 2592000 });
       posted = true;
     }
-    if (posted) { try { await scorersCard(env, L, dry, out); } catch {} }
+    if (posted && !EMERALD_ON(env)) { try { await scorersCard(env, L, dry, out); } catch {} } // 2026-11-24: the scorers card rides a legacy base (kahwa_br/scorers2_base) — blocked with the standings card in emerald mode
     if (dry && force && posted) return out;
   }
   return out;
@@ -5693,6 +5945,20 @@ function t2Caption(C, T, kind) {
 }
 
 async function t2Publish(env, C, T, kind, dry, out, why, sim = false, now = Date.now()) { // sim: dry publish but keep state (tests)
+  if (EMERALD_ON(env)) { // 2026-11-24: the table-v2 card is a legacy-base card (kahwa_br/t2_<key>) — BLOCKED in emerald mode; the round still posts TEXT-ONLY, history still marked so the round is not retried, no story
+    await guardLog(env, "emerald_endround_blocked", "", [C.lg, kind, "round " + T.n]);
+    const msg = await resolveCheap(t2Caption(C, T, kind), env);
+    const n0 = out.length;
+    FP_SUB = kind + ":" + C.lg; try { await send2(env, "table2", msg, dry, out, ""); } finally { FP_SUB = ""; }
+    if (out.length === n0) { out.push({ lg: C.lg, kind, skip: "send2 refused (banned word or daily cap)" }); return false; }
+    Object.assign(out[out.length - 1], { lg: C.lg, t2kind: kind, why, story: "", round: T.n, emerald_endround_blocked: true });
+    if (!dry || sim) {
+      const hist = JSON.parse((await env.STATE.get(`t2hist:${C.lg}`)) || "[]"); hist.unshift({ t: now, sig: T.sig, psig: T.psig, n: T.n, kind });
+      await env.STATE.put(`t2hist:${C.lg}`, JSON.stringify(hist.slice(0, 12)), { expirationTtl: 86400 * 300 });
+      await env.STATE.put(`t2snap:${C.lg}`, JSON.stringify(Object.fromEntries(T.rows.map((r) => [r.id, r.P]))), { expirationTtl: 86400 * 300 });
+    }
+    return true;
+  }
   const R = sim && env.T2_NORENDER ? { card: "(not rendered in logic test)", story: "" } : await t2Render(env, C, T, kind);
   if (R.err) { out.push({ lg: C.lg, kind, skip: R.err }); return false; }
   const msg = await resolveCheap(t2Caption(C, T, kind), env);
@@ -5714,8 +5980,8 @@ async function table2Tick(env, o = {}) {
   const out = [], now = o.now || Date.now(), dry = !!o.dry || env.ENABLED2 !== "true"; // nothing is marked as posted while publishing is off
   if (!o.force) { if (await env.STATE.get("t2lock")) return [{ skip: "locked" }]; await env.STATE.put("t2lock", "1", { expirationTtl: 120 }); }
   try {
-    if (!o.force && env.ROUND_ALBUM !== "false") { const ad = await albDrain(env, now, dry); if (ad) { out.push({ albumDrain: ad }); return out; } } // queued after-round album due -> this tick publishes only that
-    if (!o.force) { const sp = await env.STATE.get("t2scp"); if (sp) { await env.STATE.delete("t2scp"); const C = T2_COMPS.find((c) => c.lg === sp); if (C && LG_LOGO[C.lg]) { try { await scorersCard(env, { k: C.lg, ar: C.ar }, dry, out); } catch {} } return out; } }
+    if (!o.force && env.ROUND_ALBUM !== "false") { if (EMERALD_ON(env)) { try { const q = JSON.parse((await env.STATE.get("albq")) || "[]"); const due = q.find((x) => (x.due || 0) <= now); if (due) { await guardLog(env, "emerald_endround_blocked", "", ["albq-held", due.key]); out.push({ albumDrain: { key: due.key, held: "emerald_endround_blocked" } }); } } catch {} } else { const ad = await albDrain(env, now, dry); if (ad) { out.push({ albumDrain: ad }); return out; } } } // queued after-round album due -> this tick publishes only that (emerald: held, never drained — a queued legacy album must not post while emerald is on; it goes stale after 14h)
+    if (!o.force) { const sp = await env.STATE.get("t2scp"); if (sp) { await env.STATE.delete("t2scp"); const C = T2_COMPS.find((c) => c.lg === sp); if (C && LG_LOGO[C.lg]) { if (EMERALD_ON(env)) { await guardLog(env, "emerald_endround_blocked", "", [C.lg, "scorers-held"]); out.push({ lg: C.lg, skip: "emerald_endround_blocked (scorers card is legacy-base)" }); } else { try { await scorersCard(env, { k: C.lg, ar: C.ar }, dry, out); } catch {} } } return out; } }
     for (const C of T2_COMPS.filter((c) => !o.lg || c.lg === o.lg)) {
       if (o.force) { const T = await t2Standings(env, C); if (T.err) { out.push({ lg: C.lg, skip: T.err }); continue; } const F = await t2Form(env, C, T); if (F.bad.length) out.push({ lg: C.lg, formMismatch: F.bad }); await t2Publish(env, C, T, o.kind || "round", true, out, "forced preview"); continue; }
       const today = t2ymdDZ(now), tom = t2ymdDZ(now + 86400000);
@@ -6469,6 +6735,21 @@ async function scorersCapture(env, lg) { // renders the scorers card without pos
 }
 // table v2 "round" post replaced by an album (table + scorers); returns true when queued/published
 async function t2RoundAlbum(env, C, T, kind, dry, out, why, F, now) {
+  if (EMERALD_ON(env)) { // 2026-11-24: the after-round album IS the legacy table card — BLOCKED in emerald mode; the round still posts TEXT-ONLY (same caption), history marked (album: 0), no album queued, no story
+    await guardLog(env, "emerald_endround_blocked", "", [C.lg, kind, "round " + T.n]);
+    let msg = await resolveCheap(t2Caption(C, T, kind), env);
+    if (isBanned(msg)) { out.push({ lg: C.lg, skip: "banned" }); return false; }
+    const n0 = out.length;
+    FP_SUB = kind + ":" + C.lg; try { await send2(env, "table2", msg, dry, out, ""); } finally { FP_SUB = ""; }
+    if (out.length === n0) { out.push({ lg: C.lg, kind, skip: "send2 refused (banned word or daily cap)" }); return false; }
+    Object.assign(out[out.length - 1], { lg: C.lg, kind: "round_album", why, emerald_endround_blocked: true, message: msg });
+    if (!dry) {
+      const hist = JSON.parse((await env.STATE.get(`t2hist:${C.lg}`)) || "[]"); hist.unshift({ t: now, sig: T.sig, psig: T.psig, n: T.n, kind, album: 0 });
+      await env.STATE.put(`t2hist:${C.lg}`, JSON.stringify(hist.slice(0, 12)), { expirationTtl: 86400 * 300 });
+      await env.STATE.put(`t2snap:${C.lg}`, JSON.stringify(Object.fromEntries(T.rows.map((r) => [r.id, r.P]))), { expirationTtl: 86400 * 300 });
+    }
+    return true;
+  }
   const R = await t2Render(env, C, T, kind);
   if (R.err) { out.push({ lg: C.lg, kind, skip: R.err }); return false; }
   let msg = await resolveCheap(t2Caption(C, T, kind), env);
@@ -7183,7 +7464,7 @@ async function fpReport(env) {
 
 export const setReach = (v) => { REACH_ON = !!v; };
 export const setAfViaRelay = (v) => { AF_VIA_RELAY = !!v; }; // test hook for the AF relay flip (2026-11-21) — live flip is the AF_VIA_RELAY const (flipped true 2026-11-23)
-export { tgNorm, tgChoose, tgRetag, tgSplit, tgIndex, tagsValidate, tagsSelftest, tagsLoad, tagsRoute, tagsState, tagsReset, tagsSet, TAGS_SEED, TG_LATIN_ALLOW, kvbReset, hasBait, reachClean, kvFlush, guardFlush, guardLog, foRecord, foEvaluate, kvCacheClear, KV_LIMITS, KV_GW_RESERVE, CAF_LG, CAF_LG_NAMES, CAF_LOGO_KEYS, CAF_OFFICIAL, cafEmbL, cafMarkL, cafLayerId, cxLogoL, xl, xurlBig, csz, CARD_AR_F, CARD_COMP_F, isTopTeam, isTopMatch, isPopTeam, topLine, popular, leagueAr, capUndo, fpPlan, fpMegaFrom, fpFlush, fpNote, fpDaily, fpReport, fpQuiet, fpAlign, fpIsNU, FP, TOP_RE, send2, publishAlbum, albDrain, albQueue, holdUntil, capAllowed, dayCap, threeClockOk, luKey, t2RoundAlbum, scorersCapture, dzHM, asList, crestFor, crestMatch, crestList, crestFotmob, fmBadgeId, FM_BADGE_SEED, cardCrests, crestLayers, NAT_ISO, sha16, claimOnce, claimMany, unclaim, unclaimAll, evKey, evGoalMinKey, evMinKey, minScorerKey, claimMinKeys, zernioFind, ytRun, fixturesRun, onThisDayRun, spHandle, spDecide, spFresh, postStory, storyDrain, ftStar, playerPk, ppLayers, portraitFor, getLastSc, SP, spDO, isBanned, uaeOk, uaeLive, wrapState, kcHandle, kvUsage, KV_ONLY, _setBanUae, run, bufferPost, bufferPost0, zernioPost, woopPost, shapelessPost, hermosoPost, classifyFbErr, pubHealth, cxSetBudget, cxFmCrest, cupsTick, cxActive, cxGroupTick, cxRoundTick, cxFinalTick, cxFinalPost, cxRoundTies, cxMatchCard, cxMatchLayers, cxStandings, cxCards, cxGroupLayers, cxChain, cxNames, cxWikiBoxes, cxClinched, cxCrestPrep, cxPrep, cxComps, CX_GROUPS, CX_ROUNDS, CX_FINALS, CUPS_WIN, bracketRun, cupDay, cupRun, cupNote, cupSide, roundAr, table2Tick, standingsRun, stRoundGate, stTableSig, t2Form, t2Standings, t2Layers, t2Render, t2Caption, T2_COMPS, teamKey, playerKey, toArabic, HT_RESUME_LINE, resolve, resolveCheap, cardUrl, firstGoodImage, scorersBlock, espnScorersFallback, fotmobScorersByTeams, verifyFeedGoal, verifyGoalDecide, verifyFtDecide, verifyFeedFt, verifyAfGoal, afGoalDecide, afFindFixture, afLeagueForFm, afTeamMatch, afFetch, afFixtures, feedLeagueKey, fmFindMatch, fmClock, goalMin, parseScore, fmScorersFrom, tr, pl, teamLookup, playerLookup, guardText, guardImageUrl, translitName, phonOK, resolveNames, isBadScorer, tagify, bigTeam, coachOf, badCoachName, groupedLines, POSRANK, POSGRP_AR, koDtLine, espnStatsFor, statsCardUrl, statsScorerLayout, fifaRankingFetch, fifaRankingFetchFifa, fifaRankingFetchWiki, fifaIsoDate, fotmobReferee, refereeLine, fmStartedSet, FM_LG, fmMatchLeagues, fmLgKey, fmLiveRecs, fmFinishedRecs, fmKoEvent, FM_FT_ONLY, rankingCardUrl, rankingCaption, rankingTick, rankingSeed, fifaRowAr, fifaDateStr, kickoffTick, koDecide, koGatePass, logTickSkips, lineupKoWatch, gateDropReason, koCaption, koFetchDay, t2Day, espnEvents, fotmobDay, fotmobEvents, koKey, koSharedKey, koPublish, fmLineupsFrom, fmLineupsByTeams, lineupRun, mustCoverTick, mcPublish, mcGoalKey, postedGoalMinutes, mcGoalScore, mcWrite, mcGet, mcDay, concacafImportantNow, isSauDomestic, sauImportantMatch, isBraDomestic, braImportantMatch, isArgDomestic, argImportantMatch, isEgyDomestic, egyImportantMatch, isNewLeagueCup, isCupFinal, cupFinalRound, isEgyBig, isBraBig, isArgBig, isAlgBig7, isSauBig, LG_EN, makeAccept, extractFbPostId, bumpOkDay, foPost, manualFtTick, manualRound, AMPUTEE_WC, cleanTeamAr, LR, feedJob, feedSplitTick, feedSelfUrl, feedCallSelf, feedHasTransport, feedWatchdogStale, feedAuthOk, FEED_SPLIT_STALE_MS, FEED_SPLIT_TIMEOUT_MS };
+export { tgNorm, tgChoose, tgRetag, tgSplit, tgIndex, tagsValidate, tagsSelftest, tagsLoad, tagsRoute, tagsState, tagsReset, tagsSet, TAGS_SEED, TG_LATIN_ALLOW, kvbReset, hasBait, reachClean, kvFlush, guardFlush, guardLog, foRecord, foEvaluate, kvCacheClear, KV_LIMITS, KV_GW_RESERVE, CAF_LG, CAF_LG_NAMES, CAF_LOGO_KEYS, CAF_OFFICIAL, cafEmbL, cafMarkL, cafLayerId, cxLogoL, xl, xurlBig, csz, CARD_AR_F, CARD_COMP_F, isTopTeam, isTopMatch, isPopTeam, topLine, popular, leagueAr, capUndo, fpPlan, fpMegaFrom, fpFlush, fpNote, fpDaily, fpReport, fpQuiet, fpAlign, fpIsNU, FP, TOP_RE, send2, publishAlbum, albDrain, albQueue, holdUntil, capAllowed, dayCap, threeClockOk, luKey, t2RoundAlbum, scorersCapture, dzHM, asList, crestFor, crestMatch, crestList, crestFotmob, fmBadgeId, FM_BADGE_SEED, cardCrests, crestLayers, NAT_ISO, sha16, claimOnce, claimMany, unclaim, unclaimAll, evKey, evGoalMinKey, evMinKey, minScorerKey, claimMinKeys, zernioFind, ytRun, fixturesRun, onThisDayRun, spHandle, spDecide, spFresh, postStory, storyDrain, ftStar, playerPk, ppLayers, portraitFor, getLastSc, SP, spDO, isBanned, uaeOk, uaeLive, wrapState, kcHandle, kvUsage, KV_ONLY, _setBanUae, run, bufferPost, bufferPost0, zernioPost, woopPost, shapelessPost, hermosoPost, classifyFbErr, pubHealth, cxSetBudget, cxFmCrest, cupsTick, cxActive, cxGroupTick, cxRoundTick, cxFinalTick, cxFinalPost, cxRoundTies, cxMatchCard, cxMatchLayers, cxStandings, cxCards, cxGroupLayers, cxChain, cxNames, cxWikiBoxes, cxClinched, cxCrestPrep, cxPrep, cxComps, CX_GROUPS, CX_ROUNDS, CX_FINALS, CUPS_WIN, bracketRun, cupDay, cupRun, cupNote, cupSide, roundAr, table2Tick, standingsRun, stRoundGate, stTableSig, t2Form, t2Standings, t2Layers, t2Render, t2Caption, T2_COMPS, teamKey, playerKey, toArabic, HT_RESUME_LINE, resolve, resolveCheap, EMERALD_ON, emeraldCardUrl, emeraldStatsCardUrl, emeraldFixtureCard, emeraldLineupLayers, emeraldLineupsUrl, cardImageFor, xurlSplit, cardUrl, firstGoodImage, scorersBlock, espnScorersFallback, fotmobScorersByTeams, verifyFeedGoal, verifyGoalDecide, verifyFtDecide, verifyFeedFt, verifyAfGoal, afGoalDecide, afFindFixture, afLeagueForFm, afTeamMatch, afFetch, afFixtures, feedLeagueKey, fmFindMatch, fmClock, goalMin, parseScore, fmScorersFrom, tr, pl, teamLookup, playerLookup, guardText, guardImageUrl, translitName, phonOK, resolveNames, isBadScorer, tagify, bigTeam, coachOf, badCoachName, groupedLines, POSRANK, POSGRP_AR, koDtLine, espnStatsFor, statsCardUrl, statsScorerLayout, fifaRankingFetch, fifaRankingFetchFifa, fifaRankingFetchWiki, fifaIsoDate, fotmobReferee, refereeLine, fmStartedSet, FM_LG, fmMatchLeagues, fmLgKey, fmLiveRecs, fmFinishedRecs, fmKoEvent, FM_FT_ONLY, rankingCardUrl, rankingCaption, rankingTick, rankingSeed, fifaRowAr, fifaDateStr, kickoffTick, koDecide, koGatePass, logTickSkips, lineupKoWatch, gateDropReason, koCaption, koFetchDay, t2Day, espnEvents, fotmobDay, fotmobEvents, koKey, koSharedKey, koPublish, fmLineupsFrom, fmLineupsByTeams, lineupRun, mustCoverTick, mcPublish, mcGoalKey, postedGoalMinutes, mcGoalScore, mcWrite, mcGet, mcDay, concacafImportantNow, isSauDomestic, sauImportantMatch, isBraDomestic, braImportantMatch, isArgDomestic, argImportantMatch, isEgyDomestic, egyImportantMatch, isNewLeagueCup, isCupFinal, cupFinalRound, isEgyBig, isBraBig, isArgBig, isAlgBig7, isSauBig, LG_EN, makeAccept, extractFbPostId, bumpOkDay, foPost, manualFtTick, manualRound, AMPUTEE_WC, cleanTeamAr, LR, feedJob, feedSplitTick, feedSelfUrl, feedCallSelf, feedHasTransport, feedWatchdogStale, feedAuthOk, FEED_SPLIT_STALE_MS, FEED_SPLIT_TIMEOUT_MS };
 export const getCard = () => CARD;
 export const setClaimCrit = (v) => { CLAIM_CRIT = !!v; };
 export const getKvLvl = () => KV_LVL;
