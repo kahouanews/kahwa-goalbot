@@ -1498,8 +1498,10 @@ function statsCardUrl(type, c) {
 // LOUD FAIL: any emerald render failure logs emerald_card_fail (guardLog) and
 // degrades to the existing failed-card behaviour (text-only post) — a legacy
 // card is NEVER built as a substitute, so the page can never mix identities.
-// End-round/standings: BLOCKED hybrid (291-387 layers) — no emerald table card
-// exists; in emerald mode standings posts go text-only + emerald_endround_blocked.
+// End-round/standings: the hybrid route is BLOCKED (291-387 layers) — the table card is rendered
+// by POST /render-table instead (emeraldEndroundCard, 2026-11-24). A failed end-round card logs
+// emerald_endround_fail + posts text-only; leagues with no ENDROUND_ZONES config still go
+// text-only + emerald_endround_blocked.
 const EMERALD_ON = (env) => !env || env.CARD_TEMPLATE !== "legacy";
 const EM_BASE = { goal: "kahwa_emerald_goal", ht: "kahwa_emerald_halftime", red: "kahwa_emerald_redcard", ko: "kahwa_emerald_kickoff", fixture: "kahwa_emerald_fixture", statistics: "kahwa_emerald_statistics", ft: "kahwa_emerald_fulltime", lineups: "kahwa_emerald_lineups" };
 const EM_ACCENT = "kahwa_emerald_accent"; // 8x8 solid #35E5A0 — statistics fill bar
@@ -1673,6 +1675,94 @@ async function emeraldLineupsUrl(env, d) { // -> Cloudinary URL (chained via xur
   try { data.home.hcr = await crestFor(env, d.home.en); } catch { data.home.hcr = null; }
   try { data.away.hcr = await crestFor(env, d.away.en); } catch { data.away.hcr = null; }
   return xurlBig("lineups", emeraldLineupLayers(data), "kahwa_emerald_lineups", "w_1080");
+}
+// ===== Emerald end-round table card (2026-11-24, Momo order: the end-round card MUST exist like the others) =====
+// Route: the hybrid Cloudinary route is BLOCKED for tables (291-387 layers), so the table BODY is
+// rendered as ONE transparent PNG by POST /render-table on the kahwa-bulletin machine, uploaded
+// once via the existing unsigned preset, and composited as a single l_fetch-style layer over the
+// static end-round base + title/comp/zones-legend text layers (~4 layers, one URL). Column headers
+// + the form footer legend are BAKED in the base (spec-k3 §09-end-round), so they need no layers.
+// Base public_ids are the Stage-2 uploads (kahwa_emerald_endround / _tall) — NOT the
+// kahwa_emerald_09-end-round name from REPORT-K3, which 404s on Cloudinary (verified 24 Nov).
+// Auth: env.ENDROUND_RENDER_KEY (Worker secret, set by the parent from Infisical — NEVER in code).
+// LOUD FAIL: any failure here throws; callers log emerald_endround_fail + post TEXT-ONLY, NEVER a
+// legacy card (Momo's correction). Legacy standings stay behind MANUAL CARD_TEMPLATE=legacy only.
+const ENDROUND_RENDER_URL = "https://8788-agq4jvv5o5c5ojzem7zhgo4jqy.instabox.tech/render-table";
+const ENDROUND_BASE = { std: "kahwa_emerald_endround", tall: "kahwa_emerald_endround_tall" };
+// Zones per league, with EXPLICIT colours (the endpoint defaults 1st=green, 2nd=RED, 3rd=amber,
+// which would paint the ALG Confederation Cup zone red). ARG notes are empty on ESPN, so zones
+// come from the competition rules (Wikipedia 2026 AFA format: top 8 per group reach the Round
+// of 16; no relegation zone in these tables). ALG zones verified vs foot-africa + scoreaxis.
+const ENDROUND_ZONES = {
+  "arg.1": [{ start: 1, end: 8, color: "#35E5A0", label: "تأهل لثمن النهائي" }],
+  alg: [{ start: 1, end: 2, color: "#35E5A0", label: "دوري أبطال إفريقيا" }, { start: 3, end: 3, color: "#F2B705", label: "كأس الكونفدرالية" }, { start: 14, end: 16, color: "#F23D53", label: "الهبوط" }],
+};
+function endroundZonesFromNotes(rows, uefa) { // endpoint zones from ESPN note.description, mirroring t2Layers' contiguous-run rule (domestic: only the top non-relegation run + the bottom relegation run; UEFA: every contiguous run). Returns [{start, end, color, label}].
+  const zid = rows.map((r) => T2_ZONES.find((z) => z[0].test(r.note || "")) || null);
+  const N = rows.length, runs = [];
+  const collect = (from, to) => { for (let i = from; i <= to;) { const z = zid[i]; if (!z) { i++; continue; } let j = i; while (j + 1 <= to && zid[j + 1] && zid[j + 1][1] === z[1]) j++; runs.push({ start: i + 1, end: j + 1, color: "#" + z[3], label: z[2] }); i = j + 1; } };
+  if (uefa) collect(0, N - 1);
+  else { let top = 0; while (top < N && zid[top] && !/^r/.test(zid[top][1])) top++; let bot = N - 1; while (bot >= 0 && zid[bot] && /^r(el|po)/.test(zid[bot][1])) bot--; collect(0, top - 1); collect(bot + 1, N - 1); }
+  return runs;
+}
+async function emeraldEndroundCard(env, o) { // o = {lgAr, zone (Arabic letter or ""), rnd, payload:{league, round, rows, zones}} -> Cloudinary URL; THROWS on any failure (endpoint, PNG, upload) — the caller loud-fails, never falls back
+  const key = env && env.ENDROUND_RENDER_KEY;
+  if (!key) throw new Error("emerald_endround: no ENDROUND_RENDER_KEY");
+  const rows = o.payload.rows || [];
+  if (rows.length < 2 || rows.length > 24) throw new Error("emerald_endround: bad row count " + rows.length);
+  let r;
+  try { r = await fetch(ENDROUND_RENDER_URL, { method: "POST", headers: { "content-type": "application/json", "authorization": "Bearer " + key }, body: JSON.stringify(o.payload), signal: AbortSignal.timeout(30000) }); }
+  catch (e) { throw new Error("emerald_endround: render-table fetch failed: " + String(e && e.message || e).slice(0, 60)); }
+  if (!r.ok) throw new Error("emerald_endround: render-table HTTP " + r.status);
+  if (!/image/.test(r.headers.get("content-type") || "")) throw new Error("emerald_endround: render-table non-image response");
+  const buf = new Uint8Array(await r.arrayBuffer());
+  if (!(buf.length > 8 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47)) throw new Error("emerald_endround: render-table bad PNG");
+  const h = await sha16(JSON.stringify(o.payload));
+  const fd = new FormData(); fd.append("upload_preset", "kahwa_br"); fd.append("public_id", `kahwa_br/endround_${h}`); fd.append("file", new Blob([buf], { type: "image/png" }), "table.png");
+  let j = {};
+  try { const ur = await fetch("https://api.cloudinary.com/v1_1/l7scqr2u/image/upload", { method: "POST", body: fd, signal: AbortSignal.timeout(30000) }); j = await ur.json().catch(() => ({})); } catch (e) { throw new Error("emerald_endround: cloudinary upload failed: " + String(e && e.message || e).slice(0, 60)); }
+  if (!j.public_id) throw new Error("emerald_endround: cloudinary upload no public_id");
+  const H = rows.length > 20 ? 1620 : 1350, base = rows.length > 20 ? ENDROUND_BASE.tall : ENDROUND_BASE.std, L = [];
+  L.push(`l_${String(j.public_id).replace(/\//g, ":")},w_1080,h_${H},c_fit/fl_layer_apply,g_center,x_0,y_0`); // the table-body PNG, exactly canvas-sized, centred over the base
+  emT(L, `نهاية الجولة ${o.rnd}`, 93, EM_PAL.WH, 540, 295, H, 970); // full title as ONE layer (kit: round number embedded in the RTL title, so its x depends on the baked words' width)
+  emT(L, o.lgAr + (o.zone ? ` · المجموعة ${o.zone}` : ""), 27, EM_PAL.SUB, 540, 190, H, 970, CARD_COMP_F);
+  const legend = (o.payload.zones || []).map((z) => z.label).filter(Boolean).join(" | ");
+  if (legend) emT(L, legend, 20, EM_PAL.SUB, 540, H - 204, H, 950);
+  return `https://res.cloudinary.com/l7scqr2u/image/upload/w_1080/${L.join("/")}/q_87/${base}.jpg`;
+}
+async function endroundArNames(env, rows) { // rows [{id, en}] -> Map en -> verified Arabic name; unverified -> the English displayName (never a guessed Arabic name). Same bar as t2Standings: T2_NAMES/tr first, resolveNames for Latin/{{ leftovers.
+  const out = new Map(), need = [];
+  for (const r of rows) { const a = (r.id && T2_NAMES[r.id]) || tr(r.en); if (/{{|[A-Za-z]/.test(a)) need.push(r); else { const g = guardText(a, true); out.set(r.en, g.block ? r.en : g.text); } }
+  if (need.length) {
+    try { const { got, how } = await resolveNames(need.map((r) => "T" + r.en), env);
+      for (const r of need) { const a = got["T" + r.en]; out.set(r.en, (!a || /[A-Za-z]/.test(a) || /translit/i.test(how?.["T" + r.en] || "")) ? r.en : a); } }
+    catch { for (const r of need) out.set(r.en, r.en); }
+  }
+  return out;
+}
+async function endroundForm(env, lg, rows) { // -> Map en -> oldest-first form string ("DWWDD") or null. ARG only (ESPN schedule via fixed t2Form); ALG has no form source — all null, never invented.
+  const m = new Map(rows.map((r) => [r.en, null]));
+  if (lg !== "arg.1") return m;
+  const T = { rows: rows.filter((r) => r.id).map((r) => ({ id: r.id, P: r.g })) };
+  try { await t2Form(env, { lg }, T); } catch { return m; }
+  for (const r of rows) { const f = T.form && T.form[r.id]; if (f) m.set(r.en, [...f].reverse().join("")); } // t2Form stores newest-first; the kit wants OLDEST first (leftmost)
+  return m;
+}
+async function endroundCrest(env, lg, row) { // crest URL per row, or "" (endpoint draws the EDGE ellipse outline). ARG: the ESPN logo href already in hand. ALG: FotMob teamlogo via the seeded FM_BADGE_SEED (all 16 present) — never a live FotMob lookup, never an invented crest.
+  if (lg === "arg.1") return row.logo || "";
+  if (lg === "alg") { try { const c = await crestFotmob(env, row.en); return c ? c.u : ""; } catch { return ""; } }
+  return row.logo || "";
+}
+function endroundPayload(lg, rnd, rows, ar, form, crest, zones) { // rows: standingsRun full rows {r, en, g, W, D, L, GF, GA, GD, PTS} -> the /render-table request JSON (same shape as endround-real-tables/*.json)
+  return { league: lg, round: rnd,
+    rows: rows.map((r) => ({ rank: r.r, team: ar.get(r.en) || r.en, played: r.g, W: r.W, D: r.D, L: r.L, GF: r.GF, GA: r.GA, GD: r.GD, pts: r.PTS ?? r.p, form: form.get(r.en) ?? null, ...(crest.get(r.en) ? { crestUrl: crest.get(r.en) } : {}) })),
+    zones };
+}
+async function endroundPayloadFromT2(env, C, T) { // T2 (t2Standings-shape) rows -> /render-table payload; form from T.form (reversed to oldest-first), crests = ESPN logo (dark variant via T2_DARK), zones from ESPN notes
+  const rows = T.rows.map((r) => ({ rank: r.rank, team: r.ar || r.en, played: r.P, W: r.W, D: r.D, L: r.L, GF: r.GF, GA: r.GA, GD: r.GD, pts: r.PTS,
+    form: T.form && T.form[r.id] ? [...T.form[r.id]].reverse().join("") : null,
+    ...(r.logo ? { crestUrl: T2_DARK.has(r.id) ? `https://a.espncdn.com/i/teamlogos/soccer/500-dark/${r.id}.png` : r.logo } : {}) }));
+  return { league: C.lg, round: T.n, rows, zones: endroundZonesFromNotes(T.rows, !!C.uefa) };
 }
 // 2026-11-24 emerald swap: ONE image builder for the three match-card call sites
 // (feed, kickoff, must-cover). Emerald (default): only emerald variants + the
@@ -5251,9 +5341,9 @@ async function standingsRun(env, dry = false, force = false) {
         if (!force && !(upd >= Date.parse(lastFTDay.slice(0, 4) + "-" + lastFTDay.slice(4, 6) + "-" + lastFTDay.slice(6, 8)))) { out.push({ id: L.k, skip: "wiki not updated yet" }); continue; } // wiki not updated through the last finished match yet, retry later
         const order = ((t.match(/\|team_order\s*=\s*([^\n]+)/) || [])[1] || "").split(",").map((x) => x.trim()).filter(Boolean);
         const num = (k, c) => +((t.match(new RegExp(`\\|${k}_${c}\\s*=\\s*(\\d+)`)) || [])[1] || 0);
-        const rows = order.map((c, r) => { const wn = num("win", c), dr = num("draw", c), ls = num("loss", c);
+        const rows = order.map((c, r) => { const wn = num("win", c), dr = num("draw", c), ls = num("loss", c), gf = num("gf", c), ga = num("ga", c);
           const nm = ((t.match(new RegExp(`\\|name_${c}\\s*=\\s*\\[\\[([^\\]|]+)`)) || [])[1] || c).trim();
-          return { t: nm, p: 3 * wn + dr, g: wn + dr + ls, d: num("gf", c) - num("ga", c), r: r + 1 }; });
+          return { t: nm, p: 3 * wn + dr, g: wn + dr + ls, d: gf - ga, r: r + 1, id: "", logo: "", W: wn, D: dr, L: ls, GF: gf, GA: ga, GD: gf - ga, PTS: 3 * wn + dr, note: "" }; }); // 2026-11-24 end-round: full rows (W/D/L/GF/GA) for the endpoint payload; ALG has no ESPN id/logo/note, and NO form source (form stays null, never invented)
         tables = [{ rows, zone: "", suf: "" }];
       } catch { out.push({ id: L.k, skip: "wiki fetch" }); continue; }
     } else {
@@ -5262,7 +5352,8 @@ async function standingsRun(env, dry = false, force = false) {
       tables = kids.map((ch, ci) => {
         const en = ch.standings?.entries || [];
         const st = (e, n) => (e.stats || []).find((s) => s.name === n)?.value ?? 0;
-        const rows = en.map((e) => ({ t: e.team?.displayName, p: st(e, "points"), g: st(e, "gamesPlayed"), d: st(e, "pointDifferential"), r: st(e, "rank") }))
+        const rows = en.map((e) => ({ t: e.team?.displayName, p: st(e, "points"), g: st(e, "gamesPlayed"), d: st(e, "pointDifferential"), r: st(e, "rank"),
+          id: String(e.team?.id || ""), logo: e.team?.logos?.[0]?.href || "", W: st(e, "wins"), D: st(e, "ties"), L: st(e, "losses"), GF: st(e, "pointsFor"), GA: st(e, "pointsAgainst"), GD: st(e, "pointDifferential"), PTS: st(e, "points"), note: e.note?.description || "" })) // 2026-11-24 end-round: full rows for the endpoint payload (the thin {t,p,g,d,r} shape is kept for stTableSig + the caption)
           .sort((a, b) => (a.r || 99) - (b.r || 99) || b.p - a.p || b.d - a.d);
         const zn = (ch.name || "").match(/group\s+([A-F])/i)?.[1]?.toUpperCase() || "";
         return { rows, zone: kids.length > 1 ? (ST_ZONE_AR[zn] || zn) : "", suf: kids.length > 1 ? `:${ci}` : "" };
@@ -5289,10 +5380,26 @@ async function standingsRun(env, dry = false, force = false) {
       const lines = rows.map((r, i) => `${medal(i)} ${tr(r.t)} - ${pts(r.p)}`);
       const zt = tb.zone ? ` (المجموعة ${tb.zone})` : "";
       const msg = await resolveCheap(`📊 ترتيب ${L.ar}${zt} بعد الجولة ${rnd}\n\n${lines.join("\n")}\n\n#[[${L.ar}]] #ترتيب_الدوري ${TAIL}`, env);
-      // 2026-11-24 emerald swap: the end-round table card is BLOCKED (hybrid needs 291-387 layers; no /render-table endpoint exists) — in emerald mode standings posts go TEXT-ONLY + guardLog, never the legacy kahwa_table card (never mix identities). The round key rk is still sealed below by the caller flow (see the `if (!dry) await env.STATE.put(rk...)` after send2), so the round is not re-posted.
+      // 2026-11-24 emerald end-round card: the table body is rendered by POST /render-table and
+      // composited over the static emerald end-round base (emeraldEndroundCard). On ANY failure the
+      // card fails LOUDLY (guardLog emerald_endround_fail + text-only post) — NEVER the legacy
+      // kahwa_table card. Leagues with no ENDROUND_ZONES config (bra/sau/egy/…) keep the old
+      // text-only + emerald_endround_blocked behaviour. The round key rk is still sealed below
+      // (see the `if (!dry) await env.STATE.put(rk...)` after send2), so the round is not re-posted.
       if (EMERALD_ON(env)) {
-        await guardLog(env, "emerald_endround_blocked", msg, [L.k, "round " + rnd]);
-        await send2(env, "standings", msg, dry, out, "");
+        let image = "";
+        if (!ENDROUND_ZONES[L.k]) { await guardLog(env, "emerald_endround_blocked", msg, [L.k, "round " + rnd]); }
+        else {
+          try {
+            const erRows = rows.map((r) => ({ ...r, en: r.t })); // standingsRun rows carry the English name in `t`; the end-round helpers use `en`
+            const ar = await endroundArNames(env, erRows);
+            const form = await endroundForm(env, L.k, erRows);
+            const crest = new Map(); for (const r of erRows) crest.set(r.en, await endroundCrest(env, L.k, r));
+            image = await emeraldEndroundCard(env, { lg: L.k, lgAr: L.ar, zone: tb.zone, rnd, payload: endroundPayload(L.k, rnd, erRows, ar, form, crest, ENDROUND_ZONES[L.k]) });
+            if (!dry) { image = await firstGoodImage([image]); if (!image) throw new Error("firstGoodImage-empty"); }
+          } catch (e) { await guardLog(env, "emerald_endround_fail", msg, [L.k, "round " + rnd, String(e && e.message || e).slice(0, 80)]); image = ""; }
+        }
+        await send2(env, "standings", msg, dry, out, image);
       } else {
         const it = (await resolveCheap(rows.map((r, i) => `${i + 1}. ${tr(r.t)} - ${pts(r.p)}`).join("\n"), env)).split("\n");
         const IL = []; xl(IL, `${L.ar}${tb.zone ? ` - المجموعة ${tb.zone}` : ""} - الجولة ${rnd}`, 44, "FFFFFF", "north", 0, 208);
@@ -5854,6 +5961,13 @@ async function t2Standings(env, C) { // -> {rows, sig, psig, n} with clean Arabi
 
 // last-5 league form (domestic leagues only): ESPN team schedule (league games only, one request per team), cached in KV t2form:<lg>
 // {teamId: {n: completed games, f: "WDLWW" newest first, t}}. A cached entry is valid only while n === the team's games played in the table.
+// 2026-11-24 (end-round wiring): the schedule returns EVERY tournament in the league — for arg.1 that is
+// Apertura (16) + Clausura (16) + playoffs (1) = 33, so n NEVER equalled P=16 and ARG form never
+// validated. The events carry no season slug, but they DO carry seasonType.name ("Torneo Clausura"
+// vs "Clausura - Round of 16" vs "Torneo Apertura", verified live 24 Nov). Completed events are
+// grouped by regular-season tournament (playoff-ish names excluded) and only the LATEST tournament
+// counts (largest group, tie-break latest date); when no seasonType info exists at all, the old
+// all-completed behaviour is kept, so T2 leagues are unaffected.
 async function t2Form(env, C, T, o = {}) {
   if (C.uefa) return { fetched: 0, bad: [] };
   const key = `t2form:${C.lg}`, cache = JSON.parse((await env.STATE.get(key)) || "{}"), max = o.max ?? 20;
@@ -5866,13 +5980,23 @@ async function t2Form(env, C, T, o = {}) {
         const me = (c.competitors || []).find((x) => String(x.team?.id) === r.id), op = (c.competitors || []).find((x) => String(x.team?.id) !== r.id); if (!me || !op) return null;
         const sc = (x) => Number(typeof x.score === "object" ? x.score?.value ?? x.score?.displayValue : x.score);
         const a = sc(me), b = sc(op); const g = Number.isFinite(a) && Number.isFinite(b) ? (a > b ? "W" : a < b ? "L" : "D") : me.winner ? "W" : op.winner ? "L" : "D";
-        return { t: Date.parse(e.date), g }; }).filter(Boolean).sort((x, y) => y.t - x.t);
-      cache[r.id] = { n: res.length, f: res.slice(0, 5).map((x) => x.g).join(""), t: Date.now() };
+        return { t: Date.parse(e.date), g, s: e.seasonType?.name || "" }; }).filter(Boolean).sort((x, y) => y.t - x.t);
+      const leagueRes = t2LeagueGames(res); // latest regular-season tournament only (see header comment)
+      cache[r.id] = { n: leagueRes.length, f: leagueRes.slice(0, 5).map((x) => x.g).join(""), t: Date.now() };
     } catch {} }));
   if (fetched) await env.STATE.put(key, JSON.stringify(cache), { expirationTtl: 86400 * 60 });
   const bad = T.rows.filter((r) => !cache[r.id] || cache[r.id].n !== r.P).map((r) => r.en);
   T.form = Object.fromEntries(T.rows.filter((r) => cache[r.id] && cache[r.id].n === r.P).map((r) => [r.id, cache[r.id].f])); // never show a form that disagrees with the table
   return { fetched, bad };
+}
+
+function t2LeagueGames(res) { // pure: completed schedule events (newest-first, {t, g, s: seasonType.name}) -> the current tournament's league games only. Groups by regular-season tournament name, drops playoff-ish tournaments, keeps the largest group (tie-break: latest game). No seasonType info at all -> return all events (old behaviour).
+  if (!res.length || !res.some((x) => x.s)) return res;
+  const PLAYOFF = /round of|quarter|semifinal|final|playoff/i;
+  const groups = new Map();
+  for (const x of res) { if (PLAYOFF.test(x.s || "")) continue; const g = groups.get(x.s) || []; g.push(x); groups.set(x.s, g); }
+  if (!groups.size) return res;
+  return [...groups.values()].sort((a, b) => b.length - a.length || b[0].t - a[0].t)[0];
 }
 
 function t2Layers(C, T, kind) { // -> Cloudinary layer list for base kahwa_br/t2_<key>
@@ -5945,13 +6069,17 @@ function t2Caption(C, T, kind) {
 }
 
 async function t2Publish(env, C, T, kind, dry, out, why, sim = false, now = Date.now()) { // sim: dry publish but keep state (tests)
-  if (EMERALD_ON(env)) { // 2026-11-24: the table-v2 card is a legacy-base card (kahwa_br/t2_<key>) — BLOCKED in emerald mode; the round still posts TEXT-ONLY, history still marked so the round is not retried, no story
-    await guardLog(env, "emerald_endround_blocked", "", [C.lg, kind, "round " + T.n]);
+  if (EMERALD_ON(env)) { // 2026-11-24 end-round card: the table body is rendered by POST /render-table and composited over the static emerald end-round base (emeraldEndroundCard). On ANY failure the card fails LOUDLY (guardLog emerald_endround_fail + text-only post) — NEVER the legacy t2 base. History is still marked so the round is not retried; no story in emerald mode.
     const msg = await resolveCheap(t2Caption(C, T, kind), env);
+    let image = "";
+    try {
+      image = await emeraldEndroundCard(env, { lg: C.lg, lgAr: C.ar, zone: "", rnd: T.n, payload: await endroundPayloadFromT2(env, C, T) });
+      if (!dry) { image = await firstGoodImage([image]); if (!image) throw new Error("firstGoodImage-empty"); }
+    } catch (e) { await guardLog(env, "emerald_endround_fail", msg, [C.lg, kind, "round " + T.n, String(e && e.message || e).slice(0, 80)]); image = ""; }
     const n0 = out.length;
-    FP_SUB = kind + ":" + C.lg; try { await send2(env, "table2", msg, dry, out, ""); } finally { FP_SUB = ""; }
+    FP_SUB = kind + ":" + C.lg; try { await send2(env, "table2", msg, dry, out, image); } finally { FP_SUB = ""; }
     if (out.length === n0) { out.push({ lg: C.lg, kind, skip: "send2 refused (banned word or daily cap)" }); return false; }
-    Object.assign(out[out.length - 1], { lg: C.lg, t2kind: kind, why, story: "", round: T.n, emerald_endround_blocked: true });
+    Object.assign(out[out.length - 1], { lg: C.lg, t2kind: kind, why, story: "", round: T.n, emerald_endround: image ? "card" : "text-only" });
     if (!dry || sim) {
       const hist = JSON.parse((await env.STATE.get(`t2hist:${C.lg}`)) || "[]"); hist.unshift({ t: now, sig: T.sig, psig: T.psig, n: T.n, kind });
       await env.STATE.put(`t2hist:${C.lg}`, JSON.stringify(hist.slice(0, 12)), { expirationTtl: 86400 * 300 });
@@ -6735,14 +6863,18 @@ async function scorersCapture(env, lg) { // renders the scorers card without pos
 }
 // table v2 "round" post replaced by an album (table + scorers); returns true when queued/published
 async function t2RoundAlbum(env, C, T, kind, dry, out, why, F, now) {
-  if (EMERALD_ON(env)) { // 2026-11-24: the after-round album IS the legacy table card — BLOCKED in emerald mode; the round still posts TEXT-ONLY (same caption), history marked (album: 0), no album queued, no story
-    await guardLog(env, "emerald_endround_blocked", "", [C.lg, kind, "round " + T.n]);
+  if (EMERALD_ON(env)) { // 2026-11-24 end-round card: the table body is rendered by POST /render-table and composited over the static emerald end-round base (emeraldEndroundCard). On ANY failure the card fails LOUDLY (guardLog emerald_endround_fail + text-only post) — NEVER the legacy table card. History marked (album: 0), no album queued, no story.
     let msg = await resolveCheap(t2Caption(C, T, kind), env);
     if (isBanned(msg)) { out.push({ lg: C.lg, skip: "banned" }); return false; }
+    let image = "";
+    try {
+      image = await emeraldEndroundCard(env, { lg: C.lg, lgAr: C.ar, zone: "", rnd: T.n, payload: await endroundPayloadFromT2(env, C, T) });
+      if (!dry) { image = await firstGoodImage([image]); if (!image) throw new Error("firstGoodImage-empty"); }
+    } catch (e) { await guardLog(env, "emerald_endround_fail", msg, [C.lg, kind, "round " + T.n, String(e && e.message || e).slice(0, 80)]); image = ""; }
     const n0 = out.length;
-    FP_SUB = kind + ":" + C.lg; try { await send2(env, "table2", msg, dry, out, ""); } finally { FP_SUB = ""; }
+    FP_SUB = kind + ":" + C.lg; try { await send2(env, "table2", msg, dry, out, image); } finally { FP_SUB = ""; }
     if (out.length === n0) { out.push({ lg: C.lg, kind, skip: "send2 refused (banned word or daily cap)" }); return false; }
-    Object.assign(out[out.length - 1], { lg: C.lg, kind: "round_album", why, emerald_endround_blocked: true, message: msg });
+    Object.assign(out[out.length - 1], { lg: C.lg, kind: "round_album", why, emerald_endround: image ? "card" : "text-only", message: msg });
     if (!dry) {
       const hist = JSON.parse((await env.STATE.get(`t2hist:${C.lg}`)) || "[]"); hist.unshift({ t: now, sig: T.sig, psig: T.psig, n: T.n, kind, album: 0 });
       await env.STATE.put(`t2hist:${C.lg}`, JSON.stringify(hist.slice(0, 12)), { expirationTtl: 86400 * 300 });
@@ -7464,7 +7596,7 @@ async function fpReport(env) {
 
 export const setReach = (v) => { REACH_ON = !!v; };
 export const setAfViaRelay = (v) => { AF_VIA_RELAY = !!v; }; // test hook for the AF relay flip (2026-11-21) — live flip is the AF_VIA_RELAY const (flipped true 2026-11-23)
-export { tgNorm, tgChoose, tgRetag, tgSplit, tgIndex, tagsValidate, tagsSelftest, tagsLoad, tagsRoute, tagsState, tagsReset, tagsSet, TAGS_SEED, TG_LATIN_ALLOW, kvbReset, hasBait, reachClean, kvFlush, guardFlush, guardLog, foRecord, foEvaluate, kvCacheClear, KV_LIMITS, KV_GW_RESERVE, CAF_LG, CAF_LG_NAMES, CAF_LOGO_KEYS, CAF_OFFICIAL, cafEmbL, cafMarkL, cafLayerId, cxLogoL, xl, xurlBig, csz, CARD_AR_F, CARD_COMP_F, isTopTeam, isTopMatch, isPopTeam, topLine, popular, leagueAr, capUndo, fpPlan, fpMegaFrom, fpFlush, fpNote, fpDaily, fpReport, fpQuiet, fpAlign, fpIsNU, FP, TOP_RE, send2, publishAlbum, albDrain, albQueue, holdUntil, capAllowed, dayCap, threeClockOk, luKey, t2RoundAlbum, scorersCapture, dzHM, asList, crestFor, crestMatch, crestList, crestFotmob, fmBadgeId, FM_BADGE_SEED, cardCrests, crestLayers, NAT_ISO, sha16, claimOnce, claimMany, unclaim, unclaimAll, evKey, evGoalMinKey, evMinKey, minScorerKey, claimMinKeys, zernioFind, ytRun, fixturesRun, onThisDayRun, spHandle, spDecide, spFresh, postStory, storyDrain, ftStar, playerPk, ppLayers, portraitFor, getLastSc, SP, spDO, isBanned, uaeOk, uaeLive, wrapState, kcHandle, kvUsage, KV_ONLY, _setBanUae, run, bufferPost, bufferPost0, zernioPost, woopPost, shapelessPost, hermosoPost, classifyFbErr, pubHealth, cxSetBudget, cxFmCrest, cupsTick, cxActive, cxGroupTick, cxRoundTick, cxFinalTick, cxFinalPost, cxRoundTies, cxMatchCard, cxMatchLayers, cxStandings, cxCards, cxGroupLayers, cxChain, cxNames, cxWikiBoxes, cxClinched, cxCrestPrep, cxPrep, cxComps, CX_GROUPS, CX_ROUNDS, CX_FINALS, CUPS_WIN, bracketRun, cupDay, cupRun, cupNote, cupSide, roundAr, table2Tick, standingsRun, stRoundGate, stTableSig, t2Form, t2Standings, t2Layers, t2Render, t2Caption, T2_COMPS, teamKey, playerKey, toArabic, HT_RESUME_LINE, resolve, resolveCheap, EMERALD_ON, emeraldCardUrl, emeraldStatsCardUrl, emeraldFixtureCard, emeraldLineupLayers, emeraldLineupsUrl, cardImageFor, xurlSplit, cardUrl, firstGoodImage, scorersBlock, espnScorersFallback, fotmobScorersByTeams, verifyFeedGoal, verifyGoalDecide, verifyFtDecide, verifyFeedFt, verifyAfGoal, afGoalDecide, afFindFixture, afLeagueForFm, afTeamMatch, afFetch, afFixtures, feedLeagueKey, fmFindMatch, fmClock, goalMin, parseScore, fmScorersFrom, tr, pl, teamLookup, playerLookup, guardText, guardImageUrl, translitName, phonOK, resolveNames, isBadScorer, tagify, bigTeam, coachOf, badCoachName, groupedLines, POSRANK, POSGRP_AR, koDtLine, espnStatsFor, statsCardUrl, statsScorerLayout, fifaRankingFetch, fifaRankingFetchFifa, fifaRankingFetchWiki, fifaIsoDate, fotmobReferee, refereeLine, fmStartedSet, FM_LG, fmMatchLeagues, fmLgKey, fmLiveRecs, fmFinishedRecs, fmKoEvent, FM_FT_ONLY, rankingCardUrl, rankingCaption, rankingTick, rankingSeed, fifaRowAr, fifaDateStr, kickoffTick, koDecide, koGatePass, logTickSkips, lineupKoWatch, gateDropReason, koCaption, koFetchDay, t2Day, espnEvents, fotmobDay, fotmobEvents, koKey, koSharedKey, koPublish, fmLineupsFrom, fmLineupsByTeams, lineupRun, mustCoverTick, mcPublish, mcGoalKey, postedGoalMinutes, mcGoalScore, mcWrite, mcGet, mcDay, concacafImportantNow, isSauDomestic, sauImportantMatch, isBraDomestic, braImportantMatch, isArgDomestic, argImportantMatch, isEgyDomestic, egyImportantMatch, isNewLeagueCup, isCupFinal, cupFinalRound, isEgyBig, isBraBig, isArgBig, isAlgBig7, isSauBig, LG_EN, makeAccept, extractFbPostId, bumpOkDay, foPost, manualFtTick, manualRound, AMPUTEE_WC, cleanTeamAr, LR, feedJob, feedSplitTick, feedSelfUrl, feedCallSelf, feedHasTransport, feedWatchdogStale, feedAuthOk, FEED_SPLIT_STALE_MS, FEED_SPLIT_TIMEOUT_MS };
+export { tgNorm, tgChoose, tgRetag, tgSplit, tgIndex, tagsValidate, tagsSelftest, tagsLoad, tagsRoute, tagsState, tagsReset, tagsSet, TAGS_SEED, TG_LATIN_ALLOW, kvbReset, hasBait, reachClean, kvFlush, guardFlush, guardLog, foRecord, foEvaluate, kvCacheClear, KV_LIMITS, KV_GW_RESERVE, CAF_LG, CAF_LG_NAMES, CAF_LOGO_KEYS, CAF_OFFICIAL, cafEmbL, cafMarkL, cafLayerId, cxLogoL, xl, xurlBig, csz, CARD_AR_F, CARD_COMP_F, isTopTeam, isTopMatch, isPopTeam, topLine, popular, leagueAr, capUndo, fpPlan, fpMegaFrom, fpFlush, fpNote, fpDaily, fpReport, fpQuiet, fpAlign, fpIsNU, FP, TOP_RE, send2, publishAlbum, albDrain, albQueue, holdUntil, capAllowed, dayCap, threeClockOk, luKey, t2Publish, t2RoundAlbum, scorersCapture, dzHM, asList, crestFor, crestMatch, crestList, crestFotmob, fmBadgeId, FM_BADGE_SEED, cardCrests, crestLayers, NAT_ISO, sha16, claimOnce, claimMany, unclaim, unclaimAll, evKey, evGoalMinKey, evMinKey, minScorerKey, claimMinKeys, zernioFind, ytRun, fixturesRun, onThisDayRun, spHandle, spDecide, spFresh, postStory, storyDrain, ftStar, playerPk, ppLayers, portraitFor, getLastSc, SP, spDO, isBanned, uaeOk, uaeLive, wrapState, kcHandle, kvUsage, KV_ONLY, _setBanUae, run, bufferPost, bufferPost0, zernioPost, woopPost, shapelessPost, hermosoPost, classifyFbErr, pubHealth, cxSetBudget, cxFmCrest, cupsTick, cxActive, cxGroupTick, cxRoundTick, cxFinalTick, cxFinalPost, cxRoundTies, cxMatchCard, cxMatchLayers, cxStandings, cxCards, cxGroupLayers, cxChain, cxNames, cxWikiBoxes, cxClinched, cxCrestPrep, cxPrep, cxComps, CX_GROUPS, CX_ROUNDS, CX_FINALS, CUPS_WIN, bracketRun, cupDay, cupRun, cupNote, cupSide, roundAr, table2Tick, standingsRun, stRoundGate, stTableSig, t2Form, t2Standings, t2Layers, t2Render, t2Caption, T2_COMPS, teamKey, playerKey, toArabic, HT_RESUME_LINE, resolve, resolveCheap, EMERALD_ON, emeraldCardUrl, emeraldStatsCardUrl, emeraldFixtureCard, emeraldLineupLayers, emeraldLineupsUrl, emeraldEndroundCard, endroundZonesFromNotes, endroundPayload, endroundPayloadFromT2, endroundArNames, endroundForm, endroundCrest, t2LeagueGames, ENDROUND_RENDER_URL, ENDROUND_ZONES, ENDROUND_BASE, cardImageFor, xurlSplit, cardUrl, firstGoodImage, scorersBlock, espnScorersFallback, fotmobScorersByTeams, verifyFeedGoal, verifyGoalDecide, verifyFtDecide, verifyFeedFt, verifyAfGoal, afGoalDecide, afFindFixture, afLeagueForFm, afTeamMatch, afFetch, afFixtures, feedLeagueKey, fmFindMatch, fmClock, goalMin, parseScore, fmScorersFrom, tr, pl, teamLookup, playerLookup, guardText, guardImageUrl, translitName, phonOK, resolveNames, isBadScorer, tagify, bigTeam, coachOf, badCoachName, groupedLines, POSRANK, POSGRP_AR, koDtLine, espnStatsFor, statsCardUrl, statsScorerLayout, fifaRankingFetch, fifaRankingFetchFifa, fifaRankingFetchWiki, fifaIsoDate, fotmobReferee, refereeLine, fmStartedSet, FM_LG, fmMatchLeagues, fmLgKey, fmLiveRecs, fmFinishedRecs, fmKoEvent, FM_FT_ONLY, rankingCardUrl, rankingCaption, rankingTick, rankingSeed, fifaRowAr, fifaDateStr, kickoffTick, koDecide, koGatePass, logTickSkips, lineupKoWatch, gateDropReason, koCaption, koFetchDay, t2Day, espnEvents, fotmobDay, fotmobEvents, koKey, koSharedKey, koPublish, fmLineupsFrom, fmLineupsByTeams, lineupRun, mustCoverTick, mcPublish, mcGoalKey, postedGoalMinutes, mcGoalScore, mcWrite, mcGet, mcDay, concacafImportantNow, isSauDomestic, sauImportantMatch, isBraDomestic, braImportantMatch, isArgDomestic, argImportantMatch, isEgyDomestic, egyImportantMatch, isNewLeagueCup, isCupFinal, cupFinalRound, isEgyBig, isBraBig, isArgBig, isAlgBig7, isSauBig, LG_EN, makeAccept, extractFbPostId, bumpOkDay, foPost, manualFtTick, manualRound, AMPUTEE_WC, cleanTeamAr, LR, feedJob, feedSplitTick, feedSelfUrl, feedCallSelf, feedHasTransport, feedWatchdogStale, feedAuthOk, FEED_SPLIT_STALE_MS, FEED_SPLIT_TIMEOUT_MS };
 export const getCard = () => CARD;
 export const setClaimCrit = (v) => { CLAIM_CRIT = !!v; };
 export const getKvLvl = () => KV_LVL;
