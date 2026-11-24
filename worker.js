@@ -574,8 +574,12 @@ function fmScorersFrom(det, sc, posted) { // same shape as espnScorersFallback {
   if (!lines.length) return null;
   return { blk: `\n\n⚽ الأهداف:\n${lines.join("\n")}`, home: per[sc.home] || [], away: per[sc.away] || [] };
 }
-function fmStatsFrom(det) { // same shape as espnStatsFor {home, away} with string fields; FirstHalf preferred (All is identical at HT)
-  const per = det?.content?.stats?.Periods?.FirstHalf ?? det?.content?.stats?.Periods?.All;
+function fmStatsFrom(det, kind) { // same shape as espnStatsFor {home, away} with string fields + internal _period ("All"|"FirstHalf") — callers MUST strip _period before the stats reach a renderer. 2026-11-24 (Real Madrid 5-1 PSV FT card carried HT stats): the period is a function of the match state — FT (kind==="ft") OR a finished match reads Periods.All ONLY (never FirstHalf, never SecondHalf alone, never FirstHalf+SecondHalf — possession is a percentage); HT/live reads FirstHalf ?? All (identical at HT).
+  const P = det?.content?.stats?.Periods || {};
+  const finished = !!det?.header?.status?.finished;
+  const wantAll = kind === "ft" || finished;
+  const per = wantAll ? P.All : (P.FirstHalf ?? P.All);
+  const period = wantAll ? "All" : (P.FirstHalf ? "FirstHalf" : "All");
   if (!per) return null;
   const items = (per.stats || []).flatMap((g) => g.stats || []);
   const find = (k) => items.find((x) => x && x.key === k && Array.isArray(x.stats) && typeof x.stats[0] === "number" && typeof x.stats[1] === "number");
@@ -586,7 +590,7 @@ function fmStatsFrom(det) { // same shape as espnStatsFor {home, away} with stri
   const passes = pa ? [String(pa.stats[0]), String(pa.stats[1])] : [String(ap.rawStats[0].total), String(ap.rawStats[1].total)];
   const pct = (r) => String(Math.round((r.value / r.total) * 100));
   const one = (i) => ({ poss: String(bp.stats[i]), shots: String(sh.stats[i]), onTarget: String(ot.stats[i]), passes: passes[i], passPct: pct(ap.rawStats[i]), corners: String(co.stats[i]) });
-  return { home: one(0), away: one(1) };
+  return { home: one(0), away: one(1), _period: period };
 }
 async function fotmobScorersByTeams(env, sc) { // FotMob scorers for ANY match (incl. friendlies — no ESPN league needed): find the match by team names + date, then matchDetails. 2026-11-17 (Momo: Malaysia-Yemen FT posted with NO scorers — the feed carried only 2 of 3 scorer names so scorersBlock fail-closed, and "International Friendly" is not in ESPN_FALLBACK_LG so the ESPN fallback returned null). FotMob covers every match; verified live on Malaysia-Yemen (id 6539353): Chin 6', Chin 58', Al-Sheraji 77'.
   try {
@@ -808,6 +812,55 @@ function verifyFtDecide(det, sc) { // PURE decision on fetched details (null = F
   const fh = goals.filter((g) => sideK(g) === homeK).length, fa = goals.filter((g) => sideK(g) === awayK).length;
   if (fh === hs && fa === as) return { v: "confirmed", why: "C3-final-score" };
   return { v: "contradicted", why: "P4-score-mismatch" };
+}
+// ===== FT stats period guard (2026-11-24, Real Madrid 5-1 PSV: the FT card rendered halftime stats — fmStatsFrom read Periods.FirstHalf unconditionally) =====
+// Pure guard: an FT stats card must be PROVEN full-time before it renders. On {ok:false} the caller
+// must NOT render stats — post the plain FT card (no stats rows) and guardLog "ft_stats_stale" with
+// the why + fmId; NEVER silently render the stale block, NEVER drop the FT post itself.
+// holdable=true means FotMob's All block has not landed yet (finished, 2nd-half goals exist, but All
+// is missing or identical to FirstHalf) — the caller may hold/retry, bounded to <=2 ticks, then degrade.
+function fmPeriodCounts(per) { // [shotsH, shotsA, onTH, onTA, cornersH, cornersA] | null — counting stats only (possession is a percentage, never compared for equality)
+  const items = (per?.stats || []).flatMap((g) => g.stats || []);
+  const get = (k) => { const x = items.find((s) => s && s.key === k && Array.isArray(s.stats) && typeof s.stats[0] === "number" && typeof s.stats[1] === "number"); return x ? [x.stats[0], x.stats[1]] : null; };
+  const sh = get("total_shots"), ot = get("ShotsOnTarget"), co = get("corners");
+  if (!sh || !ot || !co) return null;
+  return [sh[0], sh[1], ot[0], ot[1], co[0], co[1]];
+}
+function fmSecondHalfGoals(det) { // true when FotMob lists a goal after minute 45 (a goal implies a 2nd-half shot on target, so All must exceed FirstHalf)
+  return (det?.content?.matchFacts?.events?.events || []).some((x) => x && x.type === "Goal" && (+x.time || 0) > 45);
+}
+function ftAllNotLanded(det) { // finished + 2nd-half goals exist, but the All block is missing (while a FirstHalf snapshot exists) or exactly equal to FirstHalf on all counting stats -> the snapshot predates the 2nd half. NO stats block at all (neither All nor FirstHalf) is NOT holdable: that match has no stats coverage, so holding would only delay the FT — degrade to the plain card at once.
+  if (!det?.header?.status?.finished) return false;
+  if (!fmSecondHalfGoals(det)) return false;
+  const P = det?.content?.stats?.Periods || {};
+  if (!P.All) return !!P.FirstHalf;
+  const a = fmPeriodCounts(P.All), f = fmPeriodCounts(P.FirstHalf);
+  if (!a || !f) return true;
+  return a.join(",") === f.join(",");
+}
+function verifyFtStats(det, st, kind) { // PURE: {ok:true} | {ok:false, why, holdable?} — st is the fmStatsFrom/espnStatsFor result (carries internal _period); det is the SAME fmDetails object the FT verification already fetched (no extra HTTP). ESPN-branch stats carry no _period and no det: they are cumulative by construction and pass unchecked.
+  if (kind === "ft") {
+    if (!st) return { ok: false, why: "FT-stats-missing", holdable: ftAllNotLanded(det) };
+    if (st._period && st._period !== "All") return { ok: false, why: "FT-stats-not-All", holdable: ftAllNotLanded(det) };
+    if (!st._period) return { ok: true }; // ESPN branch (no _period): cumulative by construction
+    if (!det) return { ok: true }; // fm stats without a det to cross-check (cannot happen via espnStatsFor — a null det returns null stats)
+    if (!det?.header?.status?.finished) return { ok: false, why: "FT-stats-not-finished" };
+    if (ftAllNotLanded(det)) return { ok: false, why: "FT-stats-stale-vs-FirstHalf", holdable: true };
+    return { ok: true };
+  }
+  if (!st) return { ok: false, why: "HT-stats-missing" };
+  if (!st._period) return { ok: true }; // ESPN branch (no _period): live totals, correct at HT
+  if (st._period === "FirstHalf") return { ok: true };
+  if (st._period === "All") { const P = det?.content?.stats?.Periods || {}; if (!det || !P.FirstHalf) return { ok: true }; return { ok: false, why: "HT-stats-not-FirstHalf" }; } // All is accepted for HT only when FirstHalf is absent (All == FirstHalf at HT)
+  return { ok: false, why: "HT-stats-not-FirstHalf" };
+}
+async function ftStatsHold(env, fmId) { // bounded FT-stats hold counter: returns the attempt count (1-based); STATE down -> 99 (degrade to the plain card, never hold forever). TTL 30 min (the FT freshness window).
+  try {
+    const k = "ftstats_hold:" + fmId;
+    const n = (parseInt((await env.STATE.get(k)) || "0") || 0) + 1;
+    await env.STATE.put(k, String(n), { expirationTtl: 1800 });
+    return n;
+  } catch { return 99; }
 }
 async function verifyFeedFt(env, sc, actor) { // {v, why, mid} — FT verification, FAIL-CLOSED on unknown (an FT that cannot be verified does not post; a late correct FT beats an early wrong one). Returns the FotMob match id so the caller can use the canonical dedupe key.
   try {
@@ -1053,12 +1106,12 @@ async function espnScorersFallback(env, sc, posted) {
 // stats ride on the FT/HT card itself). Reads the ESPN summary boxscore (live totals, final at the whistle —
 // no official Opta revision window exists, so no wait) and returns the 6 stats per team, or null (fail-closed
 // -> the caller keeps the standard FT/HT card). One fetch per FT/HT post; no KV cache (HT != FT numbers).
-async function espnStatsFor(env, sc) {
+async function espnStatsFor(env, sc, kind) {
   const lg = ESPN_FALLBACK_LG(sc.league); if (!lg) return null;
   const evs = await espnEvents(env, lg, ymd(new Date()));
   const e = (evs || []).find((x) => teamKey(x.home || "").k === teamKey(sc.home).k && teamKey(x.away || "").k === teamKey(sc.away).k) || (evs || []).find((x) => teamKey(x.home || "").k === teamKey(sc.away).k && teamKey(x.away || "").k === teamKey(sc.home).k);
   if (!e) return null;
-  if (String(e.id).startsWith("fm")) { const det = await fmDetails(env, String(e.id).slice(2)); return det ? fmStatsFrom(det) : null; } // FotMob id IS the FotMob match id: HT stats from matchDetails
+  if (String(e.id).startsWith("fm")) { const det = await fmDetails(env, String(e.id).slice(2)); return det ? fmStatsFrom(det, kind) : null; } // FotMob id IS the FotMob match id: HT stats from matchDetails — kind threads through so an FT reads Periods.All (2026-11-24 stale-stats fix)
   const j = await (await fetch(`https://site.api.espn.com/apis/site/v2/sports/soccer/${lg}/summary?event=${e.id}`, EH)).json();
   const teams = (j.boxscore || {}).teams || [];
   const one = (t) => {
@@ -2569,7 +2622,7 @@ async function run__0(env, dry = false) {
       let image = `${env.SELF_URL || "https://kahwa-goalbot.monobb558.workers.dev"}/img/${kind}.jpg`;
       if (card) { for (const k of ["home", "away", "sub", "hsc", "asc"]) if (card[k]) card[k] = (await resolve(card[k], env)).replace(/^#/, ""); if (!dry || env.CREST_DRY === "true") await cardCrests(env, card, actor);
         let merged = null; // 2026-11-21 item 56b (Momo: stats INSIDE the FT card — the 16 Nov "FT always standard, merged is HT-only" premise is REVERSED): merged stats card on HT and FT; never a separate stats post
-        if ((kind === "ht" || kind === "ft") && card.hcr && card.acr && card.lgEn) { try { const st = await espnStatsFor(env, { home: card.homeEn, away: card.awayEn, league: card.lgEn, hs: card.hs, as: card.as }); if (st) { card.stats = st; merged = statsCardUrl(kind, card); } } catch {} }
+        if ((kind === "ht" || kind === "ft") && card.hcr && card.acr && card.lgEn) { try { const st = await espnStatsFor(env, { home: card.homeEn, away: card.awayEn, league: card.lgEn, hs: card.hs, as: card.as }, kind); const smid = ftMid || htMid; const sdet = smid ? await fmDetails(env, smid) : null; const sg = verifyFtStats(sdet, st, kind); if (sg.ok && st) { const { _period, ...clean } = st; card.stats = clean; merged = statsCardUrl(kind, card); } else if (kind === "ft") { await guardLog(env, "ft_stats_stale", ar, [actor, sg.why, smid ? "fm" + smid : ""]); if (sg.holdable && !dry) { const hn = await ftStatsHold(env, smid || (card.homeEn + "|" + card.awayEn)); if (hn <= 2) { await capUndo(env); blockedAny = true; continue; } await guardLog(env, "ft_stats_stale", ar, [actor, "held_2ticks_degraded", smid ? "fm" + smid : ""]); } } } catch {} } // 2026-11-24 (stale FT stats): guard rejects a non-All / stale FT block — the plain FT card posts (score/scorers verified, stats dropped), never a stale stats card; a not-yet-landed All block holds the high-water mark (blockedAny) for <=2 ticks, then degrades to plain. _period is stripped before any renderer sees the stats. (HT: a failed guard degrades silently to the plain card, as before — no ft_stats_stale log.)
         image = await cardImageFor(env, kind, card, actor, dry, merged, ar); } // 2026-11-24 emerald swap: cardImageFor owns the flip + loud-fail (legacy chain byte-identical when CARD_TEMPLATE=legacy)
       CLAIM_CRIT = !!top; // KV guard v2: TOP events still go out if every dedupe store is down
       let evK = "", evgK = [], skK = ""; // 2026-11-17 v78: retain the shared KO key so a failed post can release it; v81: evgK is now the ARRAY of minute keys (exact ±1) from claimMinKeys
@@ -5332,7 +5385,7 @@ async function mcPublish(env, ar, kind, top, ev, claimKey, dry, cardObj) { // ca
       for (const k of ["home", "away", "sub", "hsc", "asc"]) if (card[k]) card[k] = (await resolve(card[k], env)).replace(/^#/, "");
       if (!dry || env.CREST_DRY === "true") await cardCrests(env, card, "espn");
       let merged = null; // 2026-11-21 item 56b: merged stats card restored on FT on this path too (FotMob/must-cover — the feed path alone would leave every FotMob FT on the standard card); HT unchanged here (standard card, as before — the merged HT card lives on the feed path only)
-      if (kind === "ft" && card.hcr && card.acr && card.lgEn) { try { const st = await espnStatsFor(env, { home: card.homeEn, away: card.awayEn, league: card.lgEn, hs: card.hs, as: card.as }); if (st) { card.stats = st; merged = statsCardUrl(kind, card); } } catch {} }
+      if (kind === "ft" && card.hcr && card.acr && card.lgEn) { try { const st = await espnStatsFor(env, { home: card.homeEn, away: card.awayEn, league: card.lgEn, hs: card.hs, as: card.as }, "ft"); const mfmId = ev && String(ev.id || "").startsWith("fm") ? String(ev.id).slice(2) : null; const mdet = mfmId ? await fmDetails(env, mfmId) : null; const mg = verifyFtStats(mdet, st, "ft"); if (mg.ok && st) { const { _period, ...clean } = st; card.stats = clean; merged = statsCardUrl(kind, card); } else { await guardLog(env, "ft_stats_stale", ar, ["mustcover", mg.why, mfmId ? "fm" + mfmId : ""]); if (mg.holdable && !dry && mfmId) { const hn = await ftStatsHold(env, mfmId); if (hn <= 2) return false; await guardLog(env, "ft_stats_stale", ar, ["mustcover", "held_2ticks_degraded", "fm" + mfmId]); } } } catch {} } // 2026-11-24 (stale FT stats): same guard as the feed path — a stale FT block degrades to the plain FT card (never rendered, never drops the post); a not-yet-landed All block returns false so the next tick retries (bounded <=2 ticks, then plain). _period stripped before render.
       image = await cardImageFor(env, kind, card, "mustcover", dry, merged, ar); // 2026-11-24 emerald swap (cardImageFor owns the flip + loud-fail; merged stats on FT only, as before)
     }
   } catch {}
@@ -8136,7 +8189,7 @@ async function fpReport(env) {
 
 export const setReach = (v) => { REACH_ON = !!v; };
 export const setAfViaRelay = (v) => { AF_VIA_RELAY = !!v; }; // test hook for the AF relay flip (2026-11-21) — live flip is the AF_VIA_RELAY const (flipped true 2026-11-23)
-export { tgNorm, tgChoose, tgRetag, tgSplit, tgIndex, tagsValidate, tagsSelftest, tagsLoad, tagsRoute, tagsState, tagsReset, tagsSet, TAGS_SEED, TG_LATIN_ALLOW, kvbReset, hasBait, reachClean, kvFlush, guardFlush, guardLog, foRecord, foEvaluate, kvCacheClear, KV_LIMITS, KV_GW_RESERVE, CAF_LG, CAF_LG_NAMES, CAF_LOGO_KEYS, CAF_OFFICIAL, cafEmbL, cafMarkL, cafLayerId, cxLogoL, xl, xurlBig, csz, CARD_AR_F, CARD_COMP_F, isTopTeam, isTopMatch, isPopTeam, topLine, popular, leagueAr, capUndo, fpPlan, fpMegaFrom, fpFlush, fpNote, fpDaily, fpReport, fpQuiet, fpAlign, fpIsNU, FP, TOP_RE, send2, publishAlbum, albDrain, albQueue, holdUntil, capAllowed, dayCap, threeClockOk, luKey, t2Publish, t2RoundAlbum, scorersCapture, dzHM, asList, crestFor, crestMatch, crestList, crestFotmob, fmBadgeId, FM_BADGE_SEED, cardCrests, crestLayers, NAT_ISO, sha16, claimOnce, claimMany, unclaim, unclaimAll, evKey, evGoalMinKey, evMinKey, minScorerKey, claimMinKeys, zernioFind, ytRun, fixturesRun, onThisDayRun, spHandle, spDecide, spFresh, postStory, storyDrain, ftStar, playerPk, ppLayers, portraitFor, getLastSc, SP, spDO, isBanned, uaeOk, uaeLive, wrapState, kcHandle, kvUsage, KV_ONLY, _setBanUae, run, bufferPost, bufferPost0, zernioPost, woopPost, shapelessPost, hermosoPost, classifyFbErr, pubHealth, cxSetBudget, cxFmCrest, cupsTick, cxActive, cxGroupTick, cxRoundTick, cxFinalTick, cxFinalPost, cxRoundTies, cxMatchCard, cxMatchLayers, cxStandings, cxCards, cxGroupLayers, cxChain, cxNames, cxWikiBoxes, cxClinched, cxCrestPrep, cxPrep, cxComps, CX_GROUPS, CX_ROUNDS, CX_FINALS, CUPS_WIN, bracketRun, cupDay, cupRun, cupNote, cupSide, roundAr, table2Tick, standingsRun, stRoundGate, stTableSig, t2Form, t2Standings, t2Layers, t2Render, t2Caption, T2_COMPS, teamKey, playerKey, toArabic, HT_RESUME_LINE, resolve, resolveCheap, EMERALD_ON, emeraldCardUrl, emeraldStatsCardUrl, emeraldFixtureCard, emeraldLineupLayers, emeraldLineupsUrl, emeraldEndroundCard, endroundZonesFromNotes, endroundPayload, endroundPayloadFromT2, endroundArNames, endroundForm, endroundCrest, t2LeagueGames, ENDROUND_RENDER_URL, ENDROUND_ZONES, ENDROUND_BASE, cardImageFor, xurlSplit, cardUrl, firstGoodImage, scorersBlock, espnScorersFallback, fotmobScorersByTeams, verifyFeedGoal, verifyEspnGoal, feedGoalMark, verifyGoalDecide, verifyFtDecide, verifyFeedFt, verifyAfGoal, afGoalDecide, afFindFixture, afLeagueForFm, afTeamMatch, afFetch, afFixtures, feedLeagueKey, fmFindMatch, fmClock, goalMin, parseScore, fmScorersFrom, tr, pl, teamLookup, playerLookup, guardText, guardImageUrl, translitName, phonOK, resolveNames, isBadScorer, tagify, bigTeam, coachOf, badCoachName, groupedLines, POSRANK, POSGRP_AR, koDtLine, espnStatsFor, statsCardUrl, statsScorerLayout, fifaRankingFetch, fifaRankingFetchFifa, fifaRankingFetchWiki, fifaIsoDate, fotmobReferee, refereeLine, fmStartedSet, FM_LG, fmMatchLeagues, fmLgKey, fmLiveRecs, fmFinishedRecs, fmKoEvent, FM_FT_ONLY, rankingCardUrl, rankingCaption, rankingTick, rankingSeed, fifaRowAr, fifaDateStr, kickoffTick, koDecide, koGatePass, logTickSkips, lineupKoWatch, gateDropReason, koCaption, koFetchDay, t2Day, espnEvents, fotmobDay, fotmobEvents, koKey, koSharedKey, koPublish, fmLineupsFrom, fmLineupsByTeams, lineupRun, mustCoverTick, mcPublish, mcGoalKey, mcRedKey, isRedCard, isSecondYellow, postedGoalMinutes, mcGoalScore, mcWrite, mcGet, mcDay, concacafImportantNow, isSauDomestic, sauImportantMatch, isBraDomestic, braImportantMatch, isArgDomestic, argImportantMatch, isEgyDomestic, egyImportantMatch, isNewLeagueCup, isCupFinal, cupFinalRound, isEgyBig, isBraBig, isArgBig, isAlgBig7, isSauBig, LG_EN, makeAccept, extractFbPostId, bumpOkDay, foPost, manualFtTick, manualRound, AMPUTEE_WC, NBA_AR, NBA_CARD_SUMMARY, NBA_CARD_MATCH, nbaFetchDay, nbaPhase, nbaSummaryTick, nbaGameTick, nbaCardUrl, nbaParseEvent, nbaSummaryCaption, nbaGameCaption, nbaSeriesLine, cleanTeamAr, LR, feedJob, feedSplitTick, feedSelfUrl, feedCallSelf, feedHasTransport, feedWatchdogStale, feedAuthOk, FEED_SPLIT_STALE_MS, FEED_SPLIT_TIMEOUT_MS };
+export { tgNorm, tgChoose, tgRetag, tgSplit, tgIndex, tagsValidate, tagsSelftest, tagsLoad, tagsRoute, tagsState, tagsReset, tagsSet, TAGS_SEED, TG_LATIN_ALLOW, kvbReset, hasBait, reachClean, kvFlush, guardFlush, guardLog, foRecord, foEvaluate, kvCacheClear, KV_LIMITS, KV_GW_RESERVE, CAF_LG, CAF_LG_NAMES, CAF_LOGO_KEYS, CAF_OFFICIAL, cafEmbL, cafMarkL, cafLayerId, cxLogoL, xl, xurlBig, csz, CARD_AR_F, CARD_COMP_F, isTopTeam, isTopMatch, isPopTeam, topLine, popular, leagueAr, capUndo, fpPlan, fpMegaFrom, fpFlush, fpNote, fpDaily, fpReport, fpQuiet, fpAlign, fpIsNU, FP, TOP_RE, send2, publishAlbum, albDrain, albQueue, holdUntil, capAllowed, dayCap, threeClockOk, luKey, t2Publish, t2RoundAlbum, scorersCapture, dzHM, asList, crestFor, crestMatch, crestList, crestFotmob, fmBadgeId, FM_BADGE_SEED, cardCrests, crestLayers, NAT_ISO, sha16, claimOnce, claimMany, unclaim, unclaimAll, evKey, evGoalMinKey, evMinKey, minScorerKey, claimMinKeys, zernioFind, ytRun, fixturesRun, onThisDayRun, spHandle, spDecide, spFresh, postStory, storyDrain, ftStar, playerPk, ppLayers, portraitFor, getLastSc, SP, spDO, isBanned, uaeOk, uaeLive, wrapState, kcHandle, kvUsage, KV_ONLY, _setBanUae, run, bufferPost, bufferPost0, zernioPost, woopPost, shapelessPost, hermosoPost, classifyFbErr, pubHealth, cxSetBudget, cxFmCrest, cupsTick, cxActive, cxGroupTick, cxRoundTick, cxFinalTick, cxFinalPost, cxRoundTies, cxMatchCard, cxMatchLayers, cxStandings, cxCards, cxGroupLayers, cxChain, cxNames, cxWikiBoxes, cxClinched, cxCrestPrep, cxPrep, cxComps, CX_GROUPS, CX_ROUNDS, CX_FINALS, CUPS_WIN, bracketRun, cupDay, cupRun, cupNote, cupSide, roundAr, table2Tick, standingsRun, stRoundGate, stTableSig, t2Form, t2Standings, t2Layers, t2Render, t2Caption, T2_COMPS, teamKey, playerKey, toArabic, HT_RESUME_LINE, resolve, resolveCheap, EMERALD_ON, emeraldCardUrl, emeraldStatsCardUrl, emeraldFixtureCard, emeraldLineupLayers, emeraldLineupsUrl, emeraldEndroundCard, endroundZonesFromNotes, endroundPayload, endroundPayloadFromT2, endroundArNames, endroundForm, endroundCrest, t2LeagueGames, ENDROUND_RENDER_URL, ENDROUND_ZONES, ENDROUND_BASE, cardImageFor, xurlSplit, cardUrl, firstGoodImage, scorersBlock, espnScorersFallback, fotmobScorersByTeams, verifyFeedGoal, verifyEspnGoal, feedGoalMark, verifyGoalDecide, verifyFtDecide, verifyFeedFt, verifyAfGoal, afGoalDecide, afFindFixture, afLeagueForFm, afTeamMatch, afFetch, afFixtures, feedLeagueKey, fmFindMatch, fmClock, goalMin, parseScore, fmScorersFrom, tr, pl, teamLookup, playerLookup, guardText, guardImageUrl, translitName, phonOK, resolveNames, isBadScorer, tagify, bigTeam, coachOf, badCoachName, groupedLines, POSRANK, POSGRP_AR, koDtLine, espnStatsFor, fmStatsFrom, verifyFtStats, statsCardUrl, statsScorerLayout, fifaRankingFetch, fifaRankingFetchFifa, fifaRankingFetchWiki, fifaIsoDate, fotmobReferee, refereeLine, fmStartedSet, FM_LG, fmMatchLeagues, fmLgKey, fmLiveRecs, fmFinishedRecs, fmKoEvent, FM_FT_ONLY, rankingCardUrl, rankingCaption, rankingTick, rankingSeed, fifaRowAr, fifaDateStr, kickoffTick, koDecide, koGatePass, logTickSkips, lineupKoWatch, gateDropReason, koCaption, koFetchDay, t2Day, espnEvents, fotmobDay, fotmobEvents, koKey, koSharedKey, koPublish, fmLineupsFrom, fmLineupsByTeams, lineupRun, mustCoverTick, mcPublish, mcGoalKey, mcRedKey, isRedCard, isSecondYellow, postedGoalMinutes, mcGoalScore, mcWrite, mcGet, mcDay, concacafImportantNow, isSauDomestic, sauImportantMatch, isBraDomestic, braImportantMatch, isArgDomestic, argImportantMatch, isEgyDomestic, egyImportantMatch, isNewLeagueCup, isCupFinal, cupFinalRound, isEgyBig, isBraBig, isArgBig, isAlgBig7, isSauBig, LG_EN, makeAccept, extractFbPostId, bumpOkDay, foPost, manualFtTick, manualRound, AMPUTEE_WC, NBA_AR, NBA_CARD_SUMMARY, NBA_CARD_MATCH, nbaFetchDay, nbaPhase, nbaSummaryTick, nbaGameTick, nbaCardUrl, nbaParseEvent, nbaSummaryCaption, nbaGameCaption, nbaSeriesLine, cleanTeamAr, LR, feedJob, feedSplitTick, feedSelfUrl, feedCallSelf, feedHasTransport, feedWatchdogStale, feedAuthOk, FEED_SPLIT_STALE_MS, FEED_SPLIT_TIMEOUT_MS };
 export const getCard = () => CARD;
 export const setClaimCrit = (v) => { CLAIM_CRIT = !!v; };
 export const getKvLvl = () => KV_LVL;
