@@ -120,11 +120,15 @@ const u6 = "GOAL! 34' — J. Player scores for Torreense. Torreense 1–0 Ararat
 const ar20 = await toArabic(u6, UCL);
 check("UEL goal Torreense–Ararat-Armenia (0-big) suppressed (unchanged)", ar20 === null, "got: " + (ar20 || "").slice(0, 60));
 
-const u7 = "🏁 FULLTIME — Club Brugge 2–1 Celtic. UEFA Champions League";
+const u7 = "🏁 FULLTIME — Celtic 1–0 Slovan Bratislava. UEFA Champions League";
 const ar21 = await toArabic(u7, UCL);
 // 2026-11-21 One Gate R1: the global FT gate blocks ALL 0-big FTs, UCL
 // included. Expectation updated from the pre-R1 file (was "still posts").
-check("UCL FT Club Brugge–Celtic (0-big) blocked by One Gate R1", ar21 === null, "got: " + (ar21 || "null").slice(0, 60));
+// 2026-11-24 (radical fix): the fixture was Club Brugge–Celtic — Club Brugge
+// is BIG now (UCL regular, audit 24 Nov), so it no longer proves 0-big
+// blocking; Slovan Bratislava takes its place (still 0-big). Club Brugge
+// coverage lives in test-allowlist-radical-fix-2026-11-24.mjs.
+check("UCL FT Celtic–Slovan Bratislava (0-big) blocked by One Gate R1", ar21 === null, "got: " + (ar21 || "null").slice(0, 60));
 
 const u8 = "🏁 FULLTIME — Real Madrid 3–1 Celtic. UEFA Champions League";
 const ar22 = await toArabic(u8, UCL);

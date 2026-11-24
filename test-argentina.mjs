@@ -53,7 +53,7 @@ ok("0-big FT blocked (velez-belgrano, live control)", ar === null, ar);
 ar = toArabic("GOAL! 33' — M. Pellegrino scores for Vélez Sarsfield. Vélez Sarsfield 1–0 Belgrano. Liga Profesional - Clausura - 8th Finals", M, false, null);
 ok("0-big goal blocked (velez-belgrano)", ar === null, ar);
 ar = toArabic("🏁 FULLTIME — Talleres 2–0 Platense. Argentine Liga Profesional de Fútbol", M, true, null);
-ok("0-big FT blocked (talleres-platense)", ar === null, ar);
+ok("one-big FT blocked (talleres-platense, talleres big, platense not)", ar === null, ar);
 ar = toArabic("🏁 FULLTIME — Argentinos Juniors 1–1 Huracán. Argentine Liga Profesional de Fútbol", M, true, null);
 ok("0-big FT blocked (argentinos-huracan)", ar === null, ar);
 ar = toArabic("GOAL! 19' — A. Moreyra scores for Unión. Unión 1–0 Lanús. Argentine Liga Profesional de Fútbol", M, false, null);

@@ -7,7 +7,7 @@
 // One-big posts NOTHING, not even FT (gate sits above the FT exception).
 // Cup final = always is STEP 2 (not implemented — feed carries no round info).
 // Other cup rounds (v1): big-vs-big. King's Cup league string is provisional.
-import { toArabic } from "/home/hatch/workspace/kahwa-project/live-sync/kahwa-goalbot/worker.js";
+import { toArabic } from "./worker.js";
 
 let pass = 0, fail = 0;
 const check = (name, cond, extra = "") => {
@@ -51,7 +51,7 @@ check("Al-Ettifaq–Al Hilal goal suppressed (one big)", ar3 === null, "got: " +
 
 const g4 = "GOAL! 61' — K. Benzema scores for Al-Ittihad FC. Al-Ittihad FC 1–0 Neom SC. Saudi Pro League";
 const ar4 = await toArabic(g4, MC);
-check("Al Ittihad–Neom SC goal suppressed (Neom NOT big)", ar4 === null, "got: " + (ar4 || "").slice(0, 60));
+check("Al Ittihad–Neom SC goal posts (Neom IS big since 2026-11-24 radical fix)", ar4 !== null && ar4.startsWith("⚽"), "got: " + (ar4 || "null").slice(0, 60));
 
 // 6. One-big FT — must be suppressed too (gate is above the FT exception)
 const ft1 = "🏁 FULLTIME — Al Qadsiah 2–0 Al-Fayha. Saudi Pro League";

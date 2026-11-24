@@ -13,7 +13,7 @@
 // Kickoffs (koGatePass): Brazil needs BOTH teams big too — tested directly below.
 // Lineups: Brazil clubs are not in POP_TEAMS, so lineupRun skips Brazil in v1
 // (same as Saudi — no lineup posts).
-import { toArabic, koGatePass } from "/home/hatch/workspace/kahwa-project/live-sync/kahwa-goalbot/worker.js";
+import { toArabic, koGatePass, pl } from "./worker.js";
 
 let pass = 0, fail = 0;
 const check = (name, cond, extra = "") => {
@@ -158,6 +158,16 @@ check("kickoff Inter–Lecce passes (Italy unchanged)", ko2 === "", "got: " + ko
 const gB = "GOAL! 28' — Pedro Lima scores for Sao Paulo. Botafogo 0–1 Sao Paulo. Serie A";
 const arB = await toArabic(gB, BRA);
 check("Botafogo–Sao Paulo goal posts (Botafogo big now)", arB !== null && arB.startsWith("⚽") && arB.includes("ساو باولو") && arB.includes("الدوري البرازيلي"), "got: " + (arB || "null").slice(0, 80));
+
+// 26b. PEDRO LIMA (owner 2026-11-24): the live 28' goal post rendered
+// "بيدرو إيارلي" — the upstream scorer string carried "Iarley" (the retired
+// Pedro Iarley Lima Dantas) and neither variant was in PLAYERS_AR, so the
+// placeholder fell through to phonetic translit. All three variants now map
+// to the correct "بيدرو ليما" (Sportradar/scoreninety/matchpal/TipsBible agree:
+// Pedro Lima, assist Luciano). The live post stays as-is (fix in code only).
+check("pl Pedro Lima -> بيدرو ليما", pl("Pedro Lima", "São Paulo") === "بيدرو ليما", "got: " + pl("Pedro Lima", "São Paulo"));
+check("pl Pedro Iarley -> بيدرو ليما", pl("Pedro Iarley", "São Paulo") === "بيدرو ليما", "got: " + pl("Pedro Iarley", "São Paulo"));
+check("pl Pedro Iarley Lima -> بيدرو ليما", pl("Pedro Iarley Lima", "São Paulo") === "بيدرو ليما", "got: " + pl("Pedro Iarley Lima", "São Paulo"));
 
 // 27. BOTAFOGO: Botafogo–São Paulo FT posts
 const ftB = "🏁 FULLTIME — Botafogo 0–1 Sao Paulo. Serie A";
