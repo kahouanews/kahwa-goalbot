@@ -135,9 +135,15 @@ globalThis.fetch = realFetch;
 }
 
 // ---------- (j) source-level wiring ----------
+// 2026-11-24 (Botafogo radical fix): the minute-tick chain now captures the
+// tick return values (logTickSkips) and runs the lineup-without-KO detector
+// (lineupKoWatch) between kickoffTick and mustCoverTick — so the old exact
+// chain text no longer exists. The ORDER (mustCoverTick before manualFtTick)
+// is what this check guards; assert it by position, not by exact text.
 import { readFileSync } from "node:fs";
 const src = readFileSync("./worker.js", "utf8");
-check("minute tick calls manualFtTick after mustCoverTick", src.includes("mustCoverTick(env).catch(() => null)).then(() => manualFtTick(env)"));
+const chainAt = src.indexOf("kickoffTick(env).catch(() => null).then(async (ko)");
+check("minute tick calls manualFtTick after mustCoverTick", chainAt >= 0 && src.indexOf("mustCoverTick(env)", chainAt) !== -1 && src.indexOf("manualFtTick(env)", chainAt) !== -1 && src.indexOf("mustCoverTick(env)", chainAt) < src.indexOf("manualFtTick(env)", chainAt));
 check("dry handler includes manualFtTick", src.includes("manualFtTick(env, true)"));
 check("/manual endpoint exists (QUOTA_KEY auth)", src.includes('pathname === "/manual"'));
 check("manualFtTick exported", src.includes("manualFtTick, manualRound, AMPUTEE_WC"));

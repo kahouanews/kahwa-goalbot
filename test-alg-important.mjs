@@ -9,7 +9,7 @@
 //   CAF matches of Algerian clubs — UNCHANGED.
 // A non-important Algerian match posts NOTHING, not even FT (the gate sits
 // above the small-match FT exception). French Ligue 1 must NEVER be caught.
-import { toArabic } from "/home/hatch/workspace/kahwa-project/live-sync/kahwa-goalbot/worker.js";
+import { toArabic } from "./worker.js";
 
 let pass = 0, fail = 0;
 const check = (name, cond, extra = "") => {
