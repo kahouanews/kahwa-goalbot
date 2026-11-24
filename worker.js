@@ -711,20 +711,35 @@ function verifyGoalDecide(det, sc, min, team) { // PURE decision on fetched deta
   // the claimed post-goal [2,1] and P1 fired on FotMob's own goal. Same ±1 tolerance
   // as C1: only a goal strictly later than min+1 can contradict.
   for (const g of goals) { if (fmMin(g) > min + 1) { const p = pre(g); if (p[0] < hs || p[1] < as) return { v: "contradicted", why: "P1-arithmetic" }; } }
-  // S1: clock >= min+10 and no FotMob goal at min ±1 for the claimed team
-  if (clock >= min + 10 && !hasMatch) return { v: "contradicted", why: "S1-absence-clock" };
-  // S2: FotMob's reconstructed score just after the claimed minute disagrees with the
-  // claimed score AND the clock is past min+10. Guarded by !hasMatch: a real goal with a
-  // stale scoreline is never dropped by S2 (fail open — the FT post carries the true score).
-  if (clock >= min + 10 && !hasMatch) {
-    const rh = goals.filter((g) => fmMin(g) <= min && sideK(g) === homeK).length;
-    const ra = goals.filter((g) => fmMin(g) <= min && sideK(g) === awayK).length;
-    if (rh !== hs || ra !== as) return { v: "contradicted", why: "S2-score-disagree" };
-  }
+  // 2026-11-24 (Al-Sadd Waad 22' skip + phantom Ronaldo 35' post): S1/S2 used to
+  // CONTRADICT here — clock >= min+10 and no FotMob goal at min ±1 for the
+  // claimed team. That is exactly what FotMob EVENT LAG looks like: the real
+  // Waad goal was invisible to both paths inside its window, so S1 dropped it
+  // permanently (run__0 advanced the high-water mark past it, never retried).
+  // Absence in FotMob's list is NOT proof of falsehood — only P1/P2 above are
+  // (positive arithmetic proof). So absence is now DEFERRED, not terminal:
+  // unknown/U4-late-unconfirmed, and run__0 HOLDS the high-water mark so the
+  // goal is re-checked on later ticks while the actor item is still fresh
+  // (< 30 min). A false goal is therefore never posted — it is held, then aged
+  // out by the 30-min freshness filter — and a real late goal posts the moment
+  // FotMob lists it (C1 below). Goals FotMob lists only after the actor item
+  // aged out are recovered live by mustCoverTick's late recovery instead.
+  // (The old S2 block below S1 was dead code — S1's identical guard returned
+  // first — so it is removed, not moved.)
+  if (clock >= min + 10 && !hasMatch) return { v: "unknown", why: "U4-late-unconfirmed" };
   // C1: FotMob has a goal at min ±1 for the claimed team (any scorer name — names are never compared)
   if (hasMatch) return { v: "confirmed", why: "C1-minute-team" };
-  // C2: arithmetic consistent (no later goal contradicts it) and the clock is too early to judge
-  if (clockKnown && clock < min + 10) return { v: "confirmed", why: "C2-arithmetic" };
+  // 2026-11-24 (phantom Ronaldo 35'): C2 used to CONFIRM a goal FotMob does
+  // NOT contain at all, on clock arithmetic alone (clock < min+10) — the
+  // phantom hole. A goal FotMob has not (yet) listed is now UNCONFIRMED, not
+  // confirmed: unknown/U3-settle, and run__0 holds it for a re-check on the
+  // next tick instead of posting it. The fast path is unchanged: a goal FotMob
+  // HAS (C1 above) still posts immediately, with no settle delay. Only
+  // unconfirmed goals wait — and only until FotMob confirms them or the item
+  // ages out. This deliberately changes the old contract (test-verify-goal #3
+  // "too-early-posts" expected C2-confirm); the new contract is: no FotMob
+  // goal, no post — settle first.
+  if (clockKnown && clock < min + 10) return { v: "unknown", why: "U3-settle" };
   if (!clockKnown) return { v: "unknown", why: "U2-clock-unknown" }; // the clock is blind (non-numeric liveTime, no events): neither confirm nor contradict
   return { v: "unknown", why: "U2-too-early" };
 }
@@ -2389,16 +2404,25 @@ async function run__0(env, dry = false) {
   // FotMob never publishes. Fail open: only a proof drops it. Runs BEFORE resolve() (saves
   // the name lookups) and BEFORE every dedupe claim (a dropped goal claims nothing and is
   // never retried — the high-water mark advances past it, blockedAny stays false).
-  // Caps: 8 verifications per tick, only goals with indexedAt age < 15 min.
+  // Caps: 8 verifications per tick, only goals with indexedAt age < 30 min (was < 15:
+  // a goal verified at 15–30 min used to post UNVERIFIED — the same hole C2 was).
+  // 2026-11-24 (Al-Sadd Waad 22' + phantom Ronaldo 35'): an UNCONFIRMED verdict
+  // (U3-settle / U4-late-unconfirmed — FotMob simply has not listed the goal yet)
+  // now HOLDS the high-water mark (blockedAny) instead of posting: the item is
+  // re-checked on the next tick, and posts the moment FotMob confirms it (C1).
+  // A goal FotMob never lists is held until the 30-min freshness filter ages it
+  // out — never posted. U1/U2 unknowns (FotMob down / no match / blind clock)
+  // still FAIL OPEN and post as today: a FotMob outage must not stall the feed.
   if (ar.startsWith("⚽") && verified < 8) {
     const firstLine = (p.record?.text || "").split("\n")[0];
     const sc0 = parseScore(firstLine.replace(/\s\((?!agg)[^)]*\)/g, ""));
     const gt = goalInfo(firstLine);
     const ageMin = (Date.now() - Date.parse(p.indexedAt || "")) / 60000;
-    if (sc0 && gt && ageMin < 15) {
+    if (sc0 && gt && ageMin < 30) {
       verified++;
       const v = await verifyFeedGoal(env, sc0, goalMin(gt.min), gt.team); // 2026-11-21 (class 14): true minute ("90+4" -> 94), not parseInt's 90
       if (v.v === "contradicted") { await guardLog(env, "verify_drop_goal", ar, [actor, v.why]); continue; }
+      if (v.v === "unknown" && (v.why === "U3-settle" || v.why === "U4-late-unconfirmed")) { await guardLog(env, "verify_hold_goal", ar, [actor, v.why]); blockedAny = true; continue; }
     }
   }
   // 2026-11-21 (API-Football second verifier, Momo "اربطو"): EGY_BIG3 goals get a
@@ -4217,7 +4241,7 @@ function koGatePass(ev, leagueName, isFinal) { // isFinal: STEP 2 — a new-leag
 // --- (1) Tick-skip logger: log the signal skips from a tick's returned `out`.
 // State noise (pre / already_in / first_seen_in / terminal / post / dead /
 // unknown_state) is deliberately NOT logged: dozens per tick, zero signal.
-const TICK_SKIP_LOG = new Set(["brazil", "argentina", "egypt", "saudi", "algeria", "small", "banned", "div2", "concacaf", "stale", "stale-ft", "future", "cap", "dup_shared", "dup", "publish_fail", "publish", "guard_block", "dup_block", "quota_skip", "make_cap", "make_failed", "ap_failed", "bad_name", "resolve_fail", "gated", "af-drop", "feed-ft"]);
+const TICK_SKIP_LOG = new Set(["brazil", "argentina", "egypt", "saudi", "algeria", "small", "banned", "div2", "concacaf", "stale", "stale-posted", "stale-ft", "future", "cap", "dup_shared", "dup", "publish_fail", "publish", "guard_block", "dup_block", "quota_skip", "make_cap", "make_failed", "ap_failed", "bad_name", "resolve_fail", "gated", "af-drop", "feed-ft"]);
 async function logTickSkips(env, tag, out) {
   try {
     if (!Array.isArray(out)) return;
@@ -4744,7 +4768,6 @@ async function mustCoverTick(env, dry = false) {
           const player = (g.player && g.player.name) || "";
           if (!player) continue;
           const gMin = goalMin(min); // 2026-11-21 (class 14): true minute ("45+1" -> 46), not parseInt's 45; renamed (was goalMin) so it no longer shadows the helper
-          if (!isNaN(curMin) && !isNaN(gMin) && curMin - gMin > 15) { out.push({ fmId: rec.fmId, home, away, kind: "goal", idx: i, min, player, skip: "stale" }); continue; } // NOTE 2026-11-24 (sports audit, Mahious 84' vs 85'): a 2-minute settle hold was tried here and REVERTED the same day — it broke 11 tests in test-dup-goal-fix (mustCover is a FAST backup, FotMob ~1 min; the suite's contract is immediate posting at the goal minute) and would delay every goal by ~2 min. A transient FotMob minute has no signal at post time; the error self-corrects in the FT post, which already carries the right minute (85' pen) via the posted-minutes mechanism (2026-11-23, item 1). Do NOT re-add a blanket hold without updating that contract first.
           const credited = g.isHome ? home : away;
           const pen = g.goalDescription === "Penalty" || g.suffix === "Pen";
           const og = g.ownGoal === true || g.suffix === "OG";
@@ -4756,6 +4779,35 @@ async function mustCoverTick(env, dry = false) {
           const ar = toArabic(raw, "mustcover", { isFinal });
           const gcard = CARD; // 2026-11-24 (sports audit, JSK–MCA FT card): capture with the caption — the API-Football verify below awaits before mcPublish reads the module-level CARD.
           if (!ar) { out.push({ fmId: rec.fmId, home, away, kind: "goal", idx: i, skip: koGatePass({ home, away, lgName: lgEn }, lgEn) || "gated" }); continue; } // 2026-11-24 (radical fix): the specific gate reason, not the bare word "gated"
+          // 2026-11-24 (Al-Sadd Waad 22'): LATE-GOAL RECOVERY — the old blanket
+          // stale guard (`curMin - gMin > 15` -> skip "stale", forever) is gone.
+          // It discarded a real goal FotMob listed late (event lag) permanently:
+          // every tick that could have posted Waad saw nothing, and the first
+          // tick that saw it threw it away as stale; only the FT sweep could
+          // still save it. A stale goal now posts live when NEITHER path has
+          // posted it yet — the shared ev: claim (feed + mustCover, 6h TTL for
+          // goals) proves that: held -> already posted, skip "stale-posted".
+          // Not held -> genuinely missed, post it (mcPublish below still runs
+          // the full atomic dedupe: mcgoal claimKey + evK2 + minute keys, so
+          // a cross-path duplicate cannot slip through here). This is the FT
+          // sweep's principle (marker + claims dedupe, no recency guard)
+          // extended to the live window. The v90 re-post fear the old guard
+          // addressed cannot fire inside a live match: goal claims live 6h
+          // and a match lasts ~2h, so a posted goal's claim is always still
+          // held while the match is ongoing. The fast path is untouched: a
+          // fresh goal (curMin - gMin <= 15) posts immediately, exactly as
+          // before — this branch only changes what happens to STALE goals.
+          // CONTRACT CHANGE (deliberate — the 2-min settle hold reverted the
+          // same day in this comment's old note broke 11 tests in
+          // test-dup-goal-fix because the suite's contract was immediate
+          // posting; that contract is now updated in the tests: a never-posted
+          // goal posts late, live — only an already-posted one skips).
+          if (!isNaN(curMin) && !isNaN(gMin) && curMin - gMin > 15) {
+            let alreadyPosted = null;
+            try { alreadyPosted = await env.STATE.get("ev:" + (await sha16(evKey("goal", ar)))); } catch {}
+            if (alreadyPosted) { out.push({ fmId: rec.fmId, home, away, kind: "goal", idx: i, min, player, skip: "stale-posted" }); continue; }
+            await guardLog(env, "late_goal_recovery", ar, ["mustcover", "min=" + min, "clock=" + curMin]);
+          }
           // 2026-11-21 (API-Football second verifier, Momo "اربطو"): EGY_BIG3 goals only
           // (rec.lg egy.1 -> 233, caf.champions -> 12 — the league is already known
           // here, no bundle scan). Runs AFTER toArabic, BEFORE mcPublish (resolve +
@@ -4781,8 +4833,95 @@ async function mustCoverTick(env, dry = false) {
           out.push({ fmId: rec.fmId, home, away, kind: "goal", idx: i, min, player, posted: !!posted, ...(posted ? {} : { skip: "publish" }) });
         } catch {}
       }
+      // 2026-11-24 (phantom Ronaldo 35'): RETRACTION — a goal this bot already
+      // posted that FotMob later proves false gets a CORRECTION post (VARX
+      // style, like the feed path's goal-cancelled posts). NEVER a silent
+      // delete of a live Facebook post (deletion needs Momo's own order; the
+      // DELETE calls in this file only cancel unpublished posts). Runs only
+      // while the match is still live; at FT the FT post itself carries the
+      // true scorers from FotMob. Scope: goals the mustCover path posted
+      // (mcgoal: markers — the only match-keyed record of posted goals).
+      // A feed-path goal has no match-keyed record, so it cannot be retracted
+      // from here; feed phantoms are prevented pre-post instead (U3/U4
+      // settle — a feed goal FotMob never lists can no longer post at all).
+      try { const corr = await mcRetractCheck(env, det, rec, home, away, lgEn, ev, top, isFinal, curMin, dry); for (const c of corr) out.push(c); } catch {}
     }
   }
+  return out;
+}
+// 2026-11-24 (phantom Ronaldo 35'): check the goals this bot already posted for
+// one match (mcgoal: markers) against FotMob's CURRENT event list, and post a
+// correction for any goal FotMob now proves false. A goal is "proven false"
+// only on hard arithmetic proof — never on mere absence (absence is what lag
+// looks like, and lag is what the late recovery above forgives):
+//  (a) P1-style: a LATER FotMob goal's pre-goal score for the credited team is
+//      below (posted goals for that team up to the claimed minute + 1) — had
+//      the claimed goal existed, the later pre-goal score would be >= it; or
+//  (b) scoreboard-agreement: FotMob's live header score for the credited team
+//      is below that same count AND the header total equals the number of
+//      FotMob goal events (scoreboard and event list agree with each other,
+//      so the list is complete and the goal is genuinely absent, not lagging).
+// Both triggers also require the clock to be >= min+15 (settle window: FotMob
+// gets 15 minutes to list or correct the event). The correction is a VARX post
+// (toArabic's VARX branch: "❌ إلغاء الهدف … في الدقيقة N" + current score),
+// published via mcPublish kind "var" with its own once-only key
+// mccorr:<fmId>:<min>:<teamKey>:<pk> (24h TTL via mcPublish) — a second tick
+// never re-corrects. Never throws; no list API on STATE -> no retractions.
+async function mcRetractCheck(env, det, rec, home, away, lgEn, ev, top, isFinal, curMin, dry) {
+  const out = [];
+  try {
+    const raw = (env.STATE && env.STATE.raw) || env.STATE;
+    if (!raw || typeof raw.list !== "function") return out;
+    const L = await raw.list({ prefix: `mcgoal:${rec.fmId}:`, limit: 1000 });
+    const keys = Array.isArray(L) ? L : (L.keys || []);
+    if (!keys.length) return out;
+    const goals = (det?.content?.matchFacts?.events?.events || []).filter((x) => x && x.type === "Goal");
+    const fmMin = (g) => (+g.time || 0) + (+g.overloadTime || 0);
+    const homeK = teamKey(home).k, awayK = teamKey(away).k;
+    const detHomeK = teamKey(det?.header?.teams?.[0]?.name || "").k;
+    const detHomeIsScHome = !detHomeK || detHomeK === homeK;
+    const sideK = (g) => { const fmHome = !!g.isHome; return (detHomeIsScHome ? fmHome : !fmHome) ? homeK : awayK; };
+    const pre = (g) => { const h = +(g.homeScore ?? 0), a = +(g.awayScore ?? 0); return detHomeIsScHome ? [h, a] : [a, h]; };
+    const ht = det?.header?.teams || [];
+    let hh = null, ha = null;
+    if (ht.length === 2) {
+      const h0 = teamKey(ht[0]?.name || "").k, a0 = teamKey(ht[1]?.name || "").k;
+      if (h0 === homeK && a0 === awayK) { hh = +ht[0].score || 0; ha = +ht[1].score || 0; }
+      else if (h0 === awayK && a0 === homeK) { hh = +ht[1].score || 0; ha = +ht[0].score || 0; }
+    }
+    if (hh === null) { hh = goals.filter((g) => sideK(g) === homeK).length; ha = goals.filter((g) => sideK(g) === awayK).length; }
+    let corrected = 0;
+    for (const k of keys) {
+      if (corrected >= 2) break; // at most 2 corrections per match per tick
+      const name = typeof k === "string" ? k : k.name;
+      if (!name) continue;
+      const parts = name.split(":"); // mcgoal:<fmId>:<min>:<teamKey>:<pk>
+      if (parts.length < 5) continue;
+      const minStr = parts[2], teamK = parts[3], pk = parts.slice(4).join(":");
+      const m = goalMin(minStr);
+      if (Number.isNaN(m) || Number.isNaN(curMin) || curMin - m < 15) continue; // settle window: FotMob gets 15' to list/correct
+      const corrKey = `mccorr:${rec.fmId}:${minStr}:${teamK}:${pk}`;
+      try { if (await env.STATE.get(corrKey)) continue; } catch {}
+      if (goals.some((g) => Math.abs(fmMin(g) - m) <= 2 && sideK(g) === teamK)) continue; // still listed (minute ±2) — not retracted
+      const n = goals.filter((g) => fmMin(g) <= m && sideK(g) === teamK).length; // FotMob goals for this team up to the claimed minute
+      const isHomeSide = teamK === homeK;
+      let proven = false;
+      for (const g of goals) { // (a) P1-style: a later goal's pre-score disproves the claimed goal
+        if (fmMin(g) > m + 1) { const p = pre(g); if ((isHomeSide ? p[0] : p[1]) < n + 1) { proven = true; break; } }
+      }
+      if (!proven && (isHomeSide ? hh : ha) < n + 1 && hh + ha === goals.length) proven = true; // (b) scoreboard + event list agree, and both lack the goal
+      if (!proven) continue;
+      const credited = isHomeSide ? home : away;
+      const rawTxt = `VARX ${minStr}' \u2014 ${credited}. ${home} ${hh}\u2013${ha} ${away}. ${lgEn}`;
+      const ar = toArabic(rawTxt, "mustcover", { isFinal });
+      const ccard = CARD;
+      if (!ar) continue;
+      await guardLog(env, "goal_retracted", ar, ["mustcover", "min=" + minStr, "clock=" + curMin]);
+      const posted = await mcPublish(env, ar, "var", top, ev, corrKey, dry, ccard);
+      out.push({ fmId: rec.fmId, home, away, kind: "var", correction: true, min: minStr, player: pk, posted: !!posted, ...(posted ? {} : { skip: "publish" }) });
+      if (posted) corrected++;
+    }
+  } catch {}
   return out;
 }
 // Publish helper for must-cover posts: resolve + tagify + card + koPublish chain.

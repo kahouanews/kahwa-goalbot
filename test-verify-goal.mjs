@@ -37,8 +37,13 @@ console.log("== verifyGoalDecide (pure, canned details) ==");
 check("setif-false-goal-P1", verifyGoalDecide(setifDet("54'"), scSetif, 9, "ES Setif"), { v: "contradicted", why: "P1-arithmetic" });
 // 2. True goal: claimed 32' Belkhadem Biskra 0-1, same details, clock 54' -> confirmed (C1).
 check("biskra-true-goal-C1", verifyGoalDecide(setifDet("54'"), scBiskra, 32, "US Biskra"), { v: "confirmed", why: "C1-minute-team" });
-// 3. Too early: claimed 9' goal, clock 10', no goals yet -> posts (C2, clock < min+10).
-check("too-early-posts", verifyGoalDecide(setifDet("10'", false, []), scSetif, 9, "ES Setif"), { v: "confirmed", why: "C2-arithmetic" });
+// 3. Too early: claimed 9' goal, clock 10', no goals yet -> NOT confirmed any
+//    more (2026-11-24, Al-Sadd phantom Ronaldo 35': C2 clock-arithmetic
+//    confirmation is DEAD — a goal FotMob does not list is unconfirmed, never
+//    confirmed on arithmetic alone). Unknown/U3-settle: run__0 holds the item
+//    and re-checks it on the next tick; it posts the moment FotMob lists it
+//    (C1). The fast path is C1 only.
+check("too-early-settles", verifyGoalDecide(setifDet("10'", false, []), scSetif, 9, "ES Setif"), { v: "unknown", why: "U3-settle" });
 // 4. FotMob down (null details) -> unknown, posts.
 check("fotmob-down-unknown", verifyGoalDecide(null, scSetif, 9, "ES Setif"), { v: "unknown", why: "U1-fotmob-down" });
 // 5. Minute ±1: claimed 33' Belkhadem vs FotMob 32' -> confirmed.
@@ -61,8 +66,13 @@ check("finished-contradiction-P2", verifyGoalDecide(setifDet("FT", true, [
 // 9. Name mismatch only: claimed "S. Akkal" 32' for Biskra vs FotMob "Belkhadem" 32' Biskra
 //    -> confirmed (the name is never compared; the event is).
 check("name-mismatch-only", verifyGoalDecide(setifDet("54'"), scBiskra, 32, "US Biskra"), { v: "confirmed", why: "C1-minute-team" });
-// 10. S1 standalone: no goals at all in FotMob, clock 54', claimed 9' Sétif goal -> contradicted.
-check("absence-plus-clock-S1", verifyGoalDecide(setifDet("54'", false, []), scSetif, 9, "ES Setif"), { v: "contradicted", why: "S1-absence-clock" });
+// 10. S1 standalone, DEFERRED not dropped (2026-11-24, Al-Sadd Waad 22'):
+//     no goals at all in FotMob, clock 54', claimed 9' Sétif goal -> unknown
+//     U4-late-unconfirmed. Absence in FotMob's list is FotMob lag until proven
+//     otherwise; only P1/P2 (positive arithmetic proof) contradict. run__0
+//     holds the item and retries while it is fresh; a false goal is held until
+//     the 30-min freshness filter ages it out — never posted.
+check("absence-plus-clock-S1-deferred", verifyGoalDecide(setifDet("54'", false, []), scSetif, 9, "ES Setif"), { v: "unknown", why: "U4-late-unconfirmed" });
 // 11. Real goal with a stale scoreline is NOT dropped by S2: FotMob has the Sétif 9' goal
 //     AND a Biskra goal at 5' the feed's score line missed (reconstructed 1-1 != claimed 1-0)
 //     -> confirmed (C1 wins; S2 is guarded by !hasMatch).
@@ -102,10 +112,11 @@ check("espi-85-vs-fotmob-86-P1-no-fire", verifyGoalDecide(espiDet, { home: "Real
 // 14. Clock from events when liveTime is absent (e.g. "HT"): the fallback clock is the latest
 //     event minute (55). The 55' Sétif goal's pre-score [1,0] is CONSISTENT with the claimed
 //     9' goal (P1 does not fire), but no FotMob goal sits at 9'±1 and the clock is past 9+10,
-//     so S1 fires — proving the events-fallback clock is used.
+//     so the verdict is now DEFERRED (U4, 2026-11-24 — S1 no longer contradicts
+//     on absence alone), proving the events-fallback clock is used.
 const noClock = setifDet("", false, [goalEv(55, true, "Merouane Zerrouki", 1, 0)]);
 noClock.header.status.liveTime = {};
-check("clock-from-events", verifyGoalDecide(noClock, scSetif, 9, "ES Setif"), { v: "contradicted", why: "S1-absence-clock" });
+check("clock-from-events", verifyGoalDecide(noClock, scSetif, 9, "ES Setif"), { v: "unknown", why: "U4-late-unconfirmed" });
 
 // --- End-to-end verifyFeedGoal with stubbed fetch (bundle + details) ---
 console.log("== verifyFeedGoal (stubbed fetch) ==");
