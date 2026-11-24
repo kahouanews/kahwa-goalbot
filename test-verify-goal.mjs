@@ -130,8 +130,13 @@ globalThis.fetch = async (url) => {
   return { ok: false, json: async () => null };
 };
 const envStub = {};
-check("e2e-setif-dropped", await verifyFeedGoal(envStub, scSetif, 9, "ES Setif"), { v: "contradicted", why: "P1-arithmetic" });
-check("e2e-biskra-confirmed", await verifyFeedGoal(envStub, scBiskra, 32, "US Biskra"), { v: "confirmed", why: "C1-minute-team" });
+// 2026-11-24 (radical fix): verifyFeedGoal now takes the feed actor (5th arg)
+// and league-filters via feedLeagueKey — bare "Ligue 1" is shared with France,
+// so the algeria actor is what disambiguates ALG from FRA (without it the
+// filter defaults to fra.1 and the Algerian match is missed). Production
+// (run__0) always passes the actor; these e2e calls do the same.
+check("e2e-setif-dropped", await verifyFeedGoal(envStub, scSetif, 9, "ES Setif", "algeria.goalbot.dev"), { v: "contradicted", why: "P1-arithmetic" });
+check("e2e-biskra-confirmed", await verifyFeedGoal(envStub, scBiskra, 32, "US Biskra", "algeria.goalbot.dev"), { v: "confirmed", why: "C1-minute-team" });
 // No match in the bundle -> unknown, posts (U1-no-match).
 globalThis.fetch = async (url) => {
   if (String(url).includes("matches?date=")) return { ok: true, json: async () => ({ leagues: [] }) };

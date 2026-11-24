@@ -21,9 +21,11 @@
 //   while guard:log holds a FRESH feed_job_ok entry every minute.
 // FIX (2026-11-23): (1) GOALBOT.fetch flushes the WRAPPED env, so the
 //   guard batch routes to the DO via putBatched (diagnostics preserved);
-//   (2) guardFlush FAIL-SAFE: with no putBatched (raw env) it DROPS the
-//   batch instead of raw-putting diagnostics — a lost batch is diagnostics
-//   only, never a publish decision.
+//   (2) guardFlush FAIL-SAFE: with no putBatched (raw env) it KEEPS the
+//   batch for a later wrapped flush instead of raw-putting diagnostics —
+//   a dropped batch is diagnostics lost forever, not just delayed
+//   (2026-11-24 guard-log restore: the 23 Nov code spliced first and
+//   dropped, which is why review showed 14 Nov as newest).
 //
 // Run: node test-kv-burn-2026-11-23.mjs   (exit 1 on any FAIL)
 import GOALBOT, {
@@ -223,14 +225,23 @@ const putSummary = (puts) => {
   check("F: 12 split feed invocations write ZERO raw-KV puts", env._kv.puts.length === 0, JSON.stringify(putSummary(env._kv.puts)));
 }
 
-// ---------- (G) guardFlush fail-safe: a raw env NEVER gets a diagnostics put ----------
+// ---------- (G) guardFlush fail-safe: a raw env NEVER gets a diagnostics put, and the batch is KEPT ----------
+// 2026-11-24 (guard-log restore): the 23 Nov code spliced the batch and then dropped it on a raw env.
+// The batch must be KEPT, so a later flush with a wrapped env delivers the line.
 {
   kvbReset();
   const env = makeEnv(); // env.STATE is the RAW mock KV (no putBatched)
   await guardLog(env, "test_line", "diagnostics must never cost a KV write", []);
-  await guardFlush(env);
+  await guardFlush(env); // raw env: must NOT splice, must NOT write
   console.log("G: raw-KV puts after guardFlush on a RAW env:", JSON.stringify(putSummary(env._kv.puts)), "| total:", env._kv.puts.length);
-  check("G: guardFlush on a raw env drops the batch, zero raw-KV puts", env._kv.puts.length === 0, JSON.stringify(putSummary(env._kv.puts)));
+  check("G: guardFlush on a raw env writes zero raw-KV puts", env._kv.puts.length === 0, JSON.stringify(putSummary(env._kv.puts)));
+  const w = wrapState(env);
+  await guardFlush(w); // wrapped env: the kept batch must now deliver
+  await kvFlush(w).catch(() => null); // flush the batched put into the DO
+  const landed = env._do.st.get("kc:guard:log");
+  const whats = landed ? JSON.parse(landed.v).map((e) => e.what) : [];
+  console.log("G: DO guard:log after wrapped flush:", JSON.stringify(whats));
+  check("G2: guardFlush on a raw env KEEPS the batch (a subsequent wrapped flush delivers the line)", whats.includes("test_line"), JSON.stringify(whats));
 }
 
 globalThis.fetch = _realFetch;

@@ -156,14 +156,12 @@ console.log("== A. Al-Sadd equalizer (Waad 22') recovers live ==");
   const out2 = await mustCoverTick(env);
   check("A2 Waad 22' posts at 49' (late recovery, 27 min after the goal)", posted.length - mark0 === 2 && out2.some((o) => o.player === "Mohammed Waad" && o.posted === true), JSON.stringify(out2.map((o) => [o.player, o.posted, o.skip])));
   const tWaad = posted[mark0 + 1] || "";
-  // NOTE: "Mohammed Waad" is NOT in PLAYERS_AR and "Al-Sadd" has no team
-  // mapping, so the post carries the phonetic-transliteration fallback
-  // (محمد واد / الساد) — approximate vs the correct محمد وعد / السد (research
-  // agent, verified live), but the goal POSTS: an unresolvable name never
-  // skips a post. The correct spelling belongs in the name table (follow-up,
-  // not this fix).
-  check("A3 Waad post names the scorer (transliteration fallback محمد واد, never skipped)", tWaad.includes("واد"), tWaad.slice(0, 120));
-  check("A4 Waad post is the equalizer for Al-Sadd, 1-1", tWaad.includes("الساد") && tWaad.includes("🔸 النصر: 1") && tWaad.includes("🔸 الساد: 1"), tWaad.slice(0, 200));
+  // 2026-11-24 (radical fix): "Mohammed Waad" and "Al-Sadd" are now in the
+  // name table (PLAYERS_AR / TEAMS_EXTRA), so the post carries the CORRECT
+  // محمد وعد / السد — the old transliteration fallback (محمد واد / الساد)
+  // is gone. An unresolvable name still never skips a post (fallback).
+  check("A3 Waad post names the scorer correctly (محمد وعد, from the name table)", tWaad.includes("وعد"), tWaad.slice(0, 120));
+  check("A4 Waad post is the equalizer for Al-Sadd, 1-1", tWaad.includes("السد") && tWaad.includes("🔸 النصر: 1") && tWaad.includes("🔸 السد: 1"), tWaad.slice(0, 200));
   check("A5 Waad post carries no unresolved placeholder", !tWaad.includes("{{P:") && !tWaad.includes("TBD"), tWaad.slice(0, 120));
   check("A6 no 'stale' skip for Waad in the tick output", !out2.some((o) => o.player === "Mohammed Waad" && o.skip), JSON.stringify(out2));
   check("A7 Ronaldo is NOT re-posted on the second tick (mcgoal marker)", !posted.slice(mark0 + 1).some((t) => t.startsWith("⚽") && t.includes("رونالدو")), JSON.stringify(posted.slice(mark0).map((t) => t.slice(0, 40))));
@@ -316,7 +314,11 @@ console.log("== F. source-level ==");
   check("F10 goal verify window is the full 30-min fresh window", src.includes("ageMin < 30"), "ageMin < 30 missing");
   check("F11 retraction helper present (mccorr: once-only key)", src.includes("mccorr:"), "mccorr: missing");
   check("F12 goal_retracted guard log present", src.includes('"goal_retracted"'), "goal_retracted missing");
-  check("F13 toArabic still renders the Waad goal (opponent team, unresolvable name kept as a placeholder for resolve(), never skipped)", (() => { const ar = toArabic("GOAL! 22' — Mohammed Waad scores for Al-Sadd. Al Nassr FC 1–1 Al-Sadd. AFC Champions League Elite", AFC); return !!ar && ar.includes("{{P:Mohammed Waad@@Al-Sadd}}"); })(), "toArabic Waad null or placeholder missing");
+  // 2026-11-24 (radical fix): Waad IS in PLAYERS_AR now, so toArabic renders
+  // محمد وعد directly — no placeholder. The never-skip property is pinned
+  // with a genuinely unresolvable name instead.
+  check("F13 toArabic renders the Waad goal with the resolved name (محمد وعد, from the name table)", (() => { const ar = toArabic("GOAL! 22' — Mohammed Waad scores for Al-Sadd. Al Nassr FC 1–1 Al-Sadd. AFC Champions League Elite", AFC); return !!ar && ar.includes("محمد وعد") && !ar.includes("{{P:"); })(), "toArabic Waad not resolved to محمد وعد");
+  check("F13b an unresolvable name is still kept as a placeholder for resolve(), never skipped", (() => { const ar = toArabic("GOAL! 22' — Zzqx Unknownname scores for Al-Sadd. Al Nassr FC 1–1 Al-Sadd. AFC Champions League Elite", AFC); return !!ar && ar.includes("{{P:Zzqx Unknownname@@Al-Sadd}}"); })(), "toArabic unknown name null or placeholder missing");
 }
 
 // ---------- (G) Guard log carries the three new traces ----------

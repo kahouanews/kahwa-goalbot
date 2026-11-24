@@ -255,7 +255,7 @@ console.log("== D. units ==");
 console.log("== E. source-level ==");
 {
   const src = readFileSync(new URL("./worker.js", import.meta.url), "utf8");
-  check("E1 mcPublish evK2 covers ht", src.includes('(kind === "ft" || kind === "goal" || kind === "ht")'));
+  check("E1 mcPublish evK2 covers ht", src.includes('(kind === "ft" || kind === "goal" || kind === "ht" || kind === "red")')); // 2026-11-24 (radical fix): evK2 extended to red — a feed red and a mustCover red can never double-post
   check("E2 the false minute-claim comment is gone", !src.includes("the minute-claim in mcPublish shares keys"));
   check("E3 the HT extension is documented", src.includes("extended to HT"));
   check("E4 mcht fast-path still present", src.includes("const key = `mcht:${rec.fmId}`"));
