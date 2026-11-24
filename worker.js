@@ -4950,53 +4950,110 @@ async function scorersCard(env, L, dry, out) {
   if (SC_CAPTURE) { const im = await xurlBig("br/scorers2_base", IL); SC_CAPTURE.res = { image: im, lead: `⚽ هداف المسابقة: ${names[0][0]} (${names[0][1]}) - ${goalsAr(g0)}`, msg }; return; } // album capture (no post)
   await send2(env, "scorers", (await resolveCheap(msg, env)), dry, out, await xurlBig("br/scorers2_base", IL));
 }
+// 2026-11-24 (standings round-complete fix, Momo: "بعد نهاية كل جولة"):
+// the old gate (played yesterday + no matches today/tomorrow, daily 10:00)
+// guessed "round over" from the calendar and lagged 4 days (ALG round 10)
+// to 16 days (ARG round 16) on congested calendars. New gate: the round is
+// COMPLETE when (a) no match is live, (b) no match is scheduled within the
+// next 24h, (c) the last FT is >118 min ago (ESPN lag — same constant as the
+// table2 118-min gate), and (d) the table has been unchanged for 2h (settle).
+// Dedupe is by ROUND NUMBER, not by date. Runs on the mU%15===5 slot
+// (15-min cadence, opposite phase from table2Tick's :10 slot) + the daily
+// 09:00 UTC backstop; the events fetch is KV-cached (3600s) and the standings
+// fetch happens only after the events gate passes, so a quiet tick costs a
+// few cached reads, not a full multi-league scan. A round that never gets a
+// clear 24h window is skipped in favour of the latest round (the table is
+// never wrong, just the latest) — same trade-off as table2Tick's roundEnds.
+const ST_SETTLE_MS = 2 * 3600000, ST_FRESH_MS = 14 * 86400000, ST_FT_MIN_MS = 118 * 60000, ST_AHEAD_MS = 24 * 3600000;
+const ST_ZONE_AR = { A: "أ", B: "ب", C: "ج", D: "د", E: "هـ", F: "و" };
+function stTableSig(rows) { // -> {rnd, sig}: rnd = max games played (the "round" in the caption); sig = top-8 points snapshot
+  const rnd = Math.max(0, ...rows.map((r) => r.g || 0));
+  return { rnd, sig: rows.slice(0, 8).map((r) => `${r.r}:${r.p}`).join("|") };
+}
+function stRoundGate(ev, now) { // pure: events [{date, st}] -> {ok, lastFT} | {skip}
+  if (!ev || !ev.length) return { skip: "no events" };
+  if (ev.some((e) => e.st === "in")) return { skip: "match live" };
+  const done = ev.filter((e) => e.st === "post");
+  if (!done.length) return { skip: "no done matches" };
+  const lastFT = Math.max(...done.map((e) => Date.parse(e.date) || 0));
+  if (!lastFT) return { skip: "no done matches" };
+  if (now - lastFT < ST_FT_MIN_MS) return { skip: "too soon after FT" };
+  if (now - lastFT > ST_FRESH_MS) return { skip: "stale round" };
+  if (ev.some((e) => e.st === "pre" && Date.parse(e.date) > now && Date.parse(e.date) <= now + ST_AHEAD_MS)) return { skip: "matches within 24h" };
+  return { ok: true, lastFT };
+}
 async function standingsRun(env, dry = false, force = false) {
-  const out = [], now = Date.now(), yest = ymd(new Date(now - 86400000)), today = ymd(new Date(now)), tom = ymd(new Date(now + 86400000));
+  const out = [], now = Date.now();
+  if (!dry) { if (await env.STATE.get("stlock")) return [{ skip: "locked" }]; await env.STATE.put("stlock", "1", { expirationTtl: 120 }); } // serialize vs the daily 09:00 run (same pattern as table2Tick's t2lock)
+  const d0 = new Date(now - 10 * 86400000), d1 = new Date(now + 86400000), range = `${ymd(d0)}-${ymd(d1)}`;
   for (const L of ESPN_LG.filter((x) => x.dom || x.k === "uefa.champions")) {
     if (env.TABLE_V2 === "true" && T2_COMPS.some((c) => c.lg === L.k)) continue; // table card v2 owns this competition
-    const ev = await espnEvents(env, L.k, `${yest}-${tom}`, 3000);
-    const playedY = ev.some((e) => ymd(new Date(e.date)) === yest && e.st === "post");
-    const upcoming = ev.some((e) => [today, tom].includes(ymd(new Date(e.date))));
-    if (!force && (!playedY || upcoming)) continue;
-    const sk = `st:${L.k}:${yest}`; if (!dry && (await env.STATE.get(sk))) continue;
-    let rows = [];
+    const ev = await espnEvents(env, L.k, range, 3600);
+    const g = force ? { ok: true, lastFT: now } : stRoundGate(ev, now);
+    if (!g.ok) { out.push({ id: L.k, skip: g.skip }); continue; }
+    const lastFTDay = ymd(new Date(g.lastFT));
+    // One table per standings child (ARG has Group A + Group B; every other
+    // league has a single child). The tsdb (Wikipedia) path is one table.
+    let tables = [];
     if (L.src === "tsdb") { // full Algerian table from English Wikipedia's season article (Sports table module)
       const y0 = new Date(now).getUTCMonth() >= 6 ? new Date(now).getUTCFullYear() : new Date(now).getUTCFullYear() - 1;
       try {
         const j = await (await fetch(`https://en.wikipedia.org/w/api.php?action=parse&page=${encodeURIComponent(`${y0}–${String(y0 + 1).slice(2)} Algerian Ligue Professionnelle 1`)}&prop=wikitext&format=json&redirects=1&formatversion=2`, EH)).json();
-        const w = j.parse?.wikitext || "", i = w.indexOf("Sports table"); if (i < 0) continue;
+        const w = j.parse?.wikitext || "", i = w.indexOf("Sports table"); if (i < 0) { out.push({ id: L.k, skip: "no wiki table" }); continue; }
         const t = w.slice(i, i + 9000);
         const upd = Date.parse((t.match(/\|update\s*=\s*([^\n|<]+)/) || [])[1] || "");
-        if (!force && !(upd >= Date.parse(yest.slice(0, 4) + "-" + yest.slice(4, 6) + "-" + yest.slice(6, 8)))) continue; // wiki not updated yet, retry later
+        if (!force && !(upd >= Date.parse(lastFTDay.slice(0, 4) + "-" + lastFTDay.slice(4, 6) + "-" + lastFTDay.slice(6, 8)))) { out.push({ id: L.k, skip: "wiki not updated yet" }); continue; } // wiki not updated through the last finished match yet, retry later
         const order = ((t.match(/\|team_order\s*=\s*([^\n]+)/) || [])[1] || "").split(",").map((x) => x.trim()).filter(Boolean);
         const num = (k, c) => +((t.match(new RegExp(`\\|${k}_${c}\\s*=\\s*(\\d+)`)) || [])[1] || 0);
-        rows = order.map((c, r) => { const wn = num("win", c), dr = num("draw", c), ls = num("loss", c);
+        const rows = order.map((c, r) => { const wn = num("win", c), dr = num("draw", c), ls = num("loss", c);
           const nm = ((t.match(new RegExp(`\\|name_${c}\\s*=\\s*\\[\\[([^\\]|]+)`)) || [])[1] || c).trim();
           return { t: nm, p: 3 * wn + dr, g: wn + dr + ls, d: num("gf", c) - num("ga", c), r: r + 1 }; });
-      } catch { continue; }
+        tables = [{ rows, zone: "", suf: "" }];
+      } catch { out.push({ id: L.k, skip: "wiki fetch" }); continue; }
     } else {
-      let j; try { j = await (await fetch(`https://site.api.espn.com/apis/v2/sports/soccer/${L.k}/standings`, EH)).json(); } catch { continue; }
-      const en = j.children?.[0]?.standings?.entries || [];
-      const st = (e, n) => (e.stats || []).find((s) => s.name === n)?.value ?? 0;
-      rows = en.map((e) => ({ t: e.team?.displayName, p: st(e, "points"), g: st(e, "gamesPlayed"), d: st(e, "pointDifferential"), r: st(e, "rank") }))
-        .sort((a, b) => (a.r || 99) - (b.r || 99) || b.p - a.p || b.d - a.d);
+      let j; try { j = await (await fetch(`https://site.api.espn.com/apis/v2/sports/soccer/${L.k}/standings`, EH)).json(); } catch { out.push({ id: L.k, skip: "standings fetch" }); continue; }
+      const kids = j.children || [];
+      tables = kids.map((ch, ci) => {
+        const en = ch.standings?.entries || [];
+        const st = (e, n) => (e.stats || []).find((s) => s.name === n)?.value ?? 0;
+        const rows = en.map((e) => ({ t: e.team?.displayName, p: st(e, "points"), g: st(e, "gamesPlayed"), d: st(e, "pointDifferential"), r: st(e, "rank") }))
+          .sort((a, b) => (a.r || 99) - (b.r || 99) || b.p - a.p || b.d - a.d);
+        const zn = (ch.name || "").match(/group\s+([A-F])/i)?.[1]?.toUpperCase() || "";
+        return { rows, zone: kids.length > 1 ? (ST_ZONE_AR[zn] || zn) : "", suf: kids.length > 1 ? `:${ci}` : "" };
+      });
     }
-    if (!rows.length) continue;
-    const medal = (i) => ["🥇", "🥈", "🥉"][i] || `${i + 1}.`;
-    const pts = (n) => (n >= 3 && n <= 10 ? `${n} نقاط` : `${n} نقطة`);
-    const lines = rows.map((r, i) => `${medal(i)} ${tr(r.t)} - ${pts(r.p)}`);
-    const rnd = Math.max(...rows.map((r) => r.g));
-    const note = "";
-    const msg = await resolveCheap(`📊 ترتيب ${L.ar} بعد الجولة ${rnd}${note}\n\n${lines.join("\n")}\n\n#[[${L.ar}]] #ترتيب_الدوري ${TAIL}`, env);
-    const it = (await resolveCheap(rows.map((r, i) => `${i + 1}. ${tr(r.t)} - ${pts(r.p)}`).join("\n"), env)).split("\n");
-    const IL = []; xl(IL, `${L.ar} - الجولة ${rnd}`, 44, "FFFFFF", "north", 0, 208);
-    const cols = it.length > 24 ? 3 : it.length > 10 ? 2 : 1, per = Math.ceil(it.length / cols), fs = Math.min(36, Math.floor(600 / per / 1.32));
-    for (let c = 0; c < cols; c++) { const part = it.slice(c * per, (c + 1) * per).join("\n");
-      xl(IL, part, cols === 3 ? 22 : cols > 1 ? Math.min(fs, 30) : fs, "FFFFFF", "north_east", cols === 3 ? 55 + c * 335 : cols > 1 ? 70 + c * 500 : 110, 290, `_left_line_spacing_${cols === 3 ? 4 : cols > 1 ? Math.round(fs * 0.25) : -2}`); }
-    await send2(env, "standings", msg, dry, out, await xurlBig("table", IL));
-    if (!dry) await env.STATE.put(sk, "1", { expirationTtl: 604800 });
-    try { await scorersCard(env, L, dry, out); } catch {}
-    if (dry && force) return out;
+    let posted = false;
+    for (const tb of tables) {
+      const rows = tb.rows; if (!rows.length) continue;
+      const { rnd, sig } = stTableSig(rows);
+      const snapK = `st:snap:${L.k}${tb.suf}`;
+      if (!force) { // settle: the table must be unchanged for 2h (absorbs ESPN lag + late updates)
+        let snap = null; try { snap = JSON.parse((await env.STATE.get(snapK)) || "null"); } catch {}
+        if (!snap || snap.sig !== sig || snap.rnd !== rnd) { if (!dry) await env.STATE.put(snapK, JSON.stringify({ rnd, sig, t: now }), { expirationTtl: 604800 }); out.push({ id: L.k, skip: "table changed, settling" }); continue; }
+        if (now - snap.t < ST_SETTLE_MS) { out.push({ id: L.k, skip: "settling" }); continue; }
+      }
+      const rk = `st:round:${L.k}${tb.suf}:${rnd}`;
+      if (!dry && (await env.STATE.get(rk))) { out.push({ id: L.k, skip: `already posted round ${rnd}` }); continue; }
+      // 2026-11-24 migration: rounds posted by the old daily code (ARG-16,
+      // ALG-10 on 24 Nov) carry the old date key st:<lg>:<lastFT-day> — seal
+      // the new round key instead of re-posting.
+      if (!dry && (await env.STATE.get(`st:${L.k}:${lastFTDay}`))) { await env.STATE.put(rk, "1", { expirationTtl: 2592000 }); out.push({ id: L.k, skip: "already posted (legacy key)" }); continue; }
+      const medal = (i) => ["🥇", "🥈", "🥉"][i] || `${i + 1}.`;
+      const pts = (n) => (n >= 3 && n <= 10 ? `${n} نقاط` : `${n} نقطة`);
+      const lines = rows.map((r, i) => `${medal(i)} ${tr(r.t)} - ${pts(r.p)}`);
+      const zt = tb.zone ? ` (المجموعة ${tb.zone})` : "";
+      const msg = await resolveCheap(`📊 ترتيب ${L.ar}${zt} بعد الجولة ${rnd}\n\n${lines.join("\n")}\n\n#[[${L.ar}]] #ترتيب_الدوري ${TAIL}`, env);
+      const it = (await resolveCheap(rows.map((r, i) => `${i + 1}. ${tr(r.t)} - ${pts(r.p)}`).join("\n"), env)).split("\n");
+      const IL = []; xl(IL, `${L.ar}${tb.zone ? ` - المجموعة ${tb.zone}` : ""} - الجولة ${rnd}`, 44, "FFFFFF", "north", 0, 208);
+      const cols = it.length > 24 ? 3 : it.length > 10 ? 2 : 1, per = Math.ceil(it.length / cols), fs = Math.min(36, Math.floor(600 / per / 1.32));
+      for (let c = 0; c < cols; c++) { const part = it.slice(c * per, (c + 1) * per).join("\n");
+        xl(IL, part, cols === 3 ? 22 : cols > 1 ? Math.min(fs, 30) : fs, "FFFFFF", "north_east", cols === 3 ? 55 + c * 335 : cols > 1 ? 70 + c * 500 : 110, 290, `_left_line_spacing_${cols === 3 ? 4 : cols > 1 ? Math.round(fs * 0.25) : -2}`); }
+      await send2(env, "standings", msg, dry, out, await xurlBig("table", IL));
+      if (!dry) await env.STATE.put(rk, "1", { expirationTtl: 2592000 });
+      posted = true;
+    }
+    if (posted) { try { await scorersCard(env, L, dry, out); } catch {} }
+    if (dry && force && posted) return out;
   }
   return out;
 }
@@ -6560,6 +6617,7 @@ const GOALBOT = {
     if (daily && hU !== 10) return;
     if (c === "0 10 * * *" || daily) { ctx.waitUntil(onThisDayRun(env).then(() => cxPrep(env))); return; } // weekly scorersRun replaced by per-league scorersCard after each round (2026-10-26)
     if ((c === "*/5 * * * *" || m5) && env.TABLE_V2 === "true" && env.TABLE_V2_CRON === "slot" && mU % 15 === 10) { ctx.waitUntil(table2Tick(env).finally(() => fpFlush(env))); return; }
+    if ((c === "*/5 * * * *" || m5) && mU % 15 === 5) { ctx.waitUntil(standingsRun(env).finally(() => fpFlush(env))); return; } // 2026-11-24 (standings round-complete fix): 15-min slot, opposite phase from table2Tick's :10 — the round posts shortly after its last FT instead of on the next gap day
     if ((c === "*/5 * * * *" || m5) && env.CUPS_X !== "false" && mU % 15 === 0) { ctx.waitUntil(cupsTick(env).then((r) => (r.ran ? null : ytRun(env).then(() => lineupRun(env)).then(() => cupRun(env)))).finally(() => fpFlush(env))); return; } // cups automation slot (falls back when idle)
     if (c === "*/5 * * * *" || m5) { ctx.waitUntil(ytRun(env).then(() => lineupRun(env)).then(() => cupRun(env)).finally(() => fpFlush(env))); return; }
     // 2026-11-20 (duplicate Ronaldo goal): serialize the per-minute tick — a slow tick (>60 s) overlaps the next cron invocation and both process the same events (the HT dup_event + the orphaned Galeno pub: claim both point at concurrency). The loser logs tick_overlap and skips the per-minute chain only (the time-gated jobs above already returned; foEvaluate above still runs). Lock TTL 180 s bounds the skip window if a tick dies mid-chain; the lock is released when the chain finishes. Fail-open: claimOnce returns true when the DO+KV are both down, so the tick proceeds (publishing never stops on a lock outage). Skipped ticks lose nothing: the feed HWM does not advance on them, so events are picked up later inside the 30-min MAX_AGE window.
@@ -7125,7 +7183,7 @@ async function fpReport(env) {
 
 export const setReach = (v) => { REACH_ON = !!v; };
 export const setAfViaRelay = (v) => { AF_VIA_RELAY = !!v; }; // test hook for the AF relay flip (2026-11-21) — live flip is the AF_VIA_RELAY const (flipped true 2026-11-23)
-export { tgNorm, tgChoose, tgRetag, tgSplit, tgIndex, tagsValidate, tagsSelftest, tagsLoad, tagsRoute, tagsState, tagsReset, tagsSet, TAGS_SEED, TG_LATIN_ALLOW, kvbReset, hasBait, reachClean, kvFlush, guardFlush, guardLog, foRecord, foEvaluate, kvCacheClear, KV_LIMITS, KV_GW_RESERVE, CAF_LG, CAF_LG_NAMES, CAF_LOGO_KEYS, CAF_OFFICIAL, cafEmbL, cafMarkL, cafLayerId, cxLogoL, xl, xurlBig, csz, CARD_AR_F, CARD_COMP_F, isTopTeam, isTopMatch, isPopTeam, topLine, popular, leagueAr, capUndo, fpPlan, fpMegaFrom, fpFlush, fpNote, fpDaily, fpReport, fpQuiet, fpAlign, fpIsNU, FP, TOP_RE, send2, publishAlbum, albDrain, albQueue, holdUntil, capAllowed, dayCap, threeClockOk, luKey, t2RoundAlbum, scorersCapture, dzHM, asList, crestFor, crestMatch, crestList, crestFotmob, fmBadgeId, FM_BADGE_SEED, cardCrests, crestLayers, NAT_ISO, sha16, claimOnce, claimMany, unclaim, unclaimAll, evKey, evGoalMinKey, evMinKey, minScorerKey, claimMinKeys, zernioFind, ytRun, fixturesRun, onThisDayRun, spHandle, spDecide, spFresh, postStory, storyDrain, ftStar, playerPk, ppLayers, portraitFor, getLastSc, SP, spDO, isBanned, uaeOk, uaeLive, wrapState, kcHandle, kvUsage, KV_ONLY, _setBanUae, run, bufferPost, bufferPost0, zernioPost, woopPost, shapelessPost, hermosoPost, classifyFbErr, pubHealth, cxSetBudget, cxFmCrest, cupsTick, cxActive, cxGroupTick, cxRoundTick, cxFinalTick, cxFinalPost, cxRoundTies, cxMatchCard, cxMatchLayers, cxStandings, cxCards, cxGroupLayers, cxChain, cxNames, cxWikiBoxes, cxClinched, cxCrestPrep, cxPrep, cxComps, CX_GROUPS, CX_ROUNDS, CX_FINALS, CUPS_WIN, bracketRun, cupDay, cupRun, cupNote, cupSide, roundAr, table2Tick, t2Form, t2Standings, t2Layers, t2Render, t2Caption, T2_COMPS, teamKey, playerKey, toArabic, HT_RESUME_LINE, resolve, resolveCheap, cardUrl, firstGoodImage, scorersBlock, espnScorersFallback, fotmobScorersByTeams, verifyFeedGoal, verifyGoalDecide, verifyFtDecide, verifyFeedFt, verifyAfGoal, afGoalDecide, afFindFixture, afLeagueForFm, afTeamMatch, afFetch, afFixtures, feedLeagueKey, fmFindMatch, fmClock, goalMin, parseScore, fmScorersFrom, tr, pl, teamLookup, playerLookup, guardText, guardImageUrl, translitName, phonOK, resolveNames, isBadScorer, tagify, bigTeam, coachOf, badCoachName, groupedLines, POSRANK, POSGRP_AR, koDtLine, espnStatsFor, statsCardUrl, statsScorerLayout, fifaRankingFetch, fifaRankingFetchFifa, fifaRankingFetchWiki, fifaIsoDate, fotmobReferee, refereeLine, fmStartedSet, FM_LG, fmMatchLeagues, fmLgKey, fmLiveRecs, fmFinishedRecs, fmKoEvent, FM_FT_ONLY, rankingCardUrl, rankingCaption, rankingTick, rankingSeed, fifaRowAr, fifaDateStr, kickoffTick, koDecide, koGatePass, logTickSkips, lineupKoWatch, gateDropReason, koCaption, koFetchDay, t2Day, espnEvents, fotmobDay, fotmobEvents, koKey, koSharedKey, koPublish, fmLineupsFrom, fmLineupsByTeams, lineupRun, mustCoverTick, mcPublish, mcGoalKey, postedGoalMinutes, mcGoalScore, mcWrite, mcGet, mcDay, concacafImportantNow, isSauDomestic, sauImportantMatch, isBraDomestic, braImportantMatch, isArgDomestic, argImportantMatch, isEgyDomestic, egyImportantMatch, isNewLeagueCup, isCupFinal, cupFinalRound, isEgyBig, isBraBig, isArgBig, isAlgBig7, isSauBig, LG_EN, makeAccept, extractFbPostId, bumpOkDay, foPost, manualFtTick, manualRound, AMPUTEE_WC, cleanTeamAr, LR, feedJob, feedSplitTick, feedSelfUrl, feedCallSelf, feedHasTransport, feedWatchdogStale, feedAuthOk, FEED_SPLIT_STALE_MS, FEED_SPLIT_TIMEOUT_MS };
+export { tgNorm, tgChoose, tgRetag, tgSplit, tgIndex, tagsValidate, tagsSelftest, tagsLoad, tagsRoute, tagsState, tagsReset, tagsSet, TAGS_SEED, TG_LATIN_ALLOW, kvbReset, hasBait, reachClean, kvFlush, guardFlush, guardLog, foRecord, foEvaluate, kvCacheClear, KV_LIMITS, KV_GW_RESERVE, CAF_LG, CAF_LG_NAMES, CAF_LOGO_KEYS, CAF_OFFICIAL, cafEmbL, cafMarkL, cafLayerId, cxLogoL, xl, xurlBig, csz, CARD_AR_F, CARD_COMP_F, isTopTeam, isTopMatch, isPopTeam, topLine, popular, leagueAr, capUndo, fpPlan, fpMegaFrom, fpFlush, fpNote, fpDaily, fpReport, fpQuiet, fpAlign, fpIsNU, FP, TOP_RE, send2, publishAlbum, albDrain, albQueue, holdUntil, capAllowed, dayCap, threeClockOk, luKey, t2RoundAlbum, scorersCapture, dzHM, asList, crestFor, crestMatch, crestList, crestFotmob, fmBadgeId, FM_BADGE_SEED, cardCrests, crestLayers, NAT_ISO, sha16, claimOnce, claimMany, unclaim, unclaimAll, evKey, evGoalMinKey, evMinKey, minScorerKey, claimMinKeys, zernioFind, ytRun, fixturesRun, onThisDayRun, spHandle, spDecide, spFresh, postStory, storyDrain, ftStar, playerPk, ppLayers, portraitFor, getLastSc, SP, spDO, isBanned, uaeOk, uaeLive, wrapState, kcHandle, kvUsage, KV_ONLY, _setBanUae, run, bufferPost, bufferPost0, zernioPost, woopPost, shapelessPost, hermosoPost, classifyFbErr, pubHealth, cxSetBudget, cxFmCrest, cupsTick, cxActive, cxGroupTick, cxRoundTick, cxFinalTick, cxFinalPost, cxRoundTies, cxMatchCard, cxMatchLayers, cxStandings, cxCards, cxGroupLayers, cxChain, cxNames, cxWikiBoxes, cxClinched, cxCrestPrep, cxPrep, cxComps, CX_GROUPS, CX_ROUNDS, CX_FINALS, CUPS_WIN, bracketRun, cupDay, cupRun, cupNote, cupSide, roundAr, table2Tick, standingsRun, stRoundGate, stTableSig, t2Form, t2Standings, t2Layers, t2Render, t2Caption, T2_COMPS, teamKey, playerKey, toArabic, HT_RESUME_LINE, resolve, resolveCheap, cardUrl, firstGoodImage, scorersBlock, espnScorersFallback, fotmobScorersByTeams, verifyFeedGoal, verifyGoalDecide, verifyFtDecide, verifyFeedFt, verifyAfGoal, afGoalDecide, afFindFixture, afLeagueForFm, afTeamMatch, afFetch, afFixtures, feedLeagueKey, fmFindMatch, fmClock, goalMin, parseScore, fmScorersFrom, tr, pl, teamLookup, playerLookup, guardText, guardImageUrl, translitName, phonOK, resolveNames, isBadScorer, tagify, bigTeam, coachOf, badCoachName, groupedLines, POSRANK, POSGRP_AR, koDtLine, espnStatsFor, statsCardUrl, statsScorerLayout, fifaRankingFetch, fifaRankingFetchFifa, fifaRankingFetchWiki, fifaIsoDate, fotmobReferee, refereeLine, fmStartedSet, FM_LG, fmMatchLeagues, fmLgKey, fmLiveRecs, fmFinishedRecs, fmKoEvent, FM_FT_ONLY, rankingCardUrl, rankingCaption, rankingTick, rankingSeed, fifaRowAr, fifaDateStr, kickoffTick, koDecide, koGatePass, logTickSkips, lineupKoWatch, gateDropReason, koCaption, koFetchDay, t2Day, espnEvents, fotmobDay, fotmobEvents, koKey, koSharedKey, koPublish, fmLineupsFrom, fmLineupsByTeams, lineupRun, mustCoverTick, mcPublish, mcGoalKey, postedGoalMinutes, mcGoalScore, mcWrite, mcGet, mcDay, concacafImportantNow, isSauDomestic, sauImportantMatch, isBraDomestic, braImportantMatch, isArgDomestic, argImportantMatch, isEgyDomestic, egyImportantMatch, isNewLeagueCup, isCupFinal, cupFinalRound, isEgyBig, isBraBig, isArgBig, isAlgBig7, isSauBig, LG_EN, makeAccept, extractFbPostId, bumpOkDay, foPost, manualFtTick, manualRound, AMPUTEE_WC, cleanTeamAr, LR, feedJob, feedSplitTick, feedSelfUrl, feedCallSelf, feedHasTransport, feedWatchdogStale, feedAuthOk, FEED_SPLIT_STALE_MS, FEED_SPLIT_TIMEOUT_MS };
 export const getCard = () => CARD;
 export const setClaimCrit = (v) => { CLAIM_CRIT = !!v; };
 export const getKvLvl = () => KV_LVL;
