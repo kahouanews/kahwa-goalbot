@@ -7678,11 +7678,11 @@ const GOALBOT = {
     const c = event.cron; NM_BUDGET = 5; CLAIM_CRIT = false; CAF_EMB_ON = env0.CAF_MARKS !== "false"; CAF_FORCE_EMB = env0.CAF_EMBLEM === "true";
     const tU = new Date(event.scheduledTime), mU = tU.getUTCMinutes(), hU = tU.getUTCHours();
     const m5 = mU % 5 === 0; // 2026-11-10: single "* * * * *" trigger (goalbot consolidated move, Option A) — route by wall-clock time, not by cron string; old cron-string checks kept as OR-fallbacks only
-    const daily = c === "0 6,9,10 * * *" || (mU === 0 && (hU === 6 || hU === 9 || hU === 10)); // daily first: 06:00 fixtures, 09:00 standings+bracket, 10:00 on-this-day+cxPrep
+    const daily = c === "0 6,8,9,10 * * *" || (mU === 0 && (hU === 6 || hU === 8 || hU === 9 || hU === 10)); // daily first: 06:00 fixtures, 08:00 NBA summary, 09:00 standings+bracket, 10:00 on-this-day+cxPrep
     ctx.waitUntil(foEvaluate(env).catch(() => null)); // failover liveness check on every tick (tffh copy only; shadow mode logs WOULD POST, armed mode posts via foPost)
     if (c === "0 6 * * *" || (daily && hU === 6)) { ctx.waitUntil(fixturesRun(env)); return; }
     if (c === "0 9 * * *" || (daily && hU === 9)) { ctx.waitUntil(standingsRun(env).then(() => bracketRun(env))); return; }
-    if (daily && hU === 8) { ctx.waitUntil(nbaSummaryTick(env).catch(() => null)); return; } // NBA nightly summary 09:00 CET (08:00 UTC) — regular season + Round 1 only; 0 games = no post
+    if (daily && hU === 8) { ctx.waitUntil(nbaSummaryTick(env).then(async (out) => { const r = (out || [])[0] || {}; await guardLog(env, "nba_summary", r.posted ? `posted ${r.games} games via ${r.via}` : `skip=${r.skip || "?"}`, [r.day || ""]); }).catch(() => null)); return; } // NBA nightly summary 09:00 CET (08:00 UTC) — regular season + Round 1 only; 0 games = no post. 2026-11-25: the tick outcome is guard-logged (one nba_summary line/day) — before this fix the branch swallowed the result, so the 25 Nov miss was silent (zero NBA guard entries).
     if (daily && hU !== 10) return;
     if (c === "0 10 * * *" || daily) { ctx.waitUntil(onThisDayRun(env).then(() => cxPrep(env))); return; } // weekly scorersRun replaced by per-league scorersCard after each round (2026-10-26)
     if ((c === "*/5 * * * *" || m5) && env.TABLE_V2 === "true" && env.TABLE_V2_CRON === "slot" && mU % 15 === 10) { ctx.waitUntil(table2Tick(env).finally(() => fpFlush(env))); return; }
