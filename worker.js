@@ -74,7 +74,7 @@ const TEAMS_EXTRA = {"1. FC Heidenheim":"هايدنهايم","1. FC Köln":"كو
 // Order: exact dict -> normalized alias index (accents, punctuation, FC/CF/AFC..., St/Saint, Women/U21) -> KV verified cache (t3:/p3:)
 // -> English Wikipedia Arabic langlink -> Wikidata Arabic label -> Arabic Wikipedia search (phonetic check) -> Gemini press spelling (phonetic check)
 // -> careful phonetic transliteration (last resort, not cached, logged to KV rev:names). Google-translate meanings are never used for names.
-const NM_DROP = new Set(["fc", "cf", "afc", "sfc", "sc", "ac", "as", "ssc", "cd", "ud", "club", "de", "del", "calcio", "football", "futbol", "foot", "the", "and", "fk", "sk", "bk", "ec", "se", "cr", "1907", "estac", "fa"]); // 2026-11-20 RADICAL (Troyes FT): "ESTAC Troyes" == "Troyes" — the feed and FotMob spell the same club differently, and every teamKey comparison (dedupe, verify, crest) must agree // "and" 2026-11-15: "Bosnia and Herzegovina" == "Bosnia-Herzegovina" — one team; filler word, like "the" + "foot" (2026-11-14) // "fa" 2026-11-25 (Sabah FA/FK double KO): the Bluesky actor spells the club "Sabah FA", ESPN/FotMob spell it "Sabah FK" — "fa" was the one suffix NM_DROP missed, so the shared KO key split ("sabah fa" vs "sabah") and both paths posted. "FA" is the same class as "FK"/"FC": an organisation suffix, never identity.
+const NM_DROP = new Set(["fc", "cf", "afc", "sfc", "sc", "ac", "as", "ssc", "cd", "ud", "club", "de", "del", "calcio", "football", "futbol", "foot", "the", "and", "fk", "sk", "bk", "ec", "se", "cr", "1907", "estac", "fa", "kv", "vfb", "tsv", "fsv", "vfl", "spvgg", "sv"]); // 2026-11-20 RADICAL (Troyes FT): "ESTAC Troyes" == "Troyes" — the feed and FotMob spell the same club differently, and every teamKey comparison (dedupe, verify, crest) must agree // "and" 2026-11-15: "Bosnia and Herzegovina" == "Bosnia-Herzegovina" — one team; filler word, like "the" + "foot" (2026-11-14) // "fa" 2026-11-25 (Sabah FA/FK double KO): the Bluesky actor spells the club "Sabah FA", ESPN/FotMob spell it "Sabah FK" — "fa" was the one suffix NM_DROP missed, so the shared KO key split ("sabah fa" vs "sabah") and both paths posted. "FA" is the same class as "FK"/"FC": an organisation suffix, never identity. // "kv" 2026-11-25 (Club Brugge KV crestless, Liverpool 0-3 Brugge): the feed spells it "Club Brugge KV" but ESPN/FotMob spell it "Club Brugge" — same Sabah class, "kv" was the missing suffix, so teamKey was "brugge kv" and every crest arm missed (ESPN key + Arabic arm + FotMob bundle). // "vfb"/"tsv"/"fsv"/"vfl"/"spvgg"/"sv" 2026-11-25 (same class, German legal forms): FotMob/ESPN spell "VfB Stuttgart", "VfL Wolfsburg", "FSV Mainz 05", "TSV 1860 Munich", "SpVgg Greuther Fürth", "SV Werder Bremen", "Hamburger SV" — without these the FotMob bundle scan misses exactly like Stuttgart did. No-collision proof over the 1,084-name known list (TEAMS + TEAMS_EXTRA): each token adds ZERO new key collisions (the single "temouchent" collision is pre-existing, unrelated — "CR Témouchent" vs "Témouchent", two Arabic spellings of one town). "nv" evaluated and NOT added: no club in the known list or in FotMob/ESPN spellings uses it as a legal-form token (Dutch company suffix, not a club suffix in these feeds) — no proven need, so it stays out.
 const NM_W = new Set(["women", "woman", "w", "wfc", "femenino", "feminin", "feminine", "femminile", "frauen", "ladies", "fem"]);
 const nmBase = (s) => String(s || "").replace(/ø/g, "o").replace(/Ø/g, "O").replace(/æ/g, "ae").replace(/Æ/g, "Ae").replace(/ß/g, "ss").replace(/[łŁ]/g, "l").replace(/[đĐ]/g, "d").replace(/ı/g, "i").replace(/œ/g, "oe")
   .normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
@@ -174,8 +174,16 @@ const LITERAL_BAD = /القديس|المتحدة|المدينة|الغابة|ق�
 const cleanAr = (a) => String(a || "").replace(/\s*\(.*?\)\s*/g, " ").replace(/ی/g, "ي").replace(/ک/g, "ك").replace(/(?<!ل)ـ/g, "").replace(/\s+/g, " ").trim();
 const goodAr = (a, latin, kind) => AR(a) && !/[\u06A9\u06AF\u067E\u0686\u0698\u06CC]/.test(a) && !(kind === "P" && LITERAL_BAD.test(a)) && a.split(" ").length <= Math.max(2, latin.split(/[\s-]+/).length + (kind === "T" ? 3 : 1));
 async function nmReview(env, n, kind, got, how) { // newly seen names for human review (KV rev:names, newest first, max 300)
-  try { const k = "rev:names", L = JSON.parse((await env.STATE.get(k)) || "[]"); if (L.some((x) => x.n === n && x.k === kind)) return;
-    L.unshift({ n, k: kind, a: got, how, t: new Date().toISOString() }); await env.STATE.put(k, JSON.stringify(L.slice(0, 300))); } catch {}
+  // 2026-11-25 (crestless-cards fix): a repeat miss used to return silently, so
+  // ?review=1 showed only the FIRST miss and hid every repeat (the Club Brugge KV
+  // miss 20:04:09Z was the only entry while 3 goal cards went out crestless).
+  // Now a repeat updates the existing entry instead: count c, last-seen t, latest
+  // how/a (only when non-empty, so a later crest-miss "" never wipes a good Arabic),
+  // and the entry moves back to the front (newest-first order kept). f = first seen.
+  try { const k = "rev:names", L = JSON.parse((await env.STATE.get(k)) || "[]");
+    const now = new Date().toISOString(), ix = L.findIndex((x) => x.n === n && x.k === kind);
+    if (ix >= 0) { const x = L[ix]; x.c = (x.c || 1) + 1; x.t = now; if (got) x.a = got; if (how) x.how = how; L.splice(ix, 1); L.unshift(x); await env.STATE.put(k, JSON.stringify(L.slice(0, 300))); return; }
+    L.unshift({ n, k: kind, a: got, how, t: now, f: now, c: 1 }); await env.STATE.put(k, JSON.stringify(L.slice(0, 300))); } catch {}
 }
 const teamLatin = (raw) => { const w = String(raw).split(/\s+/).filter((x) => { const k = nmBase(x).replace(/[^a-z0-9]/g, ""); return k && !NM_DROP.has(k) && !NM_W.has(k) && !/^u(1[5-9]|2[0-3])$/.test(k); }); return (w.length ? w : [raw]).join(" "); };
 const WUA = { headers: { "user-agent": "KahwaSportsBot/1.0 (monobb558@gmail.com)" } };
@@ -1345,6 +1353,18 @@ const FM_BADGE_ALIAS = {
   "talleres cordoba": 10101, // FotMob "Talleres"
   "al ahli jeddah": 2530, // goalbot actor form of FotMob "Al Ahli"
   "al hilal saudi": 2529, // goalbot actor form of FotMob "Al Hilal"
+  // 2026-11-25 (crestless-cards fix): the four FotMob exact-key misses — ESPN is up
+  // tonight so these bite only on an ESPN outage, but when it bites the FotMob bundle
+  // scan compares teamKeys and these never match. Ids verified LIVE 25 Nov 22:16-22:17 CET
+  // from FotMob's own day bundle (matches?date=20261125) + each logo PNG fetched 200
+  // (192x192): Stuttgart 10269 = "VfB Stuttgart" (match 6106253, Inter 2-0);
+  // Sporting 9768 = "Sporting CP" (match 6106279, feed spells it "Sporting Lisbon");
+  // PSG 9847 = "Paris Saint-Germain" (match 6106235, feed spells it "PSG");
+  // Bayern 9823 = "Bayern München" (match 6106310, feed spells it "Bayern Munich").
+  "stuttgart": 10269, // FotMob "VfB Stuttgart"
+  "sporting lisbon": 9768, // FotMob "Sporting CP"
+  "psg": 9847, // FotMob "Paris Saint-Germain"
+  "bayern munich": 9823, // FotMob "Bayern München"
 };
 const NAT_ISO = Object.fromEntries(("algeria:dz,morocco:ma,tunisia:tn,egypt:eg,libya:ly,sudan:sd,mauritania:mr,senegal:sn,mali:ml,ivory coast:ci,cote d ivoire:ci,ghana:gh,nigeria:ng,cameroon:cm,"
   + "south africa:za,dr congo:cd,congo dr:cd,congo:cg,burkina faso:bf,guinea:gn,gabon:ga,togo:tg,benin:bj,niger:ne,zambia:zm,angola:ao,kenya:ke,uganda:ug,tanzania:tz,ethiopia:et,cape verde:cv,cabo verde:cv,"
@@ -1431,7 +1451,14 @@ async function crestFotmob(env, name) { // FotMob badge URL, or null — the uni
 async function crestFor(env, name, actor = "") {
   const t = teamKey(name || ""); if (!t.k || t.women || t.youth) return null;
   const iso = NAT_ISO[t.k]; if (iso) return { u: `https://flagcdn.com/w320/${iso}.png`, flag: true }; // a country name is never a club name in these feeds
-  if (NAT_ACTORS.test(actor)) return null;
+  // 2026-11-25 (crestless-cards fix): the old `if (NAT_ACTORS.test(actor)) return null`
+  // blanket kill is REMOVED. It fired for every non-national name arriving via a
+  // national-team actor (uefa/conmebol/afc/concacaf/worldcup.goalbot.dev) — so any club
+  // match carried by e.g. the uefa actor resolved NOTHING, crestlessing the whole
+  // match. National-team names need no actor check: the NAT_ISO line above already
+  // returns their flag for ANY actor. (NAT_ACTORS itself is kept, unused, so the
+  // actor set stays documented; a national name missing from NAT_ISO now falls
+  // through to ESPN/FotMob like any other actor — a FotMob NT badge beats no crest.)
   // 2026-11-20 (universal crests): the actor's own lists FIRST, then EVERY list in CREST_ALL
   // (the old slice(0, own.length + 2) silently dropped esp.1/ita.1/ger.1/fra.1/uefa.europa/
   // arg.1/bra.1/caf.* — La Liga/Serie A/Bundesliga/Ligue 1/UEL/Argentina/Brazil/CAF could never
@@ -1443,11 +1470,11 @@ async function crestFor(env, name, actor = "") {
     const L = await crestList(env, s); if (!L) continue; const u = crestMatch(L, name); if (u) return { u }; }
   return crestFotmob(env, name);
 }
-async function cardCrests(env, card, actor) { // sets card.hcr / card.acr only when BOTH are verified
+async function cardCrests(env, card, actor) { // sets card.hcr / card.acr PER SIDE (2026-11-25 crestless-cards fix: the old all-or-nothing rule dropped BOTH crests on one miss — Liverpool's crest died with Club Brugge's)
   if (env.CARD_CRESTS === "false" || !card || !card.homeEn || !card.awayEn) return;
   try {
     const [h, a] = [await crestFor(env, card.homeEn, actor), await crestFor(env, card.awayEn, actor)];
-    if (h && a) { card.hcr = h; card.acr = a; return; }
+    if (h) card.hcr = h; if (a) card.acr = a;
     for (const [n, c] of [[card.homeEn, h], [card.awayEn, a]]) if (!c) await nmReview(env, n, "C", "", "crest-miss " + actor);
   } catch {}
 }
@@ -1481,10 +1508,13 @@ async function firstGoodImage(urls) { // first URL that fetches OK as a REAL ima
   return "";
 }
 function crestLayers(c) { // inside the score band, at the outer ends; names move inward
+  // 2026-11-25 (crestless-cards fix): per-side — a missing side emits no layer
+  // instead of the whole call assuming both crests exist (the old caller gated on
+  // hcr && acr, so one miss dropped the resolved side's layer too).
   const one = (cr, g) => cr.flag
     ? `l_fetch:${b64u(cr.u)},w_118,h_80,c_fit,r_8/fl_layer_apply,g_${g},x_38,y_198`
     : `l_fetch:${b64u(cr.u)},w_112,h_112,c_pad,b_rgb:00000000/fl_layer_apply,g_${g},x_38,y_198`;
-  return [one(c.hcr, "east"), one(c.acr, "west")];
+  return [...(c.hcr ? [one(c.hcr, "east")] : []), ...(c.acr ? [one(c.acr, "west")] : [])];
 }
 // OFFICIAL LOGOS FIRST (user rule 2026-10-28 01:27 «الأولوية للرسمي دائما اذا كان لا يضر الصفحة»): every card about an African CLUB competition
 // carries that competition's OFFICIAL logo (CAF CL = kahwa_br/cxl_cafcl, Confederation Cup = kahwa_logo_cafcc from Wikipedia, CAF Super Cup =
@@ -1505,12 +1535,12 @@ const cafEmbL = (w, g, x, y) => `l_${CAF_EMB_ID},w_${w},h_${w},c_fit/fl_layer_ap
 function cardUrl(type, c) {
   const L = [];
   const t = (txt, size, col, g, x, y) => L.push(`l_text:Cairo@google_${size}_700:${cenc(guardText(txt, true).text)},co_rgb:${col}/fl_layer_apply,g_${g},x_${x},y_${y}`);
-  const cr = c.hcr && c.acr;
-  if (cr) L.push(...crestLayers(c));
+  const hcr = !!c.hcr, acr = !!c.acr; // 2026-11-25 (crestless-cards fix): per-side — each name is sized by ITS OWN crest, so a single-sided card keeps the resolved crest + the tight name budget on that side and the wide budget on the missing side
+  if (hcr || acr) L.push(...crestLayers(c));
   if (c.lg) { if (type === "red") t(c.lg, csz(c.lg, 960, 34, CARD_COMP_F, 20), "FFD400", "north", 0, 160); else if (type === "ft") { const S = csz(c.lg, 920, 44, CARD_COMP_F, 30); t(c.lg, S, "FFD400", "north", 0, 225 - Math.round(S / 2)); } else t(c.lg, csz(c.lg, 520, 34, CARD_COMP_F, 20), "FFD400", "north", 80, 48); } // 2026-11-21 item 56a (§9): comp lines sized with CARD_COMP_F (0.9, was 0.78) — the same under-measure family as the Sétif score-band defect; the 520px budget is the geometric guard (badge ends ~335, emblem starts ~906) // history: 2026-11-21 dev-1 (owner approved 00:28 CET): FT comp name 44px on the baked navy band (base kahwa_ft_dev1, band y 180-270, centre 225) — the old 21px line was lost over the bright roof panels // 2026-11-17 v75 (radical, Momo "الكتابة الفوق متداخلة"): standard bases carry a ~320px KAHWA badge (ends ~335), so the header sits centred at 620 in the 520px gap to the CAF emblem (starts ~906). 2026-11-17 v82 (Momo: red-card header hidden behind the pill): the kahwa_br/kahwa_red base carries a ~610px-wide pill (ends ~655) — the v75 header at y=48 sits UNDER it and only "مبار" peeks out. On red cards the competition line moves BELOW the pill (y=160, centred at 540, budget 960); the band 160-480 is empty on the red base and a CAF emblem (ends y=152) never reaches it
   // 2026-11-21 item 9 (score band): team names sized with CARD_AR_F + geometric guard budgets — home digit right edge 646 (120px tabular digits centred at 612); no-crest name right edge 1010 → max width 1010-646-20 = 344 (budget 330); crest name right edge 912 → max 246 (budget 245). Away mirrors (digit left edge 434). Do NOT move the scores (±72) — that shifts the score box on every card.
-  if (c.home) t(c.home, cr ? csz(c.home, 245, 56, CARD_AR_F) : csz(c.home, 330, 64, CARD_AR_F), "FFFFFF", "east", cr ? 168 : 70, 200);
-  if (c.away) t(c.away, cr ? csz(c.away, 245, 56, CARD_AR_F) : csz(c.away, 330, 64, CARD_AR_F), "FFFFFF", "west", cr ? 168 : 70, 200);
+  if (c.home) t(c.home, hcr ? csz(c.home, 245, 56, CARD_AR_F) : csz(c.home, 330, 64, CARD_AR_F), "FFFFFF", "east", hcr ? 168 : 70, 200);
+  if (c.away) t(c.away, acr ? csz(c.away, 245, 56, CARD_AR_F) : csz(c.away, 330, 64, CARD_AR_F), "FFFFFF", "west", acr ? 168 : 70, 200);
   if (type !== "ko") { t(String(c.hs), 120, "FFD400", "center", 72, 195); t(String(c.as), 120, "FFD400", "center", -72, 195); }
   if (c.hsc || c.asc) {
     const n = Math.max((c.hsc || "").split("\n").length, (c.asc || "").split("\n").length);
@@ -1896,7 +1926,9 @@ async function cardImageFor(env, kind, card, actor, dry, merged, ar = "") {
   const em = EMERALD_ON(env);
   if (!em) {
     let image = merged || cardUrl(kind, card);
-    if (!dry) { const plain = { ...card }; delete plain.hcr; delete plain.acr; delete plain.stats; try { image = await firstGoodImage([image, cardUrl(kind, plain)]); } catch (e) { if (isPreSendErr(e)) { await guardLog(env, "card_validate_budget", ar, [actor, kind]); } else throw e; } if (card.hcr && card.acr && image && !image.includes("l_fetch:")) await guardLog(env, "crest_card_fail", ar, [actor, kind]); } // 2026-11-25 (subrequest-budget fix): the /img/*.jpg statics are proven corrupt — never in the chain; a budget error keeps the (unvalidated) first URL + a loud log instead of text-only.
+    if (!dry) { const plain = { ...card }; delete plain.hcr; delete plain.acr; delete plain.stats; const crestUrl = image; try { image = await firstGoodImage([image, cardUrl(kind, plain)]); } catch (e) { if (isPreSendErr(e)) { await guardLog(env, "card_validate_budget", ar, [actor, kind]); } else throw e; } // 2026-11-25 (crestless-cards fix): the crest card failed validation and the chain fell to the crestless variant — RETRY the crest card once (Cloudinary fetch is idempotent; a transient fetch failure must not cost both crests). Best-effort only: a failed retry keeps the crestless card, never blocks the post.
+      if ((card.hcr || card.acr) && image && !image.includes("l_fetch:")) { try { const retry = await firstGoodImage([crestUrl]); if (retry) image = retry; } catch (e) { if (isPreSendErr(e)) await guardLog(env, "card_validate_budget", ar, [actor, kind]); } }
+      if ((card.hcr || card.acr) && image && !image.includes("l_fetch:")) await guardLog(env, "crest_card_fail", ar, [actor, kind]); } // 2026-11-25 (subrequest-budget fix): the /img/*.jpg statics are proven corrupt — never in the chain; a budget error keeps the (unvalidated) first URL + a loud log instead of text-only.
     return image;
   }
   if (kind !== "goal" && kind !== "ht" && kind !== "red" && kind !== "ko" && kind !== "ft") { await guardLog(env, "emerald_card_fail", ar, [actor, kind, "no-emerald-template"]); return ""; }
@@ -1910,7 +1942,14 @@ async function cardImageFor(env, kind, card, actor, dry, merged, ar = "") {
     try { good = await firstGoodImage([image, noCrest]); }
     catch (e) { if (isPreSendErr(e)) { await guardLog(env, "card_validate_budget", ar, [actor, kind]); return image; } throw e; } // 2026-11-25 (subrequest-budget fix): the /img/*.jpg statics are proven corrupt — never in the chain; a budget error posts WITH the (unvalidated) card instead of text-only (the Nusa cardless post).
     if (!good) { await guardLog(env, "emerald_card_fail", ar, [actor, kind, "firstGoodImage-empty"]); return ""; }
-    if (card.hcr && card.acr && !good.includes("l_fetch:")) await guardLog(env, "emerald_crest_fail", ar, [actor, kind]);
+    // 2026-11-25 (crestless-cards fix): the crest card failed validation and the
+    // chain fell to the crestless variant — RETRY the crest card once (Cloudinary
+    // fetch is idempotent; a transient fetch failure must not cost both crests).
+    // Best-effort only: a failed retry keeps the crestless card (still posts) and
+    // the emerald_crest_fail log below still fires. No retry when good is "" (both
+    // URLs failed — that is the text-only path, and F9 pins its fetch count).
+    if ((card.hcr || card.acr) && good && !good.includes("l_fetch:")) { try { const retry = await firstGoodImage([image]); if (retry) good = retry; } catch (e) { if (isPreSendErr(e)) await guardLog(env, "card_validate_budget", ar, [actor, kind]); } }
+    if ((card.hcr || card.acr) && !good.includes("l_fetch:")) await guardLog(env, "emerald_crest_fail", ar, [actor, kind]);
     return good;
   } catch (e) { await guardLog(env, "emerald_card_fail", ar, [actor, kind, String(e && e.message || e).slice(0, 80)]); return ""; }
 }
@@ -8284,7 +8323,7 @@ async function fpReport(env) {
 
 export const setReach = (v) => { REACH_ON = !!v; };
 export const setAfViaRelay = (v) => { AF_VIA_RELAY = !!v; }; // test hook for the AF relay flip (2026-11-21) — live flip is the AF_VIA_RELAY const (flipped true 2026-11-23)
-export { tgNorm, tgChoose, tgRetag, tgSplit, tgIndex, tagsValidate, tagsSelftest, tagsLoad, tagsRoute, tagsState, tagsReset, tagsSet, TAGS_SEED, TG_LATIN_ALLOW, kvbReset, hasBait, reachClean, kvFlush, guardFlush, guardLog, foRecord, foEvaluate, kvCacheClear, KV_LIMITS, KV_GW_RESERVE, CAF_LG, CAF_LG_NAMES, CAF_LOGO_KEYS, CAF_OFFICIAL, cafEmbL, cafMarkL, cafLayerId, cxLogoL, xl, xurlBig, csz, CARD_AR_F, CARD_COMP_F, isTopTeam, isTopMatch, isPopTeam, topLine, popular, leagueAr, capUndo, fpPlan, fpMegaFrom, fpFlush, fpNote, fpDaily, fpReport, fpQuiet, fpAlign, fpIsNU, FP, TOP_RE, send2, publishAlbum, albDrain, albQueue, holdUntil, capAllowed, dayCap, threeClockOk, luKey, t2Publish, t2RoundAlbum, scorersCapture, dzHM, asList, crestFor, crestMatch, crestList, crestFotmob, fmBadgeId, FM_BADGE_SEED, FM_BADGE_ALIAS, cardCrests, crestLayers, NAT_ISO, sha16, claimOnce, claimMany, unclaim, unclaimAll, evKey, evGoalMinKey, evMinKey, minScorerKey, claimMinKeys, zernioFind, ytRun, fixturesRun, onThisDayRun, spHandle, spDecide, spFresh, postStory, storyDrain, ftStar, playerPk, ppLayers, portraitFor, getLastSc, SP, spDO, isBanned, uaeOk, uaeLive, wrapState, kcHandle, kvUsage, KV_ONLY, _setBanUae, run, bufferPost, bufferPost0, zernioPost, woopPost, shapelessPost, hermosoPost, classifyFbErr, pubHealth, cxSetBudget, cxFmCrest, cupsTick, cxActive, cxGroupTick, cxRoundTick, cxFinalTick, cxFinalPost, cxRoundTies, cxMatchCard, cxMatchLayers, cxStandings, cxCards, cxGroupLayers, cxChain, cxNames, cxWikiBoxes, cxClinched, cxCrestPrep, cxPrep, cxComps, CX_GROUPS, CX_ROUNDS, CX_FINALS, CUPS_WIN, bracketRun, cupDay, cupRun, cupNote, cupSide, roundAr, table2Tick, standingsRun, stRoundGate, stTableSig, t2Form, t2Standings, t2Layers, t2Render, t2Caption, T2_COMPS, TEAMS, TEAMS_EXTRA, NM_DROP, teamKey, playerKey, toArabic, HT_RESUME_LINE, resolve, resolveCheap, EMERALD_ON, emeraldCardUrl, emeraldStatsCardUrl, emeraldFixtureCard, emeraldLineupLayers, emeraldLineupsUrl, emeraldEndroundCard, endroundZonesFromNotes, endroundPayload, endroundPayloadFromT2, endroundArNames, endroundForm, endroundCrest, t2LeagueGames, ENDROUND_RENDER_URL, ENDROUND_ZONES, ENDROUND_BASE, cardImageFor, xurlSplit, cardUrl, firstGoodImage, scorersBlock, espnScorersFallback, fotmobScorersByTeams, verifyFeedGoal, verifyEspnGoal, feedGoalMark, verifyGoalDecide, verifyFtDecide, verifyFeedFt, verifyAfGoal, afGoalDecide, afFindFixture, afLeagueForFm, afTeamMatch, afFetch, afFixtures, feedLeagueKey, fmFindMatch, fmClock, goalMin, fmMinStr, fmEventTime, parseScore, fmScorersFrom, tr, pl, teamLookup, playerLookup, guardText, guardImageUrl, translitName, phonOK, resolveNames, isBadScorer, tagify, bigTeam, coachOf, badCoachName, groupedLines, POSRANK, POSGRP_AR, koDtLine, espnStatsFor, fmStatsFrom, verifyFtStats, statsCardUrl, statsScorerLayout, fifaRankingFetch, fifaRankingFetchFifa, fifaRankingFetchWiki, fifaIsoDate, fotmobReferee, refereeLine, fmStartedSet, FM_LG, fmMatchLeagues, fmLgKey, fmLiveRecs, fmFinishedRecs, fmKoEvent, FM_FT_ONLY, rankingCardUrl, rankingCaption, rankingTick, rankingSeed, fifaRowAr, fifaDateStr, kickoffTick, koDecide, koGatePass, logTickSkips, lineupKoWatch, gateDropReason, koCaption, koFetchDay, t2Day, espnEvents, fotmobDay, fotmobEvents, koKey, koSharedKey, koFmKey, koPublish, fmLineupsFrom, fmLineupsByTeams, lineupRun, mustCoverTick, mcPublish, mcGoalKey, mcRedKey, isRedCard, isSecondYellow, postedGoalMinutes, mcGoalScore, mcWrite, mcGet, mcDay, concacafImportantNow, isSauDomestic, sauImportantMatch, isBraDomestic, braImportantMatch, isArgDomestic, argImportantMatch, isEgyDomestic, egyImportantMatch, isNewLeagueCup, isCupFinal, cupFinalRound, isEgyBig, isBraBig, isArgBig, isAlgBig7, isSauBig, LG_EN, makeAccept, extractFbPostId, bumpOkDay, foPost, manualFtTick, manualRound, AMPUTEE_WC, NBA_AR, NBA_CARD_SUMMARY, NBA_CARD_MATCH, nbaFetchDay, nbaPhase, nbaSummaryTick, nbaGameTick, nbaCardUrl, nbaParseEvent, nbaSummaryCaption, nbaGameCaption, nbaSeriesLine, cleanTeamAr, LR, feedJob, feedSplitTick, feedSelfUrl, feedCallSelf, feedHasTransport, feedWatchdogStale, feedAuthOk, FEED_SPLIT_STALE_MS, FEED_SPLIT_TIMEOUT_MS };
+export { tgNorm, tgChoose, tgRetag, tgSplit, tgIndex, tagsValidate, tagsSelftest, tagsLoad, tagsRoute, tagsState, tagsReset, tagsSet, TAGS_SEED, TG_LATIN_ALLOW, kvbReset, hasBait, reachClean, kvFlush, guardFlush, guardLog, foRecord, foEvaluate, kvCacheClear, KV_LIMITS, KV_GW_RESERVE, CAF_LG, CAF_LG_NAMES, CAF_LOGO_KEYS, CAF_OFFICIAL, cafEmbL, cafMarkL, cafLayerId, cxLogoL, xl, xurlBig, csz, CARD_AR_F, CARD_COMP_F, isTopTeam, isTopMatch, isPopTeam, topLine, popular, leagueAr, capUndo, fpPlan, fpMegaFrom, fpFlush, fpNote, fpDaily, fpReport, fpQuiet, fpAlign, fpIsNU, FP, TOP_RE, send2, publishAlbum, albDrain, albQueue, holdUntil, capAllowed, dayCap, threeClockOk, luKey, t2Publish, t2RoundAlbum, scorersCapture, dzHM, asList, crestFor, crestMatch, crestList, crestFotmob, fmBadgeId, FM_BADGE_SEED, FM_BADGE_ALIAS, cardCrests, nmReview, crestLayers, NAT_ISO, sha16, claimOnce, claimMany, unclaim, unclaimAll, evKey, evGoalMinKey, evMinKey, minScorerKey, claimMinKeys, zernioFind, ytRun, fixturesRun, onThisDayRun, spHandle, spDecide, spFresh, postStory, storyDrain, ftStar, playerPk, ppLayers, portraitFor, getLastSc, SP, spDO, isBanned, uaeOk, uaeLive, wrapState, kcHandle, kvUsage, KV_ONLY, _setBanUae, run, bufferPost, bufferPost0, zernioPost, woopPost, shapelessPost, hermosoPost, classifyFbErr, pubHealth, cxSetBudget, cxFmCrest, cupsTick, cxActive, cxGroupTick, cxRoundTick, cxFinalTick, cxFinalPost, cxRoundTies, cxMatchCard, cxMatchLayers, cxStandings, cxCards, cxGroupLayers, cxChain, cxNames, cxWikiBoxes, cxClinched, cxCrestPrep, cxPrep, cxComps, CX_GROUPS, CX_ROUNDS, CX_FINALS, CUPS_WIN, bracketRun, cupDay, cupRun, cupNote, cupSide, roundAr, table2Tick, standingsRun, stRoundGate, stTableSig, t2Form, t2Standings, t2Layers, t2Render, t2Caption, T2_COMPS, TEAMS, TEAMS_EXTRA, NM_DROP, teamKey, playerKey, toArabic, HT_RESUME_LINE, resolve, resolveCheap, EMERALD_ON, emeraldCardUrl, emeraldStatsCardUrl, emeraldFixtureCard, emeraldLineupLayers, emeraldLineupsUrl, emeraldEndroundCard, endroundZonesFromNotes, endroundPayload, endroundPayloadFromT2, endroundArNames, endroundForm, endroundCrest, t2LeagueGames, ENDROUND_RENDER_URL, ENDROUND_ZONES, ENDROUND_BASE, cardImageFor, xurlSplit, cardUrl, firstGoodImage, scorersBlock, espnScorersFallback, fotmobScorersByTeams, verifyFeedGoal, verifyEspnGoal, feedGoalMark, verifyGoalDecide, verifyFtDecide, verifyFeedFt, verifyAfGoal, afGoalDecide, afFindFixture, afLeagueForFm, afTeamMatch, afFetch, afFixtures, feedLeagueKey, fmFindMatch, fmClock, goalMin, fmMinStr, fmEventTime, parseScore, fmScorersFrom, tr, pl, teamLookup, playerLookup, guardText, guardImageUrl, translitName, phonOK, resolveNames, isBadScorer, tagify, bigTeam, coachOf, badCoachName, groupedLines, POSRANK, POSGRP_AR, koDtLine, espnStatsFor, fmStatsFrom, verifyFtStats, statsCardUrl, statsScorerLayout, fifaRankingFetch, fifaRankingFetchFifa, fifaRankingFetchWiki, fifaIsoDate, fotmobReferee, refereeLine, fmStartedSet, FM_LG, fmMatchLeagues, fmLgKey, fmLiveRecs, fmFinishedRecs, fmKoEvent, FM_FT_ONLY, rankingCardUrl, rankingCaption, rankingTick, rankingSeed, fifaRowAr, fifaDateStr, kickoffTick, koDecide, koGatePass, logTickSkips, lineupKoWatch, gateDropReason, koCaption, koFetchDay, t2Day, espnEvents, fotmobDay, fotmobEvents, koKey, koSharedKey, koFmKey, koPublish, fmLineupsFrom, fmLineupsByTeams, lineupRun, mustCoverTick, mcPublish, mcGoalKey, mcRedKey, isRedCard, isSecondYellow, postedGoalMinutes, mcGoalScore, mcWrite, mcGet, mcDay, concacafImportantNow, isSauDomestic, sauImportantMatch, isBraDomestic, braImportantMatch, isArgDomestic, argImportantMatch, isEgyDomestic, egyImportantMatch, isNewLeagueCup, isCupFinal, cupFinalRound, isEgyBig, isBraBig, isArgBig, isAlgBig7, isSauBig, LG_EN, makeAccept, extractFbPostId, bumpOkDay, foPost, manualFtTick, manualRound, AMPUTEE_WC, NBA_AR, NBA_CARD_SUMMARY, NBA_CARD_MATCH, nbaFetchDay, nbaPhase, nbaSummaryTick, nbaGameTick, nbaCardUrl, nbaParseEvent, nbaSummaryCaption, nbaGameCaption, nbaSeriesLine, cleanTeamAr, LR, feedJob, feedSplitTick, feedSelfUrl, feedCallSelf, feedHasTransport, feedWatchdogStale, feedAuthOk, FEED_SPLIT_STALE_MS, FEED_SPLIT_TIMEOUT_MS };
 export const getCard = () => CARD;
 export const setClaimCrit = (v) => { CLAIM_CRIT = !!v; };
 export const getKvLvl = () => KV_LVL;

@@ -87,14 +87,14 @@ checkUrl("zamalek-harvest", await crestFor(env, "Zamalek", "espn"), 666002);
 console.log("== crestFor — unknown team ==");
 check("unknown-null", await crestFor(env, "Nonexistent FC XYZ", "espn"), null);
 
-console.log("== cardCrests — both resolve / all-or-nothing kept ==");
+console.log("== cardCrests — both resolve / per-side on one miss (2026-11-25 crestless-cards fix: the old all-or-nothing rule dropped BOTH crests on one miss — Liverpool's crest died with Club Brugge's; now each side is kept independently) ==");
 const card1 = { homeEn: "Al Ahli", awayEn: "Al Nassr FC" };
 await cardCrests(env, card1, "espn");
 checkUrl("card-both-hcr", card1.hcr, 2530);
 checkUrl("card-both-acr", card1.acr, 101918);
 const card2 = { homeEn: "Al Ahli", awayEn: "Nonexistent FC XYZ" };
 await cardCrests(env, card2, "espn");
-check("card-one-miss-hcr", card2.hcr, undefined);
+checkUrl("card-one-miss-hcr", card2.hcr, 2530);
 check("card-one-miss-acr", card2.acr, undefined);
 check("crest-miss-logged", JSON.parse(store.get("rev:names") || "[]").some((x) => x.n === "Nonexistent FC XYZ" && x.how === "crest-miss espn"), true);
 
