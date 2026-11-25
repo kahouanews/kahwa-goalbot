@@ -174,8 +174,8 @@ console.log("== A. mustCover HT posts once; second tick posts nothing ==");
   check("A4 mcht marker set in STATE", (await env.STATE.get("mcht:5970155")) != null);
   const evK = "ev:" + (await sha16(evKey("ht", t1)));
   check("A5 feed ev: key claimed in STATE after the HT", (await env.STATE.get(evK)) != null, evK);
-  const evPuts = env._puts.filter(([k, o]) => k === evK && o && o.expirationTtl === 1800);
-  check("A6 HT ev: claim written with 30-min TTL (1800)", evPuts.length >= 1, JSON.stringify(env._puts.filter(([k]) => k.startsWith("ev:")).map(([k, o]) => [k.slice(0, 12), o && o.expirationTtl])));
+  const evPuts = env._puts.filter(([k, o]) => k === evK && o && o.expirationTtl === 21600);
+  check("A6 HT ev: claim written with 6h TTL (21600) — 2026-11-25 Sabah-Barcelona HT duplicate (41 min)", evPuts.length >= 1, JSON.stringify(env._puts.filter(([k]) => k.startsWith("ev:")).map(([k, o]) => [k.slice(0, 12), o && o.expirationTtl])));
 
   const out2 = await mustCoverTick(env);
   check("A7 tick-2 (same HT window) posts nothing new", posted.length - mark0 === 1, JSON.stringify(out2.map((o) => [o.kind, o.posted, o.skip])));
