@@ -2,7 +2,8 @@
 // (a) claim TTLs 6h -> 30 min (ev: + minute + mcgoal), so a tick killed after claiming self-heals
 // 2026-11-20 (duplicate Ronaldo goal): GOALS keep 6h — the feed/mustCover cross-path
 // dedupe must survive past 30 min (the duplicate fired 37 min after the original).
-// Non-goal kinds keep 30 min; the mcgoal claimKey stays 30 min (in-flight guard only).
+// 2026-11-25 (duplicate Sabah-Barcelona HT, 41 min): HT/FT/RED join goals at 6h via
+// evClaimTtl; KO/var/pen keep 30 min; the mcgoal claimKey stays 30 min (in-flight guard only).
 // (b) mcPublish releases the mc claimKey on koPublish failure (was NOT released -> 6h poison)
 // (c) regression: the exact Niger-Morocco claim keys (computed from the real captions)
 import { readFileSync } from "node:fs";
@@ -13,17 +14,19 @@ const ok = (name, cond) => { console.log((cond ? "PASS" : "FAIL") + "  " + name)
 const DAY = "2026-11-17";
 
 // (a) no UNCONDITIONAL 6*3600 TTL remains on the event/minute/mcgoal claims (KO shared key keeps 6h — match identity, rare).
-// 2026-11-20 (duplicate Ronaldo goal): GOALS use a CONDITIONAL 6h TTL (kind === "goal" ? 6 * 3600 : 30 * 60) —
-// the feed/mustCover cross-path dedupe must survive past 30 min; non-goals keep 30 min.
+// 2026-11-20 (duplicate Ronaldo goal): GOALS use a CONDITIONAL 6h TTL via evClaimTtl —
+// the feed/mustCover cross-path dedupe must survive past 30 min; 2026-11-25: HT/FT/RED
+// join goals at 6h (Sabah-Barcelona HT duplicate, 41 min); KO/var/pen keep 30 min.
 const sixHourClaims = (src.match(/claimOnce\(env, (evK|k|claimKey|evK2), 6 \* 3600/g) || []).length;
 ok("no unconditional 6h TTL on ev:/minute/mcgoal claims", sixHourClaims === 0);
-ok("goal ev: claim uses 6h (2026-11-20 duplicate fix)", src.includes('claimOnce(env, evK, kind === "goal" ? 6 * 3600 : 30 * 60'));
-ok("non-goal ev: claim keeps 30 min (same conditional)", src.includes('claimOnce(env, evK, kind === "goal" ? 6 * 3600 : 30 * 60'));
-ok("minute claims use 30 min", src.includes("claimOnce(env, k, 30 * 60"));
+ok("goal ev: claim uses 6h (2026-11-20 duplicate fix)", src.includes('claimOnce(env, evK, evClaimTtl(kind)'));
+ok("ht/ft/red ev: claims use 6h too (2026-11-25 Sabah-Barcelona HT duplicate)", src.includes('(kind === "goal" || kind === "ht" || kind === "ft" || kind === "red") ? 6 * 3600 : 30 * 60'));
+ok("no bare goal-only TTL conditional remains", !src.includes('kind === "goal" ? 6 * 3600 : 30 * 60'));
+ok("minute-claim default TTL is still 30 min (callers pass evClaimTtl)", src.includes("async function claimMinKeys(env, kind, ar, actor, ttl = 30 * 60)"));
 ok("mcgoal claimKey uses 30 min", src.includes("claimOnce(env, claimKey, 30 * 60"));
-ok("goal evK2 uses 6h (2026-11-20 duplicate fix)", src.includes('claimOnce(env, evK2, kind === "goal" ? 6 * 3600 : 30 * 60'));
-ok("goal minute claims use 6h (run__0)", src.includes('claimMinKeys(env, kind, ar, actor, kind === "goal" ? 6 * 3600 : 30 * 60'));
-ok("goal minute claims use 6h (mcPublish)", src.includes('claimMinKeys(env, kind, ar, "mustcover", kind === "goal" ? 6 * 3600 : 30 * 60'));
+ok("goal evK2 uses 6h (2026-11-20 duplicate fix)", src.includes('claimOnce(env, evK2, evClaimTtl(kind)'));
+ok("goal minute claims use 6h (run__0)", src.includes('claimMinKeys(env, kind, ar, actor, evClaimTtl(kind)'));
+ok("goal minute claims use 6h (mcPublish)", src.includes('claimMinKeys(env, kind, ar, "mustcover", evClaimTtl(kind)'));
 
 // (b) mcPublish failure path releases the claimKey
 const mcFail = src.match(/if \(!res \|\| res\.via === "guard_block"[^}]*mcPublish|await unclaim\(env, claimKey\)/g) || [];
