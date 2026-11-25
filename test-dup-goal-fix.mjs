@@ -315,7 +315,7 @@ console.log("== F. source-level ==");
   check("F12 mcPublish goal evK2 uses 6h TTL", src.includes('claimOnce(env, evK2, kind === "goal" ? 6 * 3600 : 30 * 60'));
   check("F13 mcPublish releases claimKey when evK2 fails", src.includes('if (!(await claimOnce(env, evK2, kind === "goal" ? 6 * 3600 : 30 * 60, "mustcover"))) { await capUndo(env); await unclaim(env, claimKey); return false; }'));
   check("F14 mcPublish releases claimKey when minute keys fail", src.includes('if (mk2 === null) { await capUndo(env); await unclaim(env, claimKey); if (evK2) await unclaim(env, evK2); if (evK3) await unclaim(env, evK3); return false; }')); // 2026-11-21 (HT canonical key): the minute-key failure path also releases evK3 (the HT text key) — same release discipline as evK2
-  check("F15 goals sorted chronologically in mustCoverTick", src.includes(".sort((a, b) => ((+a.time) || (+a.overloadTime) || 0) - ((+b.time) || (+b.overloadTime) || 0))"));
+  check("F15 goals sorted chronologically in mustCoverTick", src.includes("fmEventTime(a) - fmEventTime(b)") && src.includes("const fmEventTime = (g) => (+g.time || 0) + (+g.overloadTime || 0);")); // 2026-11-25 (Leipzig fix): the old inline comparator ((+a.time) || (+a.overloadTime)) mis-ordered stoppage goals (90+4 sorts as 90, before 93'); fmEventTime is the true minute (time + overloadTime) — same ascending order with the stoppage bug fixed
   check("F16 score frozen via mcGoalScore", src.includes("const [h, a] = mcGoalScore(g, evs, i)"));
 }
 
