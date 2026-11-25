@@ -3,7 +3,7 @@
 // live / pending / too-soon / stale), dedupe by round number, ARG two zones,
 // ALG Wikipedia path (+ stale-wiki gate), and the no-repost migration for
 // rounds ARG-16 / ALG-10 posted by the old daily code on 24 Nov 2026.
-import { standingsRun, stRoundGate, stTableSig } from "./worker.js";
+import { standingsRun, stRoundGate, stTableSig, tr, emeraldEndroundCard } from "./worker.js";
 
 let pass = 0, fail = 0;
 const ok = (name, cond, extra = "") => { if (cond) { pass++; } else { fail++; console.log("FAIL:", name, extra); } };
@@ -13,6 +13,10 @@ const iso = (ms) => new Date(ms).toISOString();
 const ymd = (d) => d.toISOString().slice(0, 10).replace(/-/g, "");
 const LAST_FT = NOW - 5 * H; // last finished match 5h ago (settled, >118 min)
 const LAST_FT_DAY = ymd(new Date(LAST_FT));
+
+// 2026-11-25 audit: JS El Biar is شبيبة الأبيار, never جمعية الأبيار (no AS El Biar exists).
+ok("name: JS El Biar -> شبيبة الأبيار", tr("JS El Biar") === "شبيبة الأبيار", tr("JS El Biar"));
+ok("name: جمعية الأبيار gone from the dict", tr("JS El Biar") !== "جمعية الأبيار");
 
 // ---------- pure gate ----------
 const ev = (st, ms) => ({ date: iso(ms), st });
@@ -86,7 +90,7 @@ const STANDINGS = {
 let wikiUpdate = iso(LAST_FT).slice(0, 10); // wiki updated through the last FT day
 const wikiText = () => `{{#invoke:Sports table|main|style=WDL
 |update=${wikiUpdate}
-|team_order=JSK,MCA,CRB,ESS
+|team_order=JSK,MCA,CRB,ESS,JEB
 |name_JSK=[[JS Kabylie]]
 |win_JSK=6|draw_JSK=3|loss_JSK=1|gf_JSK=14|ga_JSK=4
 |name_MCA=[[MC Alger]]
@@ -95,6 +99,8 @@ const wikiText = () => `{{#invoke:Sports table|main|style=WDL
 |win_CRB=5|draw_CRB=2|loss_CRB=2|gf_CRB=9|ga_CRB=5
 |name_ESS=[[ES Sétif]]
 |win_ESS=4|draw_ESS=2|loss_ESS=3|gf_ESS=8|ga_ESS=7
+|name_JEB=[[JS El Biar]]
+|win_JEB=4|draw_JEB=0|loss_JEB=6|gf_JEB=10|ga_JEB=14
 }}`;
 const realFetch = globalThis.fetch;
 globalThis.fetch = async (url) => {
@@ -140,6 +146,8 @@ async function settleSnapshots(env) { // run once to store snapshots, then age t
   ok("full: ARG zone A caption", posts.some((p) => p.message.includes("المجموعة أ") && p.message.includes("الجولة 16")));
   ok("full: ARG zone B caption", posts.some((p) => p.message.includes("المجموعة ب") && p.message.includes("الجولة 16")));
   ok("full: ALG posts round 10", posts.some((p) => p.message.includes("الرابطة المحترفة الأولى") && p.message.includes("الجولة 10")), JSON.stringify(posts.map((p) => p.message.split("\n")[0])));
+  ok("full: ALG names JS El Biar شبيبة الأبيار", posts.some((p) => p.message.includes("شبيبة الأبيار")), JSON.stringify(posts.map((p) => p.message)));
+  ok("full: no post says جمعية الأبيار", !posts.some((p) => p.message.includes("جمعية الأبيار")));
   ok("full: BRA blocked (match within 24h)", out.some((o) => o.id === "bra.1" && o.skip === "matches within 24h"), JSON.stringify(out.filter((o) => o.id === "bra.1")));
   ok("full: T2 leagues skipped (no eng.1 entry)", !out.some((o) => o.id === "eng.1"));
   ok("full: round keys written", (await env.STATE.get("st:round:arg.1:0:16")) === "1" && (await env.STATE.get("st:round:arg.1:1:16")) === "1" && (await env.STATE.get("st:round:alg:10")) === "1");
@@ -169,6 +177,36 @@ async function settleSnapshots(env) { // run once to store snapshots, then age t
   const out = await standingsRun(env, false, false);
   ok("wiki-stale: ALG skipped, no post", !standingsPosts(out).some((p) => p.message.includes("الرابطة المحترفة الأولى")) && out.some((o) => o.id === "alg" && o.skip === "wiki not updated yet"), JSON.stringify(out.filter((o) => o.id === "alg")));
   wikiUpdate = iso(LAST_FT).slice(0, 10);
+}
+
+// ---------- emerald end-round card carries the group label (2026-11-25 audit) ----------
+// The 24 Nov ARG post showed Group A only as "ترتيب الدوري الأرجنتيني" with no
+// group label. The caption label is covered above; this proves the CARD (the
+// part readers see first) also carries it — subtitle "الدوري الأرجنتيني · المجموعة أ".
+{
+  const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0]);
+  const cardFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    const u = String(url);
+    if (u.includes("instabox.tech/render-table"))
+      return new Response(png, { status: 200, headers: { "content-type": "image/png" } });
+    if (u.includes("api.cloudinary.com"))
+      return new Response(JSON.stringify({ public_id: "kahwa_br/endround_test" }), { status: 200 });
+    return cardFetch(url);
+  };
+  const rows = [
+    { rank: 1, team: "إنستيتوتو", played: 16, W: 10, D: 4, L: 2, GF: 22, GA: 10, GD: 12, pts: 34, form: "WWDLW" },
+    { rank: 2, team: "بوكا جونيورز", played: 16, W: 9, D: 6, L: 1, GF: 24, GA: 14, GD: 10, pts: 33, form: "WDWWW" },
+  ];
+  const envKey = { ENDROUND_RENDER_KEY: "test-key" };
+  const urlA = await emeraldEndroundCard(envKey, { lg: "arg.1", lgAr: "الدوري الأرجنتيني", zone: "أ", rnd: 16,
+    payload: { league: "arg.1", round: 16, rows, zones: [{ start: 1, end: 8, color: "#35E5A0", label: "تأهل لثمن النهائي" }] } });
+  const decA = decodeURIComponent(urlA);
+  ok("card: ARG Group A subtitle carries المجموعة أ", decA.includes("المجموعة أ") && decA.includes("الدوري الأرجنتيني"), decA.slice(0, 200));
+  const urlNoZone = await emeraldEndroundCard(envKey, { lg: "arg.1", lgAr: "الدوري الأرجنتيني", zone: "", rnd: 16,
+    payload: { league: "arg.1", round: 16, rows, zones: [] } });
+  ok("card: no zone -> no المجموعة on the card", !decodeURIComponent(urlNoZone).includes("المجموعة"));
+  globalThis.fetch = cardFetch;
 }
 
 globalThis.fetch = realFetch;
