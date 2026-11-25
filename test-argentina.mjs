@@ -45,7 +45,7 @@ ok("one-big goal blocked (river-velez)", ar === null, ar);
 ar = toArabic("🏁 FULLTIME — Belgrano 0–1 River Plate. Argentine Liga Profesional de Fútbol", M, true, null);
 ok("one-big FT blocked (belgrano-river)", ar === null, ar);
 ar = toArabic("GOAL! 50' — J. Ávalos scores for Independiente. Independiente 1–0 Argentinos Juniors. Liga Profesional - Clausura - 8th Finals", M, false, null);
-ok("one-big fotmob goal blocked", ar === null, ar);
+ok("one-big fotmob goal POSTS in a playoff tie (2026-11-26 rule — was blocked before)", ar !== null, ar);
 
 // ---- BLOCK: 0-big matches (live negative control: Vélez–Belgrano, 20 Nov) ----
 ar = toArabic("🏁 FULLTIME — Vélez Sarsfield 1–1 Belgrano. Liga Profesional - Clausura - 8th Finals", M, true, null);

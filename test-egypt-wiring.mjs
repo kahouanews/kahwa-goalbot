@@ -242,7 +242,7 @@ const src = readFileSync("./worker.js", "utf8");
 checkTrue("mustCoverTick calls fmFinishedRecs", src.includes("await fmFinishedRecs(env, [day])"));
 checkTrue("mustCoverTick merges finished recs deduped by fmId", src.includes("haveF.has(String(r.fmId))"));
 checkTrue("mustCoverTick computes isFinal from cupFinalRound(det)", src.includes("cupFinalRound(det) === \"final\""));
-checkTrue("mustCoverTick FT+HT+goals branches pass { isFinal }", (src.match(/toArabic\(raw, "mustcover", \{ isFinal \}\)/g) || []).length === 3); // was 2 before the 2026-11-21 HT branch (FT + goals); HT is the third
+checkTrue("mustCoverTick FT+HT+goals branches pass { isFinal, isPlayoff }", (src.match(/toArabic\(raw, "mustcover", \{ isFinal, isPlayoff \}\)/g) || []).length === 3); // was { isFinal } before the 2026-11-26 playoff rule (FT + goals + HT)
 checkTrue("mustCoverTick Egypt structured guard", src.includes("isEgyDomestic(lgEn, \"mustcover\") && !egyImportantMatch(home, away, lgEn, \"mustcover\", { isFinal })"));
 checkTrue("kickoffTick has the FotMob loop (src fotmob)", src.includes("ESPN_LG.filter((x) => x.src === \"fotmob\")"));
 checkTrue("kickoffTick loop uses fmKoEvent", src.includes("fmKoEvent(L, e)"));

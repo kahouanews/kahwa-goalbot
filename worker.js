@@ -4463,7 +4463,13 @@ function koGatePass(ev, leagueName, isFinal) { // isFinal: STEP 2 — a new-leag
   if (/^Brazilian Serie A$/i.test(lg) && !(isBraBig(home) && isBraBig(away))) return "brazil";
   // owner rule 2026-11-20 (Momo: Argentina — only high-viewership matches): kickoffs
   // need BOTH teams big too (lg here is the ESPN display name).
-  if (/^Argentine Liga Profesional de Fútbol$/i.test(lg) && !(isArgBig(home) && isArgBig(away))) return "argentina";
+  if (/^Argentine Liga Profesional de Fútbol$/i.test(lg) && !(isArgBig(home) && isArgBig(away))) {
+    // 2026-11-26 (Momo: Boca–Rivadavia): a league PLAYOFF (knockout) tie passes
+    // on ONE big team. The signal rides on the ev object (ev.isPlayoff from the
+    // caller's det, or ev.stage = FotMob tournamentStage). Regular season keeps both-big.
+    if ((ev.isPlayoff || isArgPlayoffRound(ev.stage)) && (isArgBig(home) || isArgBig(away))) return "";
+    return "argentina";
+  }
   // owner rule 2026-11-21 (Momo: Egypt — only high-viewership matches): kickoffs
   // need BOTH teams big too (lg here is the LG_EN display name, "Egyptian Premier League").
   // Reached by the FotMob-KO loop in kickoffTick (Egypt has no ESPN scoreboard).
@@ -5169,6 +5175,7 @@ async function mustCoverTick(env, dry = false) {
       const hs = String(teams[0].score ?? 0), as = String(teams[1].score ?? 0);
       const lgEn = LG_EN[rec.lg] || rec.lg || "";
       const isFinal = isNewLeagueCup(lgEn, "mustcover") && cupFinalRound(det) === "final"; // 2026-11-21 (Egypt wiring, v137 on the FotMob path): the feed path sets isFinal via isCupFinal; must-cover never did, so a 0-big new-league cup final via FotMob was blocked by the both-big gate. det is already fetched — cupFinalRound reads it, no extra call. League matches short-circuit on isNewLeagueCup.
+      const isPlayoff = isArgDomestic(lgEn, "mustcover") === "l1" && isArgPlayoffRound(cupFinalRound(det)); // 2026-11-26 (Momo: Boca–Rivadavia): Argentina league playoff (knockout) — one big team passes (round from FotMob matchDetails, same source as cupFinalRound)
       if (rec.lg === "alg" && !(isAlgBig7(home) && isAlgBig7(away))) { out.push({ fmId: rec.fmId, home, away, lg: lgEn, kind: "gate", skip: "algeria" }); continue; } // Tier B on the structured key — immune to league-name strings (covers goals + FT). 2026-11-24 (radical fix): was a silent `continue` — the drop left no trace anywhere.
       if (isEgyDomestic(lgEn, "mustcover") && !egyImportantMatch(home, away, lgEn, "mustcover", { isFinal })) { out.push({ fmId: rec.fmId, home, away, lg: lgEn, kind: "gate", skip: "egypt" }); continue; } // Egypt both-big (Momo 2026-11-21) on the structured key — mirrors the toArabic gate; a cup final passes via isFinal. 2026-11-24 (radical fix): was a silent `continue`.
       const ev = { id: "fm" + rec.fmId, home, away, lgName: lgEn };
@@ -5188,7 +5195,7 @@ async function mustCoverTick(env, dry = false) {
             let feedFt = false;
             try { feedFt = !!(await env.STATE.get("ev:ft:fm" + rec.fmId)); } catch {}
             const raw = `\u{1F3C1} FULLTIME. ${home} ${hs}\u2013${as} ${away}. ${lgEn}`;
-            let ar = toArabic(raw, "mustcover", { isFinal });
+            let ar = toArabic(raw, "mustcover", { isFinal, isPlayoff });
             const fcard = CARD; // 2026-11-24 (sports audit, JSK–MCA FT card): capture with the caption — postedGoalMinutes, the 45 s retry and the missed-goal sweep below all await, and the sweep's own toArabic calls replace the module-level CARD before mcPublish reads it.
             if (ar) {
               const sc0 = { home, away, hs, as, league: lgEn };
@@ -5219,7 +5226,7 @@ async function mustCoverTick(env, dry = false) {
                   const spen = sg.goalDescription === "Penalty" || sg.suffix === "Pen";
                   const [sh, sa] = mcGoalScore(sg, sev, si);
                   const sraw = sog ? `${splayer} ${smin}' \u2014 Own goal, for ${scredited}. ${home} ${sh}\u2013${sa} ${away}. ${lgEn}` : `GOAL! ${smin}' \u2014 ${splayer} scores for ${scredited}. ${home} ${sh}\u2013${sa} ${away}. ${lgEn}${spen ? " (pen)" : ""}`;
-                  const sar = toArabic(sraw, "mustcover", { isFinal });
+                  const sar = toArabic(sraw, "mustcover", { isFinal, isPlayoff });
                   const scard = CARD; // 2026-11-24 (sports audit, JSK–MCA FT card): the sweep's toArabic REPLACES the module-level CARD — a sweep goal whose mcPublish then refuses to duplicate (minute claim held by the feed post) left a goal card behind for the FT post to render. Capture it per goal and pass it explicitly.
                   if (!sar) continue;
                   const sposted = await mcPublish(env, sar, "goal", top, ev, skey, dry, scard);
@@ -5239,7 +5246,7 @@ async function mustCoverTick(env, dry = false) {
                   if (!srplayer) continue;
                   const srcredited = sr.isHome ? home : away;
                   const srraw = `🟥 Red Card ${srmin}' — ${srplayer} (${srcredited}). ${home} ${hs}–${as} ${away}. ${lgEn}`;
-                  const srar = toArabic(srraw, "mustcover", { isFinal });
+                  const srar = toArabic(srraw, "mustcover", { isFinal, isPlayoff });
                   const srcard = CARD;
                   if (!srar) continue;
                   const srposted = await mcPublish(env, srar, "red", top, ev, skeyR, dry, srcard);
@@ -5253,7 +5260,7 @@ async function mustCoverTick(env, dry = false) {
                 const posted = await mcPublish(env, ar, "ft", top, ev, `mcft:${rec.fmId}`, dry, fcard);
                 out.push({ fmId: rec.fmId, home, away, kind: "ft", posted: !!posted, ...(posted ? {} : { skip: "publish" }) });
               }
-            } else out.push({ fmId: rec.fmId, home, away, kind: "ft", skip: koGatePass({ home, away, lgName: lgEn }, lgEn) || "gated" }); // 2026-11-24 (radical fix): the specific gate reason, not the bare word "gated"
+            } else out.push({ fmId: rec.fmId, home, away, kind: "ft", skip: koGatePass({ home, away, lgName: lgEn, isPlayoff }, lgEn, isFinal) || "gated" }); // 2026-11-24 (radical fix): the specific gate reason, not the bare word "gated"
           }
         } catch {}
         continue; // finished: goals are covered by the FT post
@@ -5274,7 +5281,7 @@ async function mustCoverTick(env, dry = false) {
           const key = `mcht:${rec.fmId}`;
           if (!(await env.STATE.get(key))) {
             const raw = `⏸️ HALFTIME. ${home} ${hs}\u2013${as} ${away}. ${lgEn}`;
-            let ar = toArabic(raw, "mustcover", { isFinal });
+            let ar = toArabic(raw, "mustcover", { isFinal, isPlayoff });
             const hcard = CARD; // 2026-11-24 (sports audit, JSK–MCA FT card): capture with the caption — the 45 s retry below awaits before mcPublish reads the module-level CARD.
             if (ar) {
               const sc0 = { home, away, hs, as, league: lgEn };
@@ -5291,7 +5298,7 @@ async function mustCoverTick(env, dry = false) {
               }
               const posted = await mcPublish(env, ar, "ht", top, ev, key, dry, hcard);
               out.push({ fmId: rec.fmId, home, away, kind: "ht", posted: !!posted, ...(posted ? {} : { skip: "publish" }) });
-            } else out.push({ fmId: rec.fmId, home, away, kind: "ht", skip: koGatePass({ home, away, lgName: lgEn }, lgEn) || "gated" }); // 2026-11-24 (radical fix): the specific gate reason, not the bare word "gated"
+            } else out.push({ fmId: rec.fmId, home, away, kind: "ht", skip: koGatePass({ home, away, lgName: lgEn, isPlayoff }, lgEn, isFinal) || "gated" }); // 2026-11-24 (radical fix): the specific gate reason, not the bare word "gated"
           }
         } catch {}
       }
@@ -5324,9 +5331,9 @@ async function mustCoverTick(env, dry = false) {
           let raw;
           if (og) raw = `${player} ${min}' \u2014 Own goal, for ${credited}. ${home} ${ghs}\u2013${gas} ${away}. ${lgEn}`;
           else raw = `GOAL! ${min}' \u2014 ${player} scores for ${credited}. ${home} ${ghs}\u2013${gas} ${away}. ${lgEn}${pen ? " (pen)" : ""}`;
-          const ar = toArabic(raw, "mustcover", { isFinal });
+          const ar = toArabic(raw, "mustcover", { isFinal, isPlayoff });
           const gcard = CARD; // 2026-11-24 (sports audit, JSK–MCA FT card): capture with the caption — the API-Football verify below awaits before mcPublish reads the module-level CARD.
-          if (!ar) { out.push({ fmId: rec.fmId, home, away, kind: "goal", idx: i, skip: koGatePass({ home, away, lgName: lgEn }, lgEn) || "gated" }); continue; } // 2026-11-24 (radical fix): the specific gate reason, not the bare word "gated"
+          if (!ar) { out.push({ fmId: rec.fmId, home, away, kind: "goal", idx: i, skip: koGatePass({ home, away, lgName: lgEn, isPlayoff }, lgEn, isFinal) || "gated" }); continue; } // 2026-11-24 (radical fix): the specific gate reason, not the bare word "gated"
           // 2026-11-25 (Leipzig Nusa 90+4' posted AFTER the FT post): never a live-goal post once the FT for this match is out. The FT branch above `continue`s when det shows finished; this catches FotMob finished-flag lag. The FT sweep stays the only post-FT goal route.
           try { if ((await env.STATE.get("ev:ft:fm" + rec.fmId)) || (await env.STATE.get("mcft:" + rec.fmId))) { await guardLog(env, "goal_after_ft", ar, ["mustcover", "fm" + rec.fmId]); out.push({ fmId: rec.fmId, home, away, kind: "goal", idx: i, min, player, skip: "goal-after-ft" }); continue; } } catch {}
           // 2026-11-24 (Al-Sadd Waad 22'): LATE-GOAL RECOVERY — the old blanket
@@ -5413,9 +5420,9 @@ async function mustCoverTick(env, dry = false) {
           const rcredited = r.isHome ? home : away;
           const secondYellow = isSecondYellow(r); // always false today: FotMob carries no second-yellow discriminator
           const rraw = secondYellow ? `🟥 Second Yellow (off) ${rmin}' — ${rplayer} (${rcredited}). ${home} ${hs}–${as} ${away}. ${lgEn}` : `🟥 Red Card ${rmin}' — ${rplayer} (${rcredited}). ${home} ${hs}–${as} ${away}. ${lgEn}`;
-          const rar = toArabic(rraw, "mustcover", { isFinal });
+          const rar = toArabic(rraw, "mustcover", { isFinal, isPlayoff });
           const rcard = CARD;
-          if (!rar) { out.push({ fmId: rec.fmId, home, away, kind: "red", idx: i, skip: koGatePass({ home, away, lgName: lgEn }, lgEn) || "gated" }); continue; }
+          if (!rar) { out.push({ fmId: rec.fmId, home, away, kind: "red", idx: i, skip: koGatePass({ home, away, lgName: lgEn, isPlayoff }, lgEn, isFinal) || "gated" }); continue; }
           const rposted = await mcPublish(env, rar, "red", top, ev, key, dry, rcard);
           out.push({ fmId: rec.fmId, home, away, kind: "red", idx: i, min: rmin, player: rplayer, posted: !!rposted, ...(rposted ? {} : { skip: "publish" }) });
         } catch {}
@@ -5432,7 +5439,7 @@ async function mustCoverTick(env, dry = false) {
       // fix, so a feed-posted phantom IS retractable here).
       // Feed phantoms are also prevented pre-post (U3/U4
       // settle — a feed goal FotMob never lists can no longer post at all).
-      try { const corr = await mcRetractCheck(env, det, rec, home, away, lgEn, ev, top, isFinal, curMin, dry); for (const c of corr) out.push(c); } catch {}
+      try { const corr = await mcRetractCheck(env, det, rec, home, away, lgEn, ev, top, isFinal, curMin, dry, isPlayoff); for (const c of corr) out.push(c); } catch {}
     }
   }
   return out;
@@ -5455,7 +5462,7 @@ async function mustCoverTick(env, dry = false) {
 // published via mcPublish kind "var" with its own once-only key
 // mccorr:<fmId>:<min>:<teamKey>:<pk> (24h TTL via mcPublish) — a second tick
 // never re-corrects. Never throws; no list API on STATE -> no retractions.
-async function mcRetractCheck(env, det, rec, home, away, lgEn, ev, top, isFinal, curMin, dry) {
+async function mcRetractCheck(env, det, rec, home, away, lgEn, ev, top, isFinal, curMin, dry, isPlayoff) { // isPlayoff: 2026-11-26 (Momo: Boca–Rivadavia) — a VAR retraction correction for a league playoff tie passes on one big team, like the goal it corrects
   const out = [];
   try {
     const raw = (env.STATE && env.STATE.raw) || env.STATE;
@@ -5501,7 +5508,7 @@ async function mcRetractCheck(env, det, rec, home, away, lgEn, ev, top, isFinal,
       if (!proven) continue;
       const credited = isHomeSide ? home : away;
       const rawTxt = `VARX ${minStr}' \u2014 ${credited}. ${home} ${hh}\u2013${ha} ${away}. ${lgEn}`;
-      const ar = toArabic(rawTxt, "mustcover", { isFinal });
+      const ar = toArabic(rawTxt, "mustcover", { isFinal, isPlayoff });
       const ccard = CARD;
       if (!ar) continue;
       await guardLog(env, "goal_retracted", ar, ["mustcover", "min=" + minStr, "clock=" + curMin]);
@@ -6447,7 +6454,7 @@ async function fotmobEvents(env, lg, dates) { // -> espnEvents-shaped events; []
     for (const mt of fmMatchLeagues(j, lg)) {
       const st = mt.status || {}, ko = Date.parse(st.utcTime || "");
       if (!ko || seen.has(mt.id)) continue; seen.add(mt.id);
-      out.push({ id: "fm" + mt.id, date: new Date(ko).toISOString(), st: st.finished ? "post" : st.started ? "in" : "pre", home: mt.home?.name || "", away: mt.away?.name || "" });
+      out.push({ id: "fm" + mt.id, date: new Date(ko).toISOString(), st: st.finished ? "post" : st.started ? "in" : "pre", home: mt.home?.name || "", away: mt.away?.name || "", stage: mt.tournamentStage || "" }); // 2026-11-26: stage rides along so koGatePass can tell a league playoff (knockout) tie from the regular season
     }
   }
   return loaded ? out : null;
@@ -8125,11 +8132,23 @@ function isArgDomestic(league, actor) {
   if (/Liga Profesional/i.test(L)) return "l1";
   return "";
 }
+// 2026-11-26 (Momo: cover Boca–Rivadavia fully): a Clausura/Apertura PLAYOFF
+// (knockout) tie passes on ONE big team — the regular season keeps both-big.
+// The round string is "Clausura - 8th Finals" / "Quarter-finals" /
+// "Semi-finals" / "Final" (FotMob tournamentStage, league suffix, or
+// matchDetails matchRound). Regular-season strings ("Liga Profesional",
+// "Liga Profesional - Clausura", "Argentine Liga Profesional de Fútbol")
+// carry no round and stay both-big.
+const ARG_PLAYOFF_RE = /\b(8th finals|quarter-?finals?|semi-?finals?|final)\b/i;
+function isArgPlayoffRound(s) { return ARG_PLAYOFF_RE.test(String(s || "")); }
 function argImportantMatch(home, away, league, actor, opts) {
   const kind = isArgDomestic(league, actor);
   if (!kind) return true; // not an Argentina domestic match — other gates decide
   if (kind === "supercup") return true; // one-match final, always
   if (kind === "cup" && opts && opts.isFinal) return true; // STEP 2 (Momo 2026-11-20 "الجداد فقط"): Copa Argentina final always passes, whatever the teams
+  // 2026-11-26 (Momo: Boca–Rivadavia): a league PLAYOFF tie passes on ONE big
+  // team — the round is in the league string (feed) or opts.isPlayoff (mustCover det).
+  if (kind === "l1" && (isArgPlayoffRound(league) || (opts && opts.isPlayoff)) && (isArgBig(home) || isArgBig(away))) return true;
   // League AND other cup rounds: both teams big.
   return isArgBig(home) && isArgBig(away);
 }
@@ -8326,7 +8345,7 @@ async function fpReport(env) {
 
 export const setReach = (v) => { REACH_ON = !!v; };
 export const setAfViaRelay = (v) => { AF_VIA_RELAY = !!v; }; // test hook for the AF relay flip (2026-11-21) — live flip is the AF_VIA_RELAY const (flipped true 2026-11-23)
-export { tgNorm, tgChoose, tgRetag, tgSplit, tgIndex, tagsValidate, tagsSelftest, tagsLoad, tagsRoute, tagsState, tagsReset, tagsSet, TAGS_SEED, TG_LATIN_ALLOW, kvbReset, hasBait, reachClean, kvFlush, guardFlush, guardLog, foRecord, foEvaluate, kvCacheClear, KV_LIMITS, KV_GW_RESERVE, CAF_LG, CAF_LG_NAMES, CAF_LOGO_KEYS, CAF_OFFICIAL, cafEmbL, cafMarkL, cafLayerId, cxLogoL, xl, xurlBig, csz, CARD_AR_F, CARD_COMP_F, isTopTeam, isTopMatch, isPopTeam, topLine, popular, leagueAr, capUndo, fpPlan, fpMegaFrom, fpFlush, fpNote, fpDaily, fpReport, fpQuiet, fpAlign, fpIsNU, FP, TOP_RE, send2, publishAlbum, albDrain, albQueue, holdUntil, capAllowed, dayCap, threeClockOk, luKey, t2Publish, t2RoundAlbum, scorersCapture, dzHM, asList, crestFor, crestMatch, crestList, crestFotmob, fmBadgeId, FM_BADGE_SEED, FM_BADGE_ALIAS, cardCrests, nmReview, crestLayers, NAT_ISO, sha16, claimOnce, claimMany, unclaim, unclaimAll, evKey, evClaimTtl, evGoalMinKey, evMinKey, minScorerKey, claimMinKeys, zernioFind, ytRun, fixturesRun, onThisDayRun, spHandle, spDecide, spFresh, postStory, storyDrain, ftStar, playerPk, ppLayers, portraitFor, getLastSc, SP, spDO, isBanned, uaeOk, uaeLive, wrapState, kcHandle, kvUsage, KV_ONLY, _setBanUae, run, bufferPost, bufferPost0, zernioPost, woopPost, shapelessPost, hermosoPost, classifyFbErr, pubHealth, cxSetBudget, cxFmCrest, cupsTick, cxActive, cxGroupTick, cxRoundTick, cxFinalTick, cxFinalPost, cxRoundTies, cxMatchCard, cxMatchLayers, cxStandings, cxCards, cxGroupLayers, cxChain, cxNames, cxWikiBoxes, cxClinched, cxCrestPrep, cxPrep, cxComps, CX_GROUPS, CX_ROUNDS, CX_FINALS, CUPS_WIN, bracketRun, cupDay, cupRun, cupNote, cupSide, roundAr, table2Tick, standingsRun, stRoundGate, stTableSig, t2Form, t2Standings, t2Layers, t2Render, t2Caption, T2_COMPS, TEAMS, TEAMS_EXTRA, NM_DROP, teamKey, playerKey, toArabic, HT_RESUME_LINE, resolve, resolveCheap, EMERALD_ON, emeraldCardUrl, emeraldStatsCardUrl, emeraldFixtureCard, emeraldLineupLayers, emeraldLineupsUrl, emeraldEndroundCard, endroundZonesFromNotes, endroundPayload, endroundPayloadFromT2, endroundArNames, endroundForm, endroundCrest, t2LeagueGames, ENDROUND_RENDER_URL, ENDROUND_ZONES, ENDROUND_BASE, cardImageFor, xurlSplit, cardUrl, firstGoodImage, scorersBlock, espnScorersFallback, fotmobScorersByTeams, verifyFeedGoal, verifyEspnGoal, feedGoalMark, verifyGoalDecide, verifyFtDecide, verifyFeedFt, verifyAfGoal, afGoalDecide, afFindFixture, afLeagueForFm, afTeamMatch, afFetch, afFixtures, feedLeagueKey, fmFindMatch, fmClock, goalMin, fmMinStr, fmEventTime, parseScore, fmScorersFrom, tr, pl, teamLookup, playerLookup, guardText, guardImageUrl, translitName, phonOK, resolveNames, isBadScorer, tagify, bigTeam, coachOf, badCoachName, groupedLines, POSRANK, POSGRP_AR, koDtLine, espnStatsFor, fmStatsFrom, verifyFtStats, statsCardUrl, statsScorerLayout, fifaRankingFetch, fifaRankingFetchFifa, fifaRankingFetchWiki, fifaIsoDate, fotmobReferee, refereeLine, fmStartedSet, FM_LG, fmMatchLeagues, fmLgKey, fmLiveRecs, fmFinishedRecs, fmKoEvent, FM_FT_ONLY, rankingCardUrl, rankingCaption, rankingTick, rankingSeed, fifaRowAr, fifaDateStr, kickoffTick, koDecide, koGatePass, logTickSkips, lineupKoWatch, gateDropReason, koCaption, koFetchDay, t2Day, espnEvents, fotmobDay, fotmobEvents, koKey, koSharedKey, koFmKey, koPublish, fmLineupsFrom, fmLineupsByTeams, lineupRun, mustCoverTick, mcPublish, mcGoalKey, mcRedKey, isRedCard, isSecondYellow, postedGoalMinutes, mcGoalScore, mcWrite, mcGet, mcDay, concacafImportantNow, isSauDomestic, sauImportantMatch, isBraDomestic, braImportantMatch, isArgDomestic, argImportantMatch, isEgyDomestic, egyImportantMatch, isNewLeagueCup, isCupFinal, cupFinalRound, isEgyBig, isBraBig, isArgBig, isAlgBig7, isSauBig, LG_EN, makeAccept, extractFbPostId, bumpOkDay, foPost, manualFtTick, manualRound, AMPUTEE_WC, NBA_AR, NBA_CARD_SUMMARY, NBA_CARD_MATCH, nbaFetchDay, nbaPhase, nbaSummaryTick, nbaGameTick, nbaCardUrl, nbaParseEvent, nbaSummaryCaption, nbaGameCaption, nbaSeriesLine, cleanTeamAr, LR, feedJob, feedSplitTick, feedSelfUrl, feedCallSelf, feedHasTransport, feedWatchdogStale, feedAuthOk, FEED_SPLIT_STALE_MS, FEED_SPLIT_TIMEOUT_MS };
+export { tgNorm, tgChoose, tgRetag, tgSplit, tgIndex, tagsValidate, tagsSelftest, tagsLoad, tagsRoute, tagsState, tagsReset, tagsSet, TAGS_SEED, TG_LATIN_ALLOW, kvbReset, hasBait, reachClean, kvFlush, guardFlush, guardLog, foRecord, foEvaluate, kvCacheClear, KV_LIMITS, KV_GW_RESERVE, CAF_LG, CAF_LG_NAMES, CAF_LOGO_KEYS, CAF_OFFICIAL, cafEmbL, cafMarkL, cafLayerId, cxLogoL, xl, xurlBig, csz, CARD_AR_F, CARD_COMP_F, isTopTeam, isTopMatch, isPopTeam, topLine, popular, leagueAr, capUndo, fpPlan, fpMegaFrom, fpFlush, fpNote, fpDaily, fpReport, fpQuiet, fpAlign, fpIsNU, FP, TOP_RE, send2, publishAlbum, albDrain, albQueue, holdUntil, capAllowed, dayCap, threeClockOk, luKey, t2Publish, t2RoundAlbum, scorersCapture, dzHM, asList, crestFor, crestMatch, crestList, crestFotmob, fmBadgeId, FM_BADGE_SEED, FM_BADGE_ALIAS, cardCrests, nmReview, crestLayers, NAT_ISO, sha16, claimOnce, claimMany, unclaim, unclaimAll, evKey, evClaimTtl, evGoalMinKey, evMinKey, minScorerKey, claimMinKeys, zernioFind, ytRun, fixturesRun, onThisDayRun, spHandle, spDecide, spFresh, postStory, storyDrain, ftStar, playerPk, ppLayers, portraitFor, getLastSc, SP, spDO, isBanned, uaeOk, uaeLive, wrapState, kcHandle, kvUsage, KV_ONLY, _setBanUae, run, bufferPost, bufferPost0, zernioPost, woopPost, shapelessPost, hermosoPost, classifyFbErr, pubHealth, cxSetBudget, cxFmCrest, cupsTick, cxActive, cxGroupTick, cxRoundTick, cxFinalTick, cxFinalPost, cxRoundTies, cxMatchCard, cxMatchLayers, cxStandings, cxCards, cxGroupLayers, cxChain, cxNames, cxWikiBoxes, cxClinched, cxCrestPrep, cxPrep, cxComps, CX_GROUPS, CX_ROUNDS, CX_FINALS, CUPS_WIN, bracketRun, cupDay, cupRun, cupNote, cupSide, roundAr, table2Tick, standingsRun, stRoundGate, stTableSig, t2Form, t2Standings, t2Layers, t2Render, t2Caption, T2_COMPS, TEAMS, TEAMS_EXTRA, NM_DROP, teamKey, playerKey, toArabic, HT_RESUME_LINE, resolve, resolveCheap, EMERALD_ON, emeraldCardUrl, emeraldStatsCardUrl, emeraldFixtureCard, emeraldLineupLayers, emeraldLineupsUrl, emeraldEndroundCard, endroundZonesFromNotes, endroundPayload, endroundPayloadFromT2, endroundArNames, endroundForm, endroundCrest, t2LeagueGames, ENDROUND_RENDER_URL, ENDROUND_ZONES, ENDROUND_BASE, cardImageFor, xurlSplit, cardUrl, firstGoodImage, scorersBlock, espnScorersFallback, fotmobScorersByTeams, verifyFeedGoal, verifyEspnGoal, feedGoalMark, verifyGoalDecide, verifyFtDecide, verifyFeedFt, verifyAfGoal, afGoalDecide, afFindFixture, afLeagueForFm, afTeamMatch, afFetch, afFixtures, feedLeagueKey, fmFindMatch, fmClock, goalMin, fmMinStr, fmEventTime, parseScore, fmScorersFrom, tr, pl, teamLookup, playerLookup, guardText, guardImageUrl, translitName, phonOK, resolveNames, isBadScorer, tagify, bigTeam, coachOf, badCoachName, groupedLines, POSRANK, POSGRP_AR, koDtLine, espnStatsFor, fmStatsFrom, verifyFtStats, statsCardUrl, statsScorerLayout, fifaRankingFetch, fifaRankingFetchFifa, fifaRankingFetchWiki, fifaIsoDate, fotmobReferee, refereeLine, fmStartedSet, FM_LG, fmMatchLeagues, fmLgKey, fmLiveRecs, fmFinishedRecs, fmKoEvent, FM_FT_ONLY, rankingCardUrl, rankingCaption, rankingTick, rankingSeed, fifaRowAr, fifaDateStr, kickoffTick, koDecide, koGatePass, logTickSkips, lineupKoWatch, gateDropReason, koCaption, koFetchDay, t2Day, espnEvents, fotmobDay, fotmobEvents, koKey, koSharedKey, koFmKey, koPublish, fmLineupsFrom, fmLineupsByTeams, lineupRun, mustCoverTick, mcPublish, mcGoalKey, mcRedKey, isRedCard, isSecondYellow, postedGoalMinutes, mcGoalScore, mcWrite, mcGet, mcDay, concacafImportantNow, isSauDomestic, sauImportantMatch, isBraDomestic, braImportantMatch, isArgDomestic, argImportantMatch, isEgyDomestic, egyImportantMatch, isNewLeagueCup, isCupFinal, cupFinalRound, isEgyBig, isBraBig, isArgBig, isArgPlayoffRound, isAlgBig7, isSauBig, LG_EN, makeAccept, extractFbPostId, bumpOkDay, foPost, manualFtTick, manualRound, AMPUTEE_WC, NBA_AR, NBA_CARD_SUMMARY, NBA_CARD_MATCH, nbaFetchDay, nbaPhase, nbaSummaryTick, nbaGameTick, nbaCardUrl, nbaParseEvent, nbaSummaryCaption, nbaGameCaption, nbaSeriesLine, cleanTeamAr, LR, feedJob, feedSplitTick, feedSelfUrl, feedCallSelf, feedHasTransport, feedWatchdogStale, feedAuthOk, FEED_SPLIT_STALE_MS, FEED_SPLIT_TIMEOUT_MS };
 export const getCard = () => CARD;
 export const setClaimCrit = (v) => { CLAIM_CRIT = !!v; };
 export const getKvLvl = () => KV_LVL;
