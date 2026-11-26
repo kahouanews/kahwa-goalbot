@@ -1236,7 +1236,7 @@ async function fixtureTruth(env, opts) { // {state, fmId, score, clock, source, 
   try {
     const { home, away, league, actor, lgKey } = opts || {};
     const sc = { home: home || "", away: away || "", league: league || "" };
-    const wantKey = lgKey || feedLeagueKey(league, actor);
+    const wantKey = (lgKey !== undefined && lgKey !== null) ? lgKey : feedLeagueKey(league, actor); // an explicitly-passed "" is a team-only lookup (the manual path: the league string is ambiguous) — it must NOT fall back to feedLeagueKey (|| treats "" as falsy)
     const mid = await fmFindMatch(env, sc, wantKey);
     if (!mid) {
       let outage = false;
@@ -5734,7 +5734,16 @@ async function lineupKoWatch(env, dry = false) {
       const akey = "alert:lineup_no_ko:" + rec.day + ":" + rec.espnId;
       let first = true;
       if (!dry) { try { first = await claimOnce(env, akey, 6 * 3600, "watch"); } catch { first = true; } } // fail-open toward visibility: a dead DO must not silence the alert
-      if (first) { nAlert++; await guardLog(env, "lineup_no_ko", `${rec.home} vs ${rec.away} — ${lgName} :: lineup posted, no KO ${Math.round(ageMin)} min after kickoff (state=${st || "none"})`, [rec.espnId]); }
+      if (first) { nAlert++; await guardLog(env, "lineup_no_ko", `${rec.home} vs ${rec.away} — ${lgName} :: lineup posted, no KO ${Math.round(ageMin)} min after kickoff (state=${st || "none"})`, [rec.espnId]);
+        // §5.6 (radical fix): the lineup-truth watchdog — when the alert fires, check fixture truth. If the fixture is postponed/cancelled, write the blocklist entry (the lineup post itself stays — it was true when posted — but nothing further posts for that fixture) + log lineup_no_ko_postponed.
+        try {
+          const tL = await fixtureTruth(env, { home: rec.home, away: rec.away, league: lgName, actor: "watch" });
+          if (tL && TRUTH_DROP_STATES.includes(tL.state)) {
+            if (!dry) { try { await truthBlockWrite(env, { fmId: tL.fmId, home: rec.home, away: rec.away, day: rec.day, reason: tL.state, actor: "watch" }); } catch {} }
+            try { await guardLog(env, "lineup_no_ko_postponed", `${rec.home} vs ${rec.away} — ${lgName} :: lineup posted, no KO, fixture ${tL.state} (blocklisted)`, [rec.espnId, "fm" + (tL.fmId || "?")]); } catch {}
+          }
+        } catch {}
+      }
     }
   } catch {}
   return out;
@@ -5827,6 +5836,19 @@ async function kickoffTick(env, dry = false) { // poll today's popular matches, 
         let ageCap = MAX_AGE_MS;
         if (!Number.isNaN(koMs0) && now - koMs0 > MAX_AGE_MS && now - koMs0 <= PLAYOFF_KO_MAX_AGE_MS && await koArgPlayoff(env, e)) ageCap = PLAYOFF_KO_MAX_AGE_MS;
         if (!Number.isNaN(koMs0) && now - koMs0 <= ageCap) d = { fire: true, next: "in", why: "rescue_no_ko" };
+      }
+      if (d.fire) { // STEP 5 (radical fix, design §8 step 5): truth-first — the detector fires only when FotMob says the fixture is live. A postponed/cancelled/suspended/abandoned fixture parks as "dead" (terminal, never re-fires) + blocklist; a not-started/absent/unknown fixture is held (no state claim, retry next tick); a finished fixture is stale (skip, bounded by MAX_AGE). "dead" parking stays as a second signal. System paths (detector/mustCover) write the blocklist but do NOT decrement actor trust — trust quarantines feed actors, not the system's own recovery paths.
+        let tKo = null;
+        try { tKo = await fixtureTruth(env, { home: e.home, away: e.away, league: e.lgName || L.k, actor: "espn", lgKey: L.k }); } catch { tKo = null; }
+        if (tKo && TRUTH_DROP_STATES.includes(tKo.state)) {
+          if (!dry) { try { await truthBlockWrite(env, { fmId: tKo.fmId, home: e.home, away: e.away, day: ymd(new Date(e.date)), reason: tKo.state, actor: "espn" }); } catch {} }
+          try { await guardLog(env, "truth_" + tKo.state, `${e.home} vs ${e.away} — ${e.lgName || L.k} :: detector KO refused, fixture ${tKo.state}`, ["espn", "fm" + (tKo.fmId || "?")]); } catch {}
+          d = { fire: false, next: "dead", why: "truth_" + tKo.state };
+        } else if (tKo && TRUTH_HOLD_STATES.includes(tKo.state)) {
+          d = { fire: false, next: prev, why: "truth_" + tKo.state };
+        } else if (tKo && tKo.state === "finished") {
+          d = { fire: false, next: prev, why: "truth_finished" };
+        }
       }
       if (!dry && d.next !== prev) { try { if (env.STATE.putBatched) await env.STATE.putBatched(key, d.next, { expirationTtl: KO_STATE_TTL }); else await env.STATE.put(key, d.next, { expirationTtl: KO_STATE_TTL }); } catch {} } // claim the new state first: exactly-once across ticks (a capped/refused KO is dropped, like a late feed event — never queued); batched via kc_mput, flushed by kvFlush — the shared-KO kc_claim below is the real exactly-once guard
       const base = { lg: L.k, id: e.id, home: e.home, away: e.away, ko: e.date, prev: prev || null, state: e.st, why: d.why };
@@ -6200,6 +6222,16 @@ async function manualFtTick(env, dry = false) {
       if (isAlgDomestic(lgEn, "manual") && !algImportantMatch(e.home, e.away, lgEn, "manual")) { out.push({ key: e.key, kind, skip: "algeria_tierb" }); continue; } // Tier B (manual path): same gate as toArabic, on the structured league string
       const opts = (rn === "F" && isNewLeagueCup(lgEn, "manual")) ? { isFinal: true } : {};
       if (kind === "ft" && e.p1 != null && e.p2 != null) opts.pens = { p1: +e.p1, p2: +e.p2 }; // 2026-11-21 (Amputee SF2): shootout result — p1 = home pens, p2 = away pens (cxFinalPost convention); never into the raw string (parseScore would swallow it into the league field)
+      // STEP 7 (radical fix, design §8 step 7): a manual FT/KO/goal is checked against fixture truth before mcPublish. A blocklisted fixture is refused (truth_blocked — a human must clear the block explicitly, never silently). A drop state (postponed/cancelled/suspended/abandoned) is refused (truth_<state>). A live/not-started fixture is HELD for an FT (not finished yet — retry next tick) but proceeds for a KO/goal; a finished fixture proceeds for FT/goal but refuses a stale KO. An absent/unknown fixture proceeds — the human is the verifier when FotMob cannot adjudicate (e.g. Amputee WC, which FotMob does not cover). The POST /manual handler is intentionally NOT gated (entries are written ahead of the match; this pre-publish check is the guard).
+      {
+        let tM = null;
+        try { if (await isBlocked(env, { home: e.home, away: e.away, day: (e.date || "").slice(0, 10).replace(/-/g, "") || ymd(new Date()) })) { out.push({ key: e.key, kind, skip: "truth_blocked" }); try { await guardLog(env, "truth_blocked", `${e.home} vs ${e.away} — ${lgEn} :: manual ${kind} refused, fixture blocklisted`, ["manual"]); } catch {} continue; } } catch {}
+        try { tM = await fixtureTruth(env, { home: e.home, away: e.away, league: lgEn, actor: "manual", lgKey: "" }); } catch { tM = null; } // lgKey "" = team-only lookup: the manual league string is ambiguous ("Ligue 1" is BOTH the French and the Algerian league — feedLeagueKey resolves it to fra.1), so the teams are the identity, not the label.
+        if (tM && TRUTH_DROP_STATES.includes(tM.state)) { out.push({ key: e.key, kind, skip: "truth_" + tM.state }); try { await guardLog(env, "truth_" + tM.state, `${e.home} vs ${e.away} — ${lgEn} :: manual ${kind} refused, fixture ${tM.state}`, ["manual", "fm" + (tM.fmId || "?")]); } catch {} continue; }
+        if (tM && tM.state === "live" && kind === "ft") { out.push({ key: e.key, kind, skip: "truth_not_finished_yet" }); continue; }
+        if (tM && tM.state === "not-started") { out.push({ key: e.key, kind, skip: "truth_not_started" }); continue; }
+        if (tM && tM.state === "finished" && kind === "ko") { out.push({ key: e.key, kind, skip: "truth_finished" }); continue; }
+      }
       const ar = toArabic(raw, "manual", opts);
       const mcard = CARD; // 2026-11-24 (sports audit, JSK–MCA FT card): capture the card with the caption — mcPublish awaits resolve() before reading the module-level CARD, so a concurrent invocation's toArabic could swap it underneath.
       if (!ar) { out.push({ key: e.key, kind, skip: "gated" }); continue; }
@@ -6394,6 +6426,14 @@ async function mustCoverTick(env, dry = false) {
       const home = teams[0].name, away = teams[1].name;
       const hs = String(teams[0].score ?? 0), as = String(teams[1].score ?? 0);
       const lgEn = LG_EN[rec.lg] || rec.lg || "";
+      // STEP 6 (radical fix, design §8 step 6): one state machine — the FT/HT/live reads below go through fixtureTruthDecide (the same decide function the feed path uses), not three ad-hoc status reads. A drop state (postponed/cancelled/suspended/abandoned) is a proven phantom: blocklist + skip on every path. No trust decrement here — mustCover is a system recovery path, not a feed actor.
+      const truth = fixtureTruthDecide(det, { home, away, league: lgEn }, Date.now());
+      if (TRUTH_DROP_STATES.includes(truth.state)) {
+        if (!dry) { try { await truthBlockWrite(env, { fmId: rec.fmId, home, away, day, reason: truth.state, actor: "mustcover" }); } catch {} }
+        try { await guardLog(env, "truth_" + truth.state, `${home} vs ${away} — ${lgEn} :: mustCover record refused, fixture ${truth.state}`, ["mustcover", "fm" + rec.fmId]); } catch {}
+        out.push({ fmId: rec.fmId, home, away, lg: lgEn, kind: "gate", skip: "truth_" + truth.state });
+        continue;
+      }
       const isFinal = isNewLeagueCup(lgEn, "mustcover") && cupFinalRound(det) === "final"; // 2026-11-21 (Egypt wiring, v137 on the FotMob path): the feed path sets isFinal via isCupFinal; must-cover never did, so a 0-big new-league cup final via FotMob was blocked by the both-big gate. det is already fetched — cupFinalRound reads it, no extra call. League matches short-circuit on isNewLeagueCup.
       const isPlayoff = isArgDomestic(lgEn, "mustcover") === "l1" && isArgPlayoffRound(cupFinalRound(det)); // 2026-11-26 (Momo: Boca–Rivadavia): Argentina league playoff (knockout) — one big team passes (round from FotMob matchDetails, same source as cupFinalRound)
       if (rec.lg === "alg" && !(isAlgBig7(home) && isAlgBig7(away))) { out.push({ fmId: rec.fmId, home, away, lg: lgEn, kind: "gate", skip: "algeria" }); continue; } // Tier B on the structured key — immune to league-name strings (covers goals + FT). 2026-11-24 (radical fix): was a silent `continue` — the drop left no trace anywhere.
@@ -6401,7 +6441,8 @@ async function mustCoverTick(env, dry = false) {
       const ev = { id: "fm" + rec.fmId, home, away, lgName: lgEn };
       const top = isTopMatch(home, away);
       // --- FT (finished): one post, scorers from FotMob (names, not just minutes) ---
-      if (st.finished && !st.cancelled) {
+      // The finished-records sweep (fmFinishedRecs) is the DESIGNATED FT publisher (§5.8): every finished match in a covered league gets its FT from FotMob, whether or not the feed ever mentioned it. The feed FT is a fast path for the same post (dedupe decides which wins), not the only path.
+      if (truth.state === "finished") {
         // 2026-11-20 RADICAL: FT freshness guard — a must-cover FT posts only
         // within 5h of kickoff (a cap-blocked FT must not go out hours late).
         const koTs = Date.parse(det?.general?.matchTimeUTCDate || ""); if (koTs && Date.now() - koTs > 5 * 3600 * 1000) { out.push({ fmId: rec.fmId, home, away, kind: "ft", skip: "stale-ft" }); continue; }
@@ -6515,7 +6556,7 @@ async function mustCoverTick(env, dry = false) {
       // finds no match). No freshness guard needed: the branch fires only while liveTime.short is exactly "HT" — once the 2nd half
       // starts the short becomes "46'" and the branch stops. The toArabic importance gates (small-match / domestic both-big / ...) apply
       // to HT exactly as to FT, so a 0-big HT still posts nothing.
-      if (!st.finished && !st.cancelled && st.liveTime?.short === "HT") {
+      if (truth.state === "live" && st.liveTime?.short === "HT") {
         try {
           const key = `mcht:${rec.fmId}`;
           if (!(await env.STATE.get(key))) {
@@ -6541,7 +6582,7 @@ async function mustCoverTick(env, dry = false) {
           }
         } catch {}
       }
-      if (!st.started || !st.ongoing) continue; // not started yet (or postponed)
+      if (truth.state !== "live" || !st.ongoing) continue; // not live yet (not-started/postponed/absent) — the truth state is the gate, ongoing is the live-clock guard
       // v90b: recency guard — mustCover is a FAST backup (FotMob ~1 min), not a replay of the whole match.
       // Without it, v90's FotMob live records make mustCoverTick re-post OLD goals whose ev: claim expired
       // (30-min TTL, v89) but whose mcgoal marker was never set (the feed posted them, not mustCover).
