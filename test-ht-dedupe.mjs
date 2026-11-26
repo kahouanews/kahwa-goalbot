@@ -185,26 +185,36 @@ console.log("== A. mustCover HT posts once; second tick posts nothing ==");
 // ---------- (B) Cross-path, feed first: mustCover is blocked ----------
 // The ligue1 actor posts the HT; the feed path claims the ev: key. A
 // mustCover tick 3 min later for the same match must post NOTHING.
-console.log("== B. feed HT first, mustCover 3 min later posts nothing ==");
+console.log("== B. feed HT held (absent), mustCover posts it (PR B) ==");
+// CHANGED in the radical fix, PR B: the feed HT's fixture is not in FotMob's
+// bundle (the stub returns {leagues: []}), so the fixture-truth gate HOLDS it
+// (truth_absent) and it never claims the ev key. mustCoverTick — the designated
+// HT publisher (design §6), which resolves the fixture from FotMob's details
+// via the seeded mcDay entry, not the bundle — posts it instead. The old
+// contract ("feed HT first, mustCover 3 min later posts nothing") assumed the
+// feed HT posted; the dedupe itself is still covered by section C (mustCover
+// first, feed replay posts nothing).
 {
   const env = makeEnv(BASE_ENV);
   feedPosts = [
     { uri: "ht-b", at: iso(2), text: "⏸️ HALFTIME. Monaco 0–1 Paris Saint-Germain. Ligue 1" },
     { uri: "g-b", at: iso(40), text: "GOAL! 19' — Ousmane Dembélé scores for Paris Saint-Germain. Monaco 0–1 Paris Saint-Germain. Ligue 1" },
   ];
-  await env.STATE.put("last:" + LIGUE1, iso(10));
+  const seededLast = iso(10);
+  await env.STATE.put("last:" + LIGUE1, seededLast);
   const mark0 = posted.length;
   const outF = await runFeed(env, false);
-  check("B1 feed posts exactly 1 (the HT)", posted.length - mark0 === 1, JSON.stringify(outF.map((o) => (o.message || o.skip || "").slice(0, 60))));
-  check("B2 feed text is the HT, score 0-1", (posted[mark0] || "").includes("نهاية الشوط الأول") && (posted[mark0] || "").includes("🔸 موناكو: 0"), (posted[mark0] || "").slice(0, 120));
+  check("B1 feed posts nothing (the HT is held: truth_absent)", posted.length - mark0 === 0, JSON.stringify(outF.map((o) => (o.message || o.skip || "").slice(0, 60))));
+  const guardB = await readGuardLog();
+  check("B2 guard log records truth_absent (the HT is held, not posted)", guardB.map((g) => g.what).includes("truth_absent"), JSON.stringify(guardB.map((g) => g.what).slice(-6)));
   await kvFlush(env);
 
   await seedMcDay(env, "5970156");
   await seedGoalsDone(env, "5970156", [DEMBELE_B], "Monaco", "Paris Saint-Germain");
   const outM = await mustCoverTick(env);
-  check("B3 mustCover tick posts nothing new (ev: claim blocks it)", posted.length - mark0 === 1, JSON.stringify(outM.map((o) => [o.kind, o.posted, o.skip])));
-  check("B4 mustCover out has ht posted:false (mcPublish refused)", outM.some((o) => o.kind === "ht" && o.posted === false), JSON.stringify(outM));
-  check("B5 mcht marker NOT set (claim released on evK2 failure)", (await env.STATE.get("mcht:5970156")) == null);
+  check("B3 mustCover tick posts the HT (1 new post — it is the designated publisher)", posted.length - mark0 === 1, JSON.stringify(outM.map((o) => [o.kind, o.posted, o.skip])));
+  check("B4 mustCover out has ht posted:true", outM.some((o) => o.kind === "ht" && o.posted === true), JSON.stringify(outM));
+  check("B5 mcht marker IS set (the HT posted)", (await env.STATE.get("mcht:5970156")) != null);
 }
 
 // ---------- (C) Cross-path, mustCover first: feed is blocked ----------
@@ -229,7 +239,7 @@ console.log("== C. mustCover HT first, feed replay posts nothing ==");
   check("C2 feed replay posts nothing new", posted.length - mark0 === 1, JSON.stringify(outF.map((o) => (o.message || o.skip || "").slice(0, 60))));
   check("C3 feed run reports no post", outF.length === 0, JSON.stringify(outF));
   const guard = await readGuardLog();
-  check("C4 guard log records dup_event", guard.map((g) => g.what).includes("dup_event"), JSON.stringify(guard.map((g) => g.what).slice(-8)));
+  check("C4 guard log records truth_absent (CHANGED in the radical fix, PR B: the feed replay's fixture is not in FotMob's bundle, so the fixture-truth gate holds it BEFORE the dedupe claim runs. The outcome is the same as dup_event: nothing posts. dup_event remains the mechanism when the fixture IS resolvable — see test-truth-feed-gate F11)", guard.map((g) => g.what).includes("truth_absent"), JSON.stringify(guard.map((g) => g.what).slice(-8)));
 }
 
 // ---------- (D) Units: the shared key, the no-op minute claim, FT suppression ----------

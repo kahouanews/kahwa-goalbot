@@ -312,8 +312,14 @@ const HT11 = "⏸️ HALFTIME — CR Belouizdad 1–1 CS Constantine. Ligue 1";
 }
 {
   // E6: the phantom half verbatim — KO then HT in ONE tick, oldest first. The KO is
-  // dropped (ko_status_drop + drop marker), the HT is held by gate #2 (ko_missing).
-  // Nothing posts; the high-water mark does not advance past the held HT.
+  // dropped (ko_status_drop + drop marker + blocklist), the HT is dropped by the
+  // top-of-loop BLOCKLIST (truth_blocked) — the KO's drop proved the fixture a
+  // phantom, so the follow-up is a DROP (mark advances), not a gate-#2 hold.
+  // CHANGED in the radical fix, PR B: the KO hook now blocklists the fixture on a
+  // contradicted KO, and the design's check order (blocklist FIRST, §5.6) means the
+  // HT never reaches gate #2. The old E6 (ko_missing hold, mark frozen) is
+  // superseded — a proven phantom is dropped, not held. Gate #2 (ko_missing) is
+  // still covered by E8 below (marker present, block absent).
   // NOTE: the stub feed must be NEWEST FIRST, like the real Bluesky API — run__0
   // reverses it to oldest-first internally.
   detailsMode = "phantom";
@@ -329,8 +335,27 @@ const HT11 = "⏸️ HALFTIME — CR Belouizdad 1–1 CS Constantine. Ligue 1";
   checkBool("E6 phantom half (KO+HT, postponed): NOTHING posted", posted.length === mark0, JSON.stringify(posted.slice(mark0).map((t) => t.slice(0, 60))));
   const g6 = await readGuardLog();
   checkBool("E6b guard log records ko_status_drop P5-postponed", g6.some((x) => x.what === "ko_status_drop" && String(x.issues || []).includes("P5-postponed")), JSON.stringify(g6.map((x) => [x.what, x.issues]).slice(-6)));
-  checkBool("E6c guard log records ko_missing (drop-marker hold on the HT)", g6.some((x) => x.what === "ko_missing" && String(x.issues || []).includes("ko-dropped-phantom")), JSON.stringify(g6.map((x) => [x.what, x.issues]).slice(-6)));
-  checkBool("E6d high-water mark did NOT advance past the held HT", (await env.STATE.get("last:algeria.goalbot.dev")) === seededLast, "mark=" + JSON.stringify(await env.STATE.get("last:algeria.goalbot.dev")) + " seeded=" + seededLast);
+  checkBool("E6c guard log records truth_blocked (the KO's drop blocklisted the fixture; the HT is dropped, not held)", g6.some((x) => x.what === "truth_blocked"), JSON.stringify(g6.map((x) => [x.what, x.issues]).slice(-6)));
+  checkBool("E6d high-water mark ADVANCED past the dropped HT (a proven phantom is dropped, not held)", (await env.STATE.get("last:algeria.goalbot.dev")) !== seededLast, "mark=" + JSON.stringify(await env.STATE.get("last:algeria.goalbot.dev")) + " seeded=" + seededLast);
+}
+{
+  // E8: gate #2 (ko_missing) still holds a follow-up when the drop marker exists
+  // but the BLOCKLIST does not — e.g. a KO dropped before PR B, or a block whose
+  // 7-day TTL expired while the 6h ko:drop marker is still live. Seed ONLY the
+  // marker (koDropMark, no truthBlockWrite), then send the HT: it must be HELD
+  // (ko_missing), never posted, and the mark must NOT advance.
+  detailsMode = "live";
+  feedPosts = [{ uri: "ht8", at: iso(5), text: HT11 }];
+  const env = makeEnv(BASE_ENV);
+  const seededLast = iso(30);
+  await env.STATE.put("last:algeria.goalbot.dev", seededLast);
+  await koDropMark(env, "CR Belouizdad", "CS Constantine", ymd(new Date()));
+  const mark0 = posted.length;
+  await runFeed(env, false);
+  checkBool("E8 marker-only HT (no block): NOT posted (ko_missing hold)", posted.length === mark0, JSON.stringify(posted.slice(mark0).map((t) => t.slice(0, 60))));
+  const g8 = await readGuardLog();
+  checkBool("E8b guard log records ko_missing (drop-marker hold on the HT)", g8.some((x) => x.what === "ko_missing" && String(x.issues || []).includes("ko-dropped-phantom")), JSON.stringify(g8.map((x) => [x.what, x.issues]).slice(-6)));
+  checkBool("E8c high-water mark did NOT advance past the held HT", (await env.STATE.get("last:algeria.goalbot.dev")) === seededLast, "mark=" + JSON.stringify(await env.STATE.get("last:algeria.goalbot.dev")) + " seeded=" + seededLast);
 }
 {
   // E7: a REAL half — live 0–0 KO then live HT, same tick. The KO posts, the HT passes

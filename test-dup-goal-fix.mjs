@@ -242,7 +242,7 @@ console.log("== C. feed + FotMob collision ==");
   check("C1 feed replay posts nothing new", posted.length === mark0, JSON.stringify(outC.map((o) => (o.message || o.skip || "").slice(0, 60))));
   check("C2 feed run reports no post", outC.length === 0, JSON.stringify(outC));
   const guard = await readGuardLog();
-  check("C3 guard log records dup_event", guard.map((g) => g.what).includes("dup_event"), JSON.stringify(guard.map((g) => g.what).slice(-8)));
+  check("C3 guard log records truth_absent (CHANGED in the radical fix, PR B: the feed replay's fixture is not resolvable from the cached empty bundle — section A cached it — so the fixture-truth gate holds it BEFORE the dedupe claim runs. The outcome is the same as dup_event: nothing posts. dup_event remains the mechanism when the fixture IS resolvable — the truth gate passes a live fixture and the dedupe claim then fires; see test-truth-feed-gate F11)", guard.map((g) => g.what).includes("truth_absent"), JSON.stringify(guard.map((g) => g.what).slice(-8)));
 }
 
 // ---------- (D) Unit tests: stable key, frozen score, clock, S1 ----------
