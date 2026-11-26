@@ -40,7 +40,7 @@ check("claiming the 51' card afterwards returns null (dup — blocked)", k51 ===
 // a genuinely different card later in the same match still posts
 const cap70 = cap51.replace("الدقيقة 51", "الدقيقة 70").replace("لعلي لاجامي", "لمحمد كنو");
 const k70 = await claimMinKeys(env, "red", cap70, "test");
-check("a different card at 70' still claims fine (4 keys: 3 scorer + 1 exact scorer-less, 2026-11-21 class-12 fix)", Array.isArray(k70) && k70.length === 4, JSON.stringify(k70));
+check("a different card at 70' still claims fine (3 keys: 2 scorer + 1 exact scorer-less, 2026-11-21 class-12 fix; 2026-11-26 window {gm, gm-1})", Array.isArray(k70) && k70.length === 3, JSON.stringify(k70));
 
 // 4) goals keep the v74 key (backward compatible) and gain the same tolerance
 const g37 = evGoalMinKey("⚽ هدف! أبْدُوإيلي بهرام يسجل للصين في الدقيقة 37\n\n🔸 🇨🇳 الصين: 1\n🔸 🇧🇭 البحرين: 2", day);

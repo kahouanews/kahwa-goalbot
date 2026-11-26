@@ -41,9 +41,9 @@ console.log("== G2. claimMinKeys: adjacent-minute goals ==");
   const goal45 = `⚽ هدف! عمر مرموش يسجل للأهلي في الدقيقة 45\n\n${scoreLines}`;
   const env = fakeEnv();
   const k44 = await claimMinKeys(env, "goal", goal44, "test", day);
-  check("G2a 44' goal claims 4 keys (3 scorer + 1 exact scorer-less)", Array.isArray(k44) && k44.length === 4, JSON.stringify(k44));
+  check("G2a 44' goal claims 3 keys (2 scorer + 1 exact scorer-less)", Array.isArray(k44) && k44.length === 3, JSON.stringify(k44)); // 2026-11-26 (sports audit, Fernandes 48'+50'): scorer window shrank from {gm-1, gm, gm+1} to {gm, gm-1} — a 2'-apart brace no longer collides; the count is 3, the protection is unchanged
   const k45 = await claimMinKeys(env, "goal", goal45, "test", day);
-  check("G2b 45' goal by a DIFFERENT scorer still claims (no false drop)", Array.isArray(k45) && k45.length === 4, JSON.stringify(k45));
+  check("G2b 45' goal by a DIFFERENT scorer still claims (no false drop)", Array.isArray(k45) && k45.length === 3, JSON.stringify(k45));
   // Same event re-reported a minute off, romanisation differs (v74/v81 shape): must still collide.
   const env2 = fakeEnv();
   await claimMinKeys(env2, "goal", "⚽ هدف! أبْدُوإيلي بهرام يسجل للصين في الدقيقة 37\n\n🔸 🇨🇳 الصين: 1\n🔸 🇧🇭 البحرين: 2", "test", day);
