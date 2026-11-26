@@ -2817,7 +2817,20 @@ const UEFA_POTW_HUB = "https://www.uefa.com/uefachampionsleague/news/02a9-219124
 const FM_UCL_LEAGUE = "https://www.fotmob.com/api/data/leagues?id=42&season=2026/2027";
 const AWARDS_SEASON = "2026-27";
 const AWARDS_TTL = 30 * 86400; // dedupe keys live 30 days (same horizon as the D1 guard)
-const UEFA_UA = { headers: { "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36", "accept": "text/html,application/xhtml+xml" } };
+// 2026-11-26 POTW 520 FIX (Momo order "حل الامر جذريا"): uefa.com's
+// Cloudflare edge returns HTTP 520 for ANY User-Agent starting "Mozilla/5.0"
+// from cloud egress IPs — proven 26 Nov by a 9-way header matrix from Workers
+// egress (Chrome 120/126, Firefox 132, bare "Mozilla/5.0" all 520; no UA or
+// "KahwaBot/1.0" all 200; the Accept header is innocent). The Chrome UA was
+// itself the cause of the 520 (live dry-run: potw_hub_http_520, TOTW fine).
+// Do NOT "fix" this back to a browser UA. A plain fetch also works; the
+// explicit self-identifying UA is used so the request is honest about what it
+// is and stable if the runtime default ever changes. Fail-closed stays: any
+// non-OK fetch still returns {err:"potw_hub_http_<status>"} and the tick
+// skips POTW (Fri/Sat 17:00 UTC retries). If this UA ever 520s too, the
+// documented fallback is Browserless /content (proven 26 Nov, ~1 unit/call)
+// — it needs BROWSERLESS_API_KEY as a new Worker secret first.
+const UEFA_UA = { headers: { "user-agent": "KahwaBot/1.0", "accept": "text/html,application/xhtml+xml" } };
 
 // Minimal Arabic overrides (seed). The worker's own resolvers own the rest; add a
 // name here ONLY when the resolvers miss it in the dry-run output.
