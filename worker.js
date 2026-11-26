@@ -6091,6 +6091,11 @@ async function lineupRun(env, dry = false) {
     for (const e of ev) {
       const mins = (Date.parse(e.date) - Date.now()) / 60000;
       if (e.st !== "pre" || mins > 45 || mins < -5 || !(popular(e.home || "") || popular(e.away || ""))) continue; // v83 2026-11-17 (radical, Tanzania-Nigeria + Malawi-Egypt): the 75-min window posted PREDICTED XIs as "التشكيلة الرسمية" — both line-ups went out 69-70 min before kickoff, before the official XI is announced (~60 min). 45 min gives the sources 15 min of slack after the announcement.
+      // 2026-11-26 (Momo: lineup gate = both-big): a posted lineup promises coverage (kickoff + goals + FT), so it posts only for a tie the SAME koGatePass the KO/goal/FT path uses lets through. The Argentina playoff one-big exception (PR #33 + #35) still applies: a gated "argentina" tie is re-checked after koArgPlayoff resolves the round from FotMob, exactly like kickoffTick — a Clausura playoff tie posts its lineup, a regular-season one-big tie does not.
+      const luLg = LG_EN[L.k] || L.k;
+      let luGate = koGatePass({ home: e.home || "", away: e.away || "", lgName: luLg, stage: e.stage || "" }, luLg);
+      if (luGate === "argentina") { try { const evW = { home: e.home || "", away: e.away || "", lgName: luLg, stage: e.stage || "" }; if (await koArgPlayoff(env, evW)) luGate = koGatePass({ ...evW, isPlayoff: true }, luLg); } catch {} }
+      if (luGate) continue;
       if (!dry && (await env.STATE.get("lu:" + e.id))) continue;
       const eid = String(e.id).startsWith("fm") ? await espnIdFor(env, L.k, day, e.home, e.away) : e.id; // FotMob-first (2026-11-16): lineups come from the ESPN summary FIRST, FotMob lineups if ESPN has no XI (2026-11-16 fallback) — resolve the ESPN event id on demand
       if (!eid) continue;
