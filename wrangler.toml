@@ -75,6 +75,12 @@ ZERNIO_ACCOUNT = "6adfe7ed36dd6c3b8548414a"
 ZERNIO_DAILY = "95"
 ZERNIO_ON = "true"
 
+# D1 as primary state store (PR d1-primary-2026-11-26): D1 paths in worker.js are
+# active ONLY when the DB binding below exists AND this flip is "true". Safe
+# default "false": the PR deploys with the KV/DO path unchanged. Go-live flips
+# this to "true" (settings PATCH or a deploy) AFTER the DB is created + bound.
+D1_PRIMARY = "false"
+
 # Secrets (live secret_text bindings — set via `wrangler secret put <NAME>`, NEVER here):
 #   API_FOOTBALL_KEY
 #   BUFFER_KEY
@@ -89,3 +95,12 @@ ZERNIO_ON = "true"
 
 # Live bindings at generation: 56 total (43 plain, 10 secret, 1 KV, 1 DO, 1 service, 0 D1, 0 queue, 0 AI); crons: ['* * * * *'].
 # (Updated 2026-11-21: +API_FOOTBALL_KEY secret, #153 AF verifier; [vars] values untouched.)
+
+# D1 binding (PR d1-primary-2026-11-26) — UNCOMMENT AT GO-LIVE, after the database
+# is created (dashboard or POST /d1/database) and the schema (d1-schema.sql) is
+# applied. database_id = the uuid returned by the create call. The settings
+# PATCH that binds it live uses {"type":"d1","name":"DB","id":"<uuid>"}.
+# [[d1_databases]]
+# binding = "DB"
+# database_name = "kahwa-goalbot-db"
+# database_id = "<uuid from go-live step 2>"
