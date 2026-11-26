@@ -92,3 +92,53 @@ CREATE INDEX IF NOT EXISTS idx_mc_matches_fm ON mc_matches (fm_id);
 -- zday:/pday:/zokday:/<leg>okday:, kvbw: (read/written by Make, watchdog, other
 -- workers — D1 has no external reader); fo:pending, manual:ft list, rev:names,
 -- caches (kosb:/tsdb:/crest/t2/luk:), skip flags, quota q24:, sp:plan, last:<actor>.
+
+-- (f) CRB–CSC radical fix (2026-11-26, PR truth-foundation): fixture
+--     blocklist, actor trust, posted-fixture records, phantom flags.
+--     Applied by the SAME one-time D1 migration as the tables above
+--     (the worker never runs DDL). Expiry is a column, not a delete:
+--     every read carries AND expires_at > ? — EXCEPT posted_fixtures,
+--     whose audit read is created_at > now-24h and whose retention is
+--     the 30-day cleanup deleting created_at < now-30d (PR truth-audit).
+CREATE TABLE IF NOT EXISTS blocked_fixtures (
+  fixture_key TEXT PRIMARY KEY,          -- 'blocked:<fmId>' or 'blocked:<day>:<teamKey(home)>:<teamKey(away)>'
+  reason      TEXT NOT NULL,             -- e.g. 'postponed', 'cancelled', 'phantom'
+  actor       TEXT,                      -- feed actor that produced the phantom claim
+  payload     TEXT,                      -- full JSON {reason, actor, firstSeen, home, away, fmId}
+  created_at  INTEGER NOT NULL,          -- unix ms
+  expires_at  INTEGER NOT NULL           -- unix ms, created_at + 7 days (TRUTH_BLOCK_TTL)
+);
+CREATE TABLE IF NOT EXISTS actor_trust (
+  actor       TEXT PRIMARY KEY,          -- feed actor name, e.g. 'algeria.goalbot.dev'
+  score       INTEGER NOT NULL,          -- starts 100; -25 per truth contradiction, -10 per score contradiction, +1 per 100 confirmed
+  streak      INTEGER NOT NULL,          -- consecutive truth-confirmed items since the last decrement
+  updated_at  INTEGER NOT NULL,          -- unix ms
+  expires_at  INTEGER NOT NULL           -- unix ms, updated_at + 90 days (TRUTH_TRUST_TTL)
+);
+CREATE TABLE IF NOT EXISTS posted_fixtures (
+  fm_id      TEXT NOT NULL,              -- FotMob id, or 'pair:<teamKey(home)>|<teamKey(away)>' when there is none
+  day        TEXT NOT NULL,              -- 'YYYYMMDD'
+  kind       TEXT NOT NULL,              -- 'ko' | 'goal' | 'ht' | 'ft' | 'red' | 'var' | 'pen' | 'lineup'
+  post_id    TEXT,                       -- Facebook post id ('' when the leg returned none — Buffer)
+  score      TEXT,                       -- '2-1' at publish time ('' for KO/lineup)
+  home       TEXT,
+  away       TEXT,
+  league     TEXT,
+  actor      TEXT,
+  via        TEXT,                       -- 'feed' | 'mustcover' | 'detector' | 'manual' | 'outage'
+  created_at INTEGER NOT NULL,           -- unix ms
+  PRIMARY KEY (fm_id, day, kind)
+);
+CREATE TABLE IF NOT EXISTS phantom_flags (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  fm_id      TEXT,
+  day        TEXT,
+  kind       TEXT,
+  post_id    TEXT,
+  reason     TEXT,                       -- e.g. 'truth_postponed', 'truth_score_mismatch', 'truth_absent'
+  payload    TEXT,                       -- full JSON {post, truth, checkedAt}
+  created_at INTEGER NOT NULL,           -- unix ms
+  expires_at INTEGER NOT NULL            -- unix ms, created_at + 30 days
+);
+CREATE INDEX IF NOT EXISTS idx_posted_fixtures_day ON posted_fixtures (day);
+CREATE INDEX IF NOT EXISTS idx_phantom_flags_day ON phantom_flags (day);
