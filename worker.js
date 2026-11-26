@@ -2334,7 +2334,7 @@ async function cardImageFor(env, kind, card, actor, dry, merged, ar = "") {
       if ((card.hcr || card.acr) && image && !image.includes("l_fetch:")) await guardLog(env, "crest_card_fail", ar, [actor, kind]); } // 2026-11-25 (subrequest-budget fix): the /img/*.jpg statics are proven corrupt — never in the chain; a budget error keeps the (unvalidated) first URL + a loud log instead of text-only.
     return image;
   }
-  if (kind !== "goal" && kind !== "ht" && kind !== "red" && kind !== "ko" && kind !== "ft" && kind !== "var") { await guardLog(env, "emerald_card_fail", ar, [actor, kind, "no-emerald-template"]); return ""; }
+  if (kind !== "goal" && kind !== "ht" && kind !== "red" && kind !== "ko" && kind !== "ft" && kind !== "var" && kind !== "potw" && kind !== "totw") { await guardLog(env, "emerald_card_fail", ar, [actor, kind, "no-emerald-template"]); return ""; }
   if (kind === "var") { // 2026-11-26 (VAR card slot): its own branch so a missing template logs var_card_missing, never emerald_card_fail — and never the goal card, never legacy, never a broken image
     const image = varCardUrl(card);
     if (!image) { await guardLog(env, "var_card_missing", ar, [actor, kind]); return ""; }
@@ -2345,6 +2345,20 @@ async function cardImageFor(env, kind, card, actor, dry, merged, ar = "") {
     try { good = await firstGoodImage([image, noCrest]); }
     catch (e) { if (isPreSendErr(e)) { await guardLog(env, "card_validate_budget", ar, [actor, kind]); return image; } throw e; } // same budget rule as the goal path: an unrun check posts WITH the (unvalidated) card instead of text-only
     if (!good) { await guardLog(env, "var_card_missing", ar, [actor, kind, "firstGoodImage-empty"]); return ""; }
+    if ((card.hcr || card.acr) && good && !good.includes("l_fetch:")) { try { const retry = await firstGoodImage([image]); if (retry) good = retry; } catch (e) { if (isPreSendErr(e)) await guardLog(env, "card_validate_budget", ar, [actor, kind]); } }
+    if ((card.hcr || card.acr) && !good.includes("l_fetch:")) await guardLog(env, "emerald_crest_fail", ar, [actor, kind]);
+    return good;
+  }
+  if (kind === "potw" || kind === "totw") { // 2026-11-26 (weekly awards): own branch so a missing template logs potw/totw_card_missing, never emerald_card_fail — and never a legacy card, never a broken image (mirror of the "var" branch above)
+    const image = kind === "potw" ? potwCardUrl(card) : totwCardUrl(card);
+    if (!image) { await guardLog(env, kind + "_card_missing", ar, [actor, kind]); return ""; }
+    if (dry) return image;
+    const plain = { ...card }; delete plain.hcr; delete plain.acr;
+    const noCrest = kind === "potw" ? potwCardUrl(plain) : totwCardUrl(plain);
+    let good;
+    try { good = await firstGoodImage([image, noCrest]); }
+    catch (e) { if (isPreSendErr(e)) { await guardLog(env, "card_validate_budget", ar, [actor, kind]); return image; } throw e; } // same budget rule as the goal path: an unrun check posts WITH the (unvalidated) card instead of text-only
+    if (!good) { await guardLog(env, kind + "_card_missing", ar, [actor, kind, "firstGoodImage-empty"]); return ""; }
     if ((card.hcr || card.acr) && good && !good.includes("l_fetch:")) { try { const retry = await firstGoodImage([image]); if (retry) good = retry; } catch (e) { if (isPreSendErr(e)) await guardLog(env, "card_validate_budget", ar, [actor, kind]); } }
     if ((card.hcr || card.acr) && !good.includes("l_fetch:")) await guardLog(env, "emerald_crest_fail", ar, [actor, kind]);
     return good;
@@ -2549,6 +2563,292 @@ async function rankingTick(env, o = {}) { // -> {ok, dup?, posted?, updated, ...
   }
   await env.STATE.put("ranking:last", JSON.stringify({ updated: d.updated.iso, kind: "official", postedAt: new Date().toISOString(), top1: top20[0] ? top20[0].team : "", via, src: d.via }), { expirationTtl: 365 * 86400 }); // ranking:last is the dedupe (prevents a re-post of this release); via "make_accepted" means handed to Make (2xx only), NOT a verified publish — posted:false below
   return { ok: true, posted: via !== "make_accepted", updated: d.updated.iso, next: d.next ? d.next.iso : null, via, card, src: d.via };
+}
+// ---------- Weekly awards (2026-11-26, Momo order + plain-words override 18:20 CET) ----------
+// UCL Player of the Week + Team of the Week, league phase only (MD1-8). Two posts per
+// matchweek: Thu 17:00 UTC tick (Fri/Sat 17:00 UTC catch-up for the lagging UEFA hub).
+// Sources: POTW = UEFA official hub; TOTW = FotMob player ratings (reproduces FotMob's
+// own TOTW 11/11). Fail CLOSED everywhere (no data -> no post + loud guard log).
+// Card templates are placeholders until the other AI delivers (posts go text-only).
+// First live tick: MD6, Thu 10 Dec 2026 17:00 UTC. MD5 is missed — never back-post.
+// Integration verified at apply time: (a) fmDetails(env, id) is memoised per
+// invocation; (b) playerLookup()/teamLookup() are the SYNC Arabic resolvers —
+// resolve()/resolveCheap() are async and must never be called from the sync
+// caption builders; (c) bufferPost/makeAccept/guardLog/claimOnce/dayCap/isBanned/
+// tagify are used with the same call shapes as rankingTick.
+const UEFA_POTW_HUB = "https://www.uefa.com/uefachampionsleague/news/02a9-21912417cdfa-6b6b1b87ad69-1000--every-uefa-champions-league-player-of-the-week/";
+const FM_UCL_LEAGUE = "https://www.fotmob.com/api/data/leagues?id=42&season=2026/2027";
+const AWARDS_SEASON = "2026-27";
+const AWARDS_TTL = 30 * 86400; // dedupe keys live 30 days (same horizon as the D1 guard)
+const UEFA_UA = { headers: { "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36", "accept": "text/html,application/xhtml+xml" } };
+
+// Minimal Arabic overrides (seed). The worker's own resolvers own the rest; add a
+// name here ONLY when the resolvers miss it in the dry-run output.
+const AWARDS_AR = {
+  players: {
+    "Anthony Gordon": "أنتوني جوردون", "Kylian Mbappé": "كيليان مبابي",
+    "Alexander Isak": "ألكسندر إيزاك", "Bruno Fernandes": "برونو فيرنانديز",
+    "Arda Güler": "أردا غولر", "Luis Milla": "لويس ميلا",
+    "Federico Valverde": "فيديريكو فالفيردي", "Mario Hermoso": "ماريو هيرموسو",
+    "Jacobo Ramón": "خاكوبو رامون", "David Raum": "دافيد راوم",
+    "Alisson Becker": "أليسون بيكر", "Antonio Nusa": "أنتونيو نوسا",
+    "Cucho Hernández": "كوتشو هيرنانديز",
+  },
+  clubs: {
+    "Real Madrid": "ريال مدريد", "FC Barcelona": "برشلونة", "Barcelona": "برشلونة",
+    "Liverpool": "ليفربول", "AS Roma": "روما", "Roma": "روما",
+    "Como 1907": "كومو", "Como": "كومو", "RB Leipzig": "لايبزيغ",
+    "Manchester United": "مانشستر يونايتد", "Man Utd": "مانشستر يونايتد",
+    "Real Betis": "ريال بيتيس", "Lille": "ليل", "Villarreal": "فياريال", "Sabah": "صباح",
+  },
+};
+// Sync resolvers ONLY: resolve()/resolveCheap() are async — calling them here would
+// embed "[object Promise]" in a caption. playerLookup()/teamLookup() are sync.
+// Null = name cannot be resolved to Arabic (the tick drops that post, fail-closed,
+// never a Latin name or a placeholder token in a caption).
+const awPlayerAr = (en) => (AWARDS_AR.players[en] || (typeof playerLookup === "function" ? playerLookup(en) : null) || null);
+const awClubAr = (en) => (AWARDS_AR.clubs[en] || (typeof teamLookup === "function" ? teamLookup(en) : null) || null);
+
+// ---------- POTW: UEFA hub ----------
+// Pure: parse the hub article text into {round: {name, club, opp, hs, as,
+// scoreWin, winnerAway, line}}.
+// The hub renders as "### Matchday N" + "Winner (Home HS-AS Away)" with the
+// WINNER'S CLUB in bold (<b>/<strong> in the raw HTML, ** in markdown). The
+// score as written is home-first, so the parser records which side the winner
+// was on and exposes scoreWin (winner-first, e.g. "4-1" for Sabah 1-4 Barcelona)
+// — the caption NEVER prints a home-first score (it would read like a loss).
+// Bold markers are kept as \x01..\x02 while other tags are stripped.
+// VALIDATE against the real hub HTML in the post-deploy dry-run (the parser has
+// only been checked against the crawl-rendered markdown so far).
+function uefaPotwParse(html) {
+  const marked = String(html || "")
+    .replace(/<script[\s\S]*?<\/script>/gi, " ").replace(/<style[\s\S]*?<\/style>/gi, " ")
+    .replace(/<(b|strong)>/gi, "\x01").replace(/<\/(b|strong)>/gi, "\x02")
+    .replace(/<[^>]+>/g, "\n");
+  const lines = marked.split("\n").map((s) => s.trim()).filter(Boolean);
+  const rounds = {};
+  for (let i = 0; i < lines.length; i++) {
+    const m = /^Matchday\s+(\d+)\s*$/i.exec(lines[i]);
+    if (!m) continue;
+    const n = +m[1];
+    // Winner line: "Name (TeamA HS-AS TeamB)" with the winner's club wrapped
+    // in \x01..\x02. Either team may be the winner's club.
+    const raw = (lines[i + 1] || "").replace(/\x01/g, "").replace(/\x02/g, "");
+    const wm = /^(.+?)\s*\(\s*(.+?)\s+(\d+)\s*[-–]\s*(\d+)\s+(.+?)\)\s*$/.exec(raw);
+    if (!wm) continue;
+    const bold = /\x01([^\x02]+)\x02/.exec(lines[i + 1] || "");
+    const boldTeam = bold ? bold[1].trim() : "";
+    const tA = wm[2].trim(), tB = wm[5].trim();
+    const hs = +wm[3], as = +wm[4];
+    const winnerAway = boldTeam !== "" && boldTeam === tB;
+    const winnerHome = boldTeam !== "" && boldTeam === tA;
+    const club = winnerAway ? tB : winnerHome ? tA : "";
+    const opp = winnerAway ? tA : winnerHome ? tB : "";
+    if (!club || !opp) continue; // bold marker missing: cannot tell who won — skip, never guess
+    rounds[n] = { name: wm[1].trim(), club, opp, hs, as, winnerAway,
+      score: hs + "-" + as, scoreWin: winnerAway ? as + "-" + hs : hs + "-" + as, line: raw };
+  }
+  return rounds;
+}
+async function uefaPotwFetch(env) {
+  try {
+    const r = await fetch(UEFA_POTW_HUB, UEFA_UA);
+    if (!r.ok) return { err: "potw_hub_http_" + r.status };
+    const html = await r.text();
+    if (!/Matchday/i.test(html)) return { err: "potw_hub_no_matchday" };
+    return { rounds: uefaPotwParse(html) };
+  } catch (e) { return { err: "potw_hub_fetch_" + String(e && e.message || e).slice(0, 60) }; }
+}
+
+// ---------- TOTW: FotMob ratings ----------
+// Slot by MATCH positionId (a player's match role decides — Valverde is RB vs PSV,
+// not a midfielder, even though his usual position is MF). Starters only: subs are
+// excluded (Jude Bellingham 8.8 as a sub vs PSV is NOT in FotMob's own TOTW).
+// Verified 26 Nov 2026: this exact rule reproduces FotMob's published TOTW Round 5,
+// 11/11 names + ratings (see DESIGN.md §2.2).
+function fmTotwSlot(pos, usual) {
+  if (pos === 11) return "GK";
+  if (pos === 32 || pos === 33 || pos === 51 || pos === 62) return "RB";
+  if (pos === 34 || pos === 35 || pos === 36 || pos === 37) return "CB";
+  if (pos === 38 || pos === 39 || pos === 59 || pos === 68) return "LB";
+  if (usual === 2) return "MF"; // DM/CM/AM (incl. pos 85) — by usual role
+  if (usual === 3) return "FW"; // RW/LW/ST/SS (incl. pos 83/87/103-115)
+  if (usual === 1) return "CB"; // defensive fallback for unmapped slots
+  return null;
+}
+const FM_TOTW_NEED = { GK: 1, RB: 1, CB: 2, LB: 1, MF: 3, FW: 3 }; // 4-3-3
+function fmTotwPick(cands) { // cands: [{rating,name,team,slot,goals,assists,minutes}]
+  const by = {};
+  for (const c of cands) (by[c.slot] = by[c.slot] || []).push(c);
+  const cmp = (a, b) => (b.rating - a.rating) || (b.goals - a.goals) || (b.assists - a.assists) || (b.minutes - a.minutes);
+  const xi = [];
+  for (const [slot, n] of Object.entries(FM_TOTW_NEED)) {
+    const list = (by[slot] || []).sort(cmp);
+    if (list.length < n) return { err: "totw_slot_short_" + slot, have: list.length, need: n };
+    xi.push(...list.slice(0, n));
+  }
+  return { xi };
+}
+function fmTotwFromDetails(details) { // details: matchDetails[] for the round -> candidates
+  const cands = [];
+  for (const d of details || []) {
+    const lu = d && d.content && d.content.lineup;
+    const ps = (d && d.content && d.content.playerStats) || {};
+    if (!lu) continue;
+    for (const side of ["homeTeam", "awayTeam"]) {
+      const t = lu[side];
+      if (!t) continue;
+      for (const s of t.starters || []) {
+        const slot = fmTotwSlot(s.positionId, s.usualPlayingPositionId);
+        if (!slot) continue;
+        let rating = (s.performance || {}).rating;
+        let goals = 0, assists = 0, minutes = 0;
+        const p = ps[String(s.id)];
+        try {
+          const top = p && p.stats && p.stats[0] && p.stats[0].stats;
+          if (rating == null && top && top["FotMob rating"]) rating = top["FotMob rating"].stat.value;
+          if (top) { goals = (top.Goals && top.Goals.stat.value) || 0; assists = (top.Assists && top.Assists.stat.value) || 0; minutes = (top["Minutes played"] && top["Minutes played"].stat.value) || 0; }
+        } catch {}
+        if (rating == null) continue;
+        cands.push({ rating: +rating, name: s.name, team: t.name, slot, goals, assists, minutes });
+      }
+    }
+  }
+  return cands;
+}
+
+// ---------- round detection ----------
+async function awardsRound(env) { // -> {round} just-finished league-phase round, or {err}
+  try {
+    const r = await fetch(FM_UCL_LEAGUE, typeof FMUA !== "undefined" ? FMUA : undefined);
+    if (!r.ok) return { err: "awards_leagues_http_" + r.status };
+    const j = await r.json();
+    const active = +(j && j.fixtures && j.fixtures.fixtureInfo && j.fixtures.fixtureInfo.activeRound && j.fixtures.fixtureInfo.activeRound.roundId || 0);
+    if (!active) return { err: "awards_no_active_round" };
+    const round = active - 1;
+    if (round < 1 || round > 8) return { err: "awards_round_out_" + round, round };
+    const ids = (j.fixtures.allMatches || []).filter((m) => String(m.round) === String(round)).map((m) => String(m.id));
+    if (ids.length !== 18) return { err: "awards_round_matches_" + ids.length, round };
+    return { round, ids };
+  } catch (e) { return { err: "awards_leagues_fetch_" + String(e && e.message || e).slice(0, 60) }; }
+}
+
+// ---------- captions (Kahwa's own words) ----------
+function potwCaption(w, round) { // null when any name is unresolvable (fail-closed)
+  const p = awPlayerAr(w.name), c = awClubAr(w.club), o = awClubAr(w.opp);
+  if (!p || !c || !o) return null;
+  return `🏆 لاعب الأسبوع في دوري أبطال أوروبا — الجولة ${round}: ${p}!\nنجم ${c} حسمها في الفوز ${w.scoreWin} على ${o}، وتفوّق في تصويت الجماهير على أقرب منافسيه ليخطف الجائزة.`;
+}
+function totwCaption(xi, round) { // null when any XI name/club is unresolvable (fail-closed)
+  const by = { GK: [], RB: [], CB: [], LB: [], MF: [], FW: [] };
+  for (const p of xi) {
+    const pn = awPlayerAr(p.name), tn = awClubAr(p.team);
+    if (!pn || !tn) return null;
+    by[p.slot].push(`${pn} (${tn})`);
+  }
+  const line = (slot) => by[slot].join("، ");
+  const top = [...xi].sort((a, b) => b.rating - a.rating)[0];
+  const topName = awPlayerAr(top.name);
+  if (!topName) return null;
+  return `⭐ تشكيلة الأسبوع في دوري أبطال أوروبا — الجولة ${round}، حسب التقييمات:\n🧤 ${line("GK")}\n🛡️ ${line("RB")}، ${line("CB")}، ${line("LB")}\n⚙️ ${line("MF")}\n⚽ ${line("FW")}\nالأعلى تقييماً: ${topName} (${top.rating.toFixed(1)}).`;
+}
+
+// ---------- cards (other AI owns the templates; placeholders until delivered) ----------
+// Base names are PLACEHOLDERS — fill with the other AI's delivered Cloudinary bases.
+// Until then cardImageFor returns "" for these kinds (loud log) and posts go text-only.
+function potwCardUrl(card) { // card: {name, club, round}
+  if (!card || !card.name) return "";
+  return "";
+}
+function totwCardUrl(card) { // card: {xi:[{name,team,slot,rating}], round}
+  if (!card || !Array.isArray(card.xi) || card.xi.length !== 11) return "";
+  return "";
+}
+
+// ---------- the tick (mirrors rankingTick) ----------
+async function awardsTick(env, o = {}) {
+  const dry = !!o.dry;
+  const out = { ok: true, dry };
+  const rnd = await awardsRound(env);
+  if (rnd.err) { await guardLog(env, "awards_no_round", rnd.err, []).catch(() => null); return { ...out, ok: false, err: rnd.err }; }
+  out.round = rnd.round;
+  const potwKey = `awards:potw:${AWARDS_SEASON}:${rnd.round}`;
+  const totwKey = `awards:totw:${AWARDS_SEASON}:${rnd.round}`;
+  // POTW (UEFA hub; lags ~1 day — the Thu/Fri/Sat window covers it)
+  if (!dry) { try { if (await env.STATE.get(potwKey)) out.potw = { dup: true }; } catch {} }
+  if (!out.potw) {
+    const hub = await uefaPotwFetch(env);
+    if (hub.err) { await guardLog(env, "awards_potw_missing", hub.err, ["md" + rnd.round]).catch(() => null); out.potw = { ok: false, err: hub.err }; }
+    else {
+      const w = hub.rounds[rnd.round];
+      if (!w || !w.name) { await guardLog(env, "awards_potw_missing", "hub has no md" + rnd.round, ["md" + rnd.round]).catch(() => null); out.potw = { ok: false, err: "potw_round_absent" }; }
+      else if (!potwCaption(w, rnd.round)) { await guardLog(env, "awards_name_unresolved", w.name + " / " + w.club + " / " + w.opp, ["md" + rnd.round]).catch(() => null); out.potw = { ok: false, err: "name_unresolved" }; }
+      else {
+        const msg = tagify(potwCaption(w, rnd.round));
+        const card = { name: w.name, club: w.club, round: rnd.round };
+        let image = "";
+        try { image = await cardImageFor(env, "potw", card, "awards", dry, null, msg); } catch { image = ""; }
+        if (dry) { out.potw = { ok: true, dry: true, winner: w, msg, image }; }
+        else {
+          if (isBanned(msg)) { out.potw = { ok: false, err: "banned" }; }
+          else if (!(await dayCap(env))) { out.potw = { ok: false, err: "day_cap" }; }
+          else {
+            const claimed = await claimOnce(env, potwKey, AWARDS_TTL, "awards").catch(() => false);
+            if (!claimed) { out.potw = { dup: true }; }
+            else {
+              const bp = await bufferPost(env, msg, image);
+              if (bp === true) out.potw = { ok: true, posted: true, via: "buffer:" + (typeof LAST_VIA !== "undefined" ? LAST_VIA : "chain"), winner: w.name, image: image || null };
+              else if (bp) { if (typeof unclaim === "function") await unclaim(env, potwKey).catch(() => null); out.potw = { ok: false, err: "chain_skip:" + bp }; }
+              else {
+                const mk = await makeAccept(env, env.MAKE_WEBHOOK2, { message: msg, link: "", image });
+                if (!mk.accepted) { if (typeof unclaim === "function") await unclaim(env, potwKey).catch(() => null); out.potw = { ok: false, err: "make_fail" }; }
+                else out.potw = { ok: true, posted: false, via: "make_accepted", winner: w.name };
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  // TOTW (FotMob ratings XI)
+  if (!dry) { try { if (await env.STATE.get(totwKey)) out.totw = { dup: true }; } catch {} }
+  if (!out.totw) {
+    let details = [];
+    try { details = await Promise.all(rnd.ids.map((id) => (typeof fmDetails === "function" ? fmDetails(env, id) : null))); } catch { details = []; }
+    details = (details || []).filter(Boolean);
+    if (details.length !== 18) { await guardLog(env, "awards_totw_incomplete", "details " + details.length + "/18", ["md" + rnd.round]).catch(() => null); out.totw = { ok: false, err: "totw_details_" + details.length }; }
+    else {
+      const picked = fmTotwPick(fmTotwFromDetails(details));
+      if (picked.err) { await guardLog(env, "awards_totw_incomplete", picked.err, ["md" + rnd.round]).catch(() => null); out.totw = { ok: false, err: picked.err }; }
+      else if (!totwCaption(picked.xi, rnd.round)) { await guardLog(env, "awards_name_unresolved", "totw md" + rnd.round, ["md" + rnd.round]).catch(() => null); out.totw = { ok: false, err: "name_unresolved" }; }
+      else {
+        const msg = tagify(totwCaption(picked.xi, rnd.round));
+        const card = { xi: picked.xi, round: rnd.round };
+        let image = "";
+        try { image = await cardImageFor(env, "totw", card, "awards", dry, null, msg); } catch { image = ""; }
+        if (dry) { out.totw = { ok: true, dry: true, xi: picked.xi, msg, image }; }
+        else {
+          if (isBanned(msg)) { out.totw = { ok: false, err: "banned" }; }
+          else if (!(await dayCap(env))) { out.totw = { ok: false, err: "day_cap" }; }
+          else {
+            const claimed = await claimOnce(env, totwKey, AWARDS_TTL, "awards").catch(() => false);
+            if (!claimed) { out.totw = { dup: true }; }
+            else {
+              const bp = await bufferPost(env, msg, image);
+              if (bp === true) out.totw = { ok: true, posted: true, via: "buffer:" + (typeof LAST_VIA !== "undefined" ? LAST_VIA : "chain"), image: image || null };
+              else if (bp) { if (typeof unclaim === "function") await unclaim(env, totwKey).catch(() => null); out.totw = { ok: false, err: "chain_skip:" + bp }; }
+              else {
+                const mk = await makeAccept(env, env.MAKE_WEBHOOK2, { message: msg, link: "", image });
+                if (!mk.accepted) { if (typeof unclaim === "function") await unclaim(env, totwKey).catch(() => null); out.totw = { ok: false, err: "make_fail" }; }
+                else out.totw = { ok: true, posted: false, via: "make_accepted" };
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  return out;
 }
 // owner rule 2026-11-14 (strong viewership only): domestic-cup detection for the cup gate in toArabic. A "cup" name that is really a
 // national-team tournament, a super cup or the Club World Cup is NOT a domestic cup (those keep posting).
@@ -8518,6 +8818,7 @@ const GOALBOT = {
     if (c === "0 6 * * *" || (daily && hU === 6)) { ctx.waitUntil(fixturesRun(env)); return; }
     if (c === "0 9 * * *" || (daily && hU === 9)) { ctx.waitUntil(standingsRun(env).then(() => bracketRun(env))); return; }
     if (daily && hU === 8) { ctx.waitUntil(nbaSummaryTick(env).then(async (out) => { const r = (out || [])[0] || {}; await guardLog(env, "nba_summary", r.posted ? `posted ${r.games} games via ${r.via}` : `skip=${r.skip || "?"}`, [r.day || ""]); }).catch(() => null)); return; } // NBA nightly summary 09:00 CET (08:00 UTC) — regular season + Round 1 only; 0 games = no post. 2026-11-25: the tick outcome is guard-logged (one nba_summary line/day) — before this fix the branch swallowed the result, so the 25 Nov miss was silent (zero NBA guard entries).
+    if ((tU.getUTCDay() === 4 || tU.getUTCDay() === 5 || tU.getUTCDay() === 6) && hU === 17 && mU === 0) { ctx.waitUntil(awardsTick(env).then(async (out) => { const p = out && out.potw, t = out && out.totw; await guardLog(env, "awards_tick", `md${(out && out.round) || "?"} potw=${p ? (p.posted ? "posted" : p.dup ? "dup" : p.err || "skip") : "?"} totw=${t ? (t.posted ? "posted" : t.dup ? "dup" : t.err || "skip") : "?"}`, []).catch(() => null); }).catch(() => null)); return; } // 2026-11-26 (weekly awards): UCL POTW + TOTW, Thu 17:00 UTC primary, Fri/Sat 17:00 UTC catch-up for the lagging UEFA hub; fail-closed, never a stale week
     if (daily && hU !== 10) return;
     if (c === "0 10 * * *" || daily) { ctx.waitUntil(onThisDayRun(env).then(() => cxPrep(env))); return; } // weekly scorersRun replaced by per-league scorersCard after each round (2026-10-26)
     if ((c === "*/5 * * * *" || m5) && env.TABLE_V2 === "true" && env.TABLE_V2_CRON === "slot" && mU % 15 === 10) { ctx.waitUntil(table2Tick(env).finally(() => fpFlush(env))); return; }
@@ -8601,6 +8902,12 @@ const GOALBOT = {
       if (q.get("clear") === "1") { await env.STATE.delete("ranking:last"); const c = JSON.parse((await env.STATE.get("ranking:last")) || "null"); return Response.json({ ok: true, cleared: true, stored: c }); } // 2026-11-18 FIFA re-trigger: delete the DO+KV dup guard (ranking:last lives in the QuotaDO, not KV — API deletes cannot reach it)
       if (q.get("seed") === "1") return Response.json(await rankingSeed(env)); // one-time deploy step: seed ranking:last with the current official release (7 Oct) so the first cron run does not re-post it
       return Response.json(await rankingTick(env, { dry: q.get("dry") === "1" }));
+    }
+    if (new URL(req.url).pathname === "/awards") { // weekly UCL awards (POTW + TOTW): Thu 17:00 UTC tick (Fri/Sat catch-up); dry=1 builds without posting; check=1 reports current round + stored keys; same BULLETIN_TOKEN auth as /ranking
+      const q = new URL(req.url).searchParams;
+      if (!env.BULLETIN_TOKEN || q.get("t") !== env.BULLETIN_TOKEN) return new Response("no", { status: 403 });
+      if (q.get("check") === "1") { const r = await awardsRound(env); if (r.err) return Response.json({ ok: false, err: r.err }); const pk = await env.STATE.get(`awards:potw:${AWARDS_SEASON}:${r.round}`); const tk = await env.STATE.get(`awards:totw:${AWARDS_SEASON}:${r.round}`); return Response.json({ ok: true, round: r.round, ids: r.ids.length, potw: !!pk, totw: !!tk }); }
+      return Response.json(await awardsTick(env, { dry: q.get("dry") === "1" }));
     }
     if (new URL(req.url).pathname === "/bulletin" && req.method === "POST") { // daily video bulletin from GitHub Actions
       if (!env.BULLETIN_TOKEN || new URL(req.url).searchParams.get("t") !== env.BULLETIN_TOKEN) return new Response("no", { status: 403 });
@@ -9102,7 +9409,7 @@ async function fpReport(env) {
 
 export const setReach = (v) => { REACH_ON = !!v; };
 export const setAfViaRelay = (v) => { AF_VIA_RELAY = !!v; }; // test hook for the AF relay flip (2026-11-21) — live flip is the AF_VIA_RELAY const (flipped true 2026-11-23)
-export { tgNorm, tgChoose, tgRetag, tgSplit, tgIndex, tagsValidate, tagsSelftest, tagsLoad, tagsRoute, tagsState, tagsReset, tagsSet, TAGS_SEED, TG_LATIN_ALLOW, kvbReset, hasBait, reachClean, kvFlush, guardFlush, guardLog, foRecord, foEvaluate, kvCacheClear, KV_LIMITS, KV_GW_RESERVE, CAF_LG, CAF_LG_NAMES, CAF_LOGO_KEYS, CAF_OFFICIAL, cafEmbL, cafMarkL, cafLayerId, cxLogoL, xl, xurlBig, csz, CARD_AR_F, CARD_COMP_F, isTopTeam, isTopMatch, isPopTeam, topLine, popular, leagueAr, capUndo, fpPlan, fpMegaFrom, fpFlush, fpNote, fpDaily, fpReport, fpQuiet, fpAlign, fpIsNU, FP, TOP_RE, send2, publishAlbum, albDrain, albQueue, holdUntil, capAllowed, dayCap, threeClockOk, luKey, t2Publish, t2RoundAlbum, scorersCapture, dzHM, asList, crestFor, crestMatch, crestList, crestFotmob, fmBadgeId, FM_BADGE_SEED, FM_BADGE_ALIAS, cardCrests, nmReview, crestLayers, NAT_ISO, sha16, claimOnce, claimMany, unclaim, unclaimAll, evKey, evClaimTtl, evGoalMinKey, evMinKey, minScorerKey, claimMinKeys, zernioFind, ytRun, fixturesRun, onThisDayRun, spHandle, spDecide, spFresh, postStory, storyDrain, ftStar, playerPk, ppLayers, portraitFor, getLastSc, SP, spDO, isBanned, uaeOk, uaeLive, wrapState, kcHandle, kvUsage, KV_ONLY, _setBanUae, run, bufferPost, bufferPost0, zernioPost, woopPost, shapelessPost, hermosoPost, classifyFbErr, pubHealth, cxSetBudget, cxFmCrest, cupsTick, cxActive, cxGroupTick, cxRoundTick, cxFinalTick, cxFinalPost, cxRoundTies, cxMatchCard, cxMatchLayers, cxStandings, cxCards, cxGroupLayers, cxChain, cxNames, cxWikiBoxes, cxClinched, cxCrestPrep, cxPrep, cxComps, CX_GROUPS, CX_ROUNDS, CX_FINALS, CUPS_WIN, bracketRun, cupDay, cupRun, cupNote, cupSide, roundAr, table2Tick, standingsRun, stRoundGate, stTableSig, stPlayoffStage, stPlayoffKey, stPlayoffParseLeague, stZoneKey, t2Form, t2Standings, t2Layers, t2Render, t2Caption, T2_COMPS, TEAMS, TEAMS_EXTRA, NM_DROP, teamKey, playerKey, toArabic, HT_RESUME_LINE, resolve, resolveCheap, EMERALD_ON, emeraldCardUrl, VAR_CARD, varCardUrl, emeraldStatsCardUrl, emeraldFixtureCard, emeraldLineupLayers, emeraldLineupsUrl, emeraldEndroundCard, endroundZonesFromNotes, endroundPayload, endroundPayloadFromT2, endroundArNames, endroundForm, endroundCrest, t2LeagueGames, ENDROUND_RENDER_URL, ENDROUND_ZONES, ENDROUND_BASE, cardImageFor, xurlSplit, cardUrl, firstGoodImage, scorersBlock, goalInfo, espnScorersFallback, fotmobScorersByTeams, verifyFeedGoal, verifyEspnGoal, feedGoalMark, verifyGoalDecide, verifyFtDecide, verifyFeedFt, verifyFeedKo, verifyKoDecide, koDropKey, koDropMark, koDroppedFor, verifyAfGoal, afGoalDecide, afFindFixture, afLeagueForFm, afTeamMatch, afFetch, afFixtures, feedLeagueKey, fmFindMatch, fmClock, goalMin, fmMinStr, fmEventTime, parseScore, fmScorersFrom, tr, pl, teamLookup, playerLookup, guardText, guardImageUrl, translitName, phonOK, resolveNames, goodAr, NON_ARABIC_LETTERS, PLAYERS_AR, isBadScorer, tagify, bigTeam, coachOf, badCoachName, groupedLines, POSRANK, POSGRP_AR, koDtLine, espnStatsFor, fmStatsFrom, verifyFtStats, statsCardUrl, statsScorerLayout, fifaRankingFetch, fifaRankingFetchFifa, fifaRankingFetchWiki, fifaIsoDate, fotmobReferee, refereeLine, fmStartedSet, FM_LG, fmMatchLeagues, fmLgKey, fmLiveRecs, fmFinishedRecs, fmDetails, fmKoEvent, FM_FT_ONLY, rankingCardUrl, rankingCaption, rankingTick, rankingSeed, fifaRowAr, fifaDateStr, kickoffTick, koDecide, koGatePass, koArgPlayoff, PLAYOFF_KO_MAX_AGE_MS, logTickSkips, lineupKoWatch, gateDropReason, koCaption, koFetchDay, t2Day, espnEvents, fotmobDay, fotmobEvents, koKey, koSharedKey, koFmKey, koPublish, fmLineupsFrom, fmLineupsByTeams, fmUnavailableNames, lineupRun, mustCoverTick, mcPublish, mcGoalKey, mcRedKey, isRedCard, isSecondYellow, postedGoalMinutes, applyPostedMinutes, postedGoalKey, mcRetractCheck, mcGoalIdxAppend, mcGoalKeyParts, mcGoalScore, mcWrite, mcGet, mcDay, concacafImportantNow, isSauDomestic, sauImportantMatch, isBraDomestic, braImportantMatch, isArgDomestic, argImportantMatch, isEgyDomestic, egyImportantMatch, isNewLeagueCup, isCupFinal, cupFinalRound, isEgyBig, isBraBig, isArgBig, isArgPlayoffRound, isAlgBig7, isSauBig, LG_EN, makeAccept, extractFbPostId, bumpOkDay, foPost, manualFtTick, manualRound, AMPUTEE_WC, NBA_AR, NBA_CARD_SUMMARY, NBA_CARD_MATCH, nbaFetchDay, nbaPhase, nbaSummaryTick, nbaGameTick, nbaCardUrl, nbaParseEvent, nbaSummaryCaption, nbaGameCaption, nbaSeriesLine, cleanTeamAr, LR, feedJob, feedSplitTick, feedSelfUrl, feedCallSelf, feedHasTransport, feedWatchdogStale, feedAuthOk, FEED_SPLIT_STALE_MS, FEED_SPLIT_TIMEOUT_MS, d1On, d1ClaimOne, d1ClaimMany, d1MarkGoal, d1MarkClaim, d1Unclaim, d1ClaimGet, d1PostedTriples, d1PostedTriplesAll, d1ClaimGetAny, d1RoundGet, d1RoundPut, d1RoundPutSafe, d1RoundPosted, d1SnapGet, d1GuardInsert, d1GuardRead, d1Cleanup, d1Reconcile, d1Backfill, d1NoteFallback, d1FbAdd, d1FbList, d1FbClear, D1_FB_KEY };
+export { tgNorm, tgChoose, tgRetag, tgSplit, tgIndex, tagsValidate, tagsSelftest, tagsLoad, tagsRoute, tagsState, tagsReset, tagsSet, TAGS_SEED, TG_LATIN_ALLOW, kvbReset, hasBait, reachClean, kvFlush, guardFlush, guardLog, foRecord, foEvaluate, kvCacheClear, KV_LIMITS, KV_GW_RESERVE, CAF_LG, CAF_LG_NAMES, CAF_LOGO_KEYS, CAF_OFFICIAL, cafEmbL, cafMarkL, cafLayerId, cxLogoL, xl, xurlBig, csz, CARD_AR_F, CARD_COMP_F, isTopTeam, isTopMatch, isPopTeam, topLine, popular, leagueAr, capUndo, fpPlan, fpMegaFrom, fpFlush, fpNote, fpDaily, fpReport, fpQuiet, fpAlign, fpIsNU, FP, TOP_RE, send2, publishAlbum, albDrain, albQueue, holdUntil, capAllowed, dayCap, threeClockOk, luKey, t2Publish, t2RoundAlbum, scorersCapture, dzHM, asList, crestFor, crestMatch, crestList, crestFotmob, fmBadgeId, FM_BADGE_SEED, FM_BADGE_ALIAS, cardCrests, nmReview, crestLayers, NAT_ISO, sha16, claimOnce, claimMany, unclaim, unclaimAll, evKey, evClaimTtl, evGoalMinKey, evMinKey, minScorerKey, claimMinKeys, zernioFind, ytRun, fixturesRun, onThisDayRun, spHandle, spDecide, spFresh, postStory, storyDrain, ftStar, playerPk, ppLayers, portraitFor, getLastSc, SP, spDO, isBanned, uaeOk, uaeLive, wrapState, kcHandle, kvUsage, KV_ONLY, _setBanUae, run, bufferPost, bufferPost0, zernioPost, woopPost, shapelessPost, hermosoPost, classifyFbErr, pubHealth, cxSetBudget, cxFmCrest, cupsTick, cxActive, cxGroupTick, cxRoundTick, cxFinalTick, cxFinalPost, cxRoundTies, cxMatchCard, cxMatchLayers, cxStandings, cxCards, cxGroupLayers, cxChain, cxNames, cxWikiBoxes, cxClinched, cxCrestPrep, cxPrep, cxComps, CX_GROUPS, CX_ROUNDS, CX_FINALS, CUPS_WIN, bracketRun, cupDay, cupRun, cupNote, cupSide, roundAr, table2Tick, standingsRun, stRoundGate, stTableSig, stPlayoffStage, stPlayoffKey, stPlayoffParseLeague, stZoneKey, t2Form, t2Standings, t2Layers, t2Render, t2Caption, T2_COMPS, TEAMS, TEAMS_EXTRA, NM_DROP, teamKey, playerKey, toArabic, HT_RESUME_LINE, resolve, resolveCheap, EMERALD_ON, emeraldCardUrl, VAR_CARD, varCardUrl, emeraldStatsCardUrl, emeraldFixtureCard, emeraldLineupLayers, emeraldLineupsUrl, emeraldEndroundCard, endroundZonesFromNotes, endroundPayload, endroundPayloadFromT2, endroundArNames, endroundForm, endroundCrest, t2LeagueGames, ENDROUND_RENDER_URL, ENDROUND_ZONES, ENDROUND_BASE, cardImageFor, xurlSplit, cardUrl, firstGoodImage, scorersBlock, goalInfo, espnScorersFallback, fotmobScorersByTeams, verifyFeedGoal, verifyEspnGoal, feedGoalMark, verifyGoalDecide, verifyFtDecide, verifyFeedFt, verifyFeedKo, verifyKoDecide, koDropKey, koDropMark, koDroppedFor, verifyAfGoal, afGoalDecide, afFindFixture, afLeagueForFm, afTeamMatch, afFetch, afFixtures, feedLeagueKey, fmFindMatch, fmClock, goalMin, fmMinStr, fmEventTime, parseScore, fmScorersFrom, tr, pl, teamLookup, playerLookup, guardText, guardImageUrl, translitName, phonOK, resolveNames, goodAr, NON_ARABIC_LETTERS, PLAYERS_AR, isBadScorer, tagify, bigTeam, coachOf, badCoachName, groupedLines, POSRANK, POSGRP_AR, koDtLine, espnStatsFor, fmStatsFrom, verifyFtStats, statsCardUrl, statsScorerLayout, fifaRankingFetch, fifaRankingFetchFifa, fifaRankingFetchWiki, fifaIsoDate, fotmobReferee, refereeLine, fmStartedSet, FM_LG, fmMatchLeagues, fmLgKey, fmLiveRecs, fmFinishedRecs, fmDetails, fmKoEvent, FM_FT_ONLY, rankingCardUrl, rankingCaption, rankingTick, rankingSeed, uefaPotwParse, uefaPotwFetch, fmTotwSlot, fmTotwPick, fmTotwFromDetails, awardsRound, potwCaption, totwCaption, potwCardUrl, totwCardUrl, awardsTick, AWARDS_AR, fifaRowAr, fifaDateStr, kickoffTick, koDecide, koGatePass, koArgPlayoff, PLAYOFF_KO_MAX_AGE_MS, logTickSkips, lineupKoWatch, gateDropReason, koCaption, koFetchDay, t2Day, espnEvents, fotmobDay, fotmobEvents, koKey, koSharedKey, koFmKey, koPublish, fmLineupsFrom, fmLineupsByTeams, fmUnavailableNames, lineupRun, mustCoverTick, mcPublish, mcGoalKey, mcRedKey, isRedCard, isSecondYellow, postedGoalMinutes, applyPostedMinutes, postedGoalKey, mcRetractCheck, mcGoalIdxAppend, mcGoalKeyParts, mcGoalScore, mcWrite, mcGet, mcDay, concacafImportantNow, isSauDomestic, sauImportantMatch, isBraDomestic, braImportantMatch, isArgDomestic, argImportantMatch, isEgyDomestic, egyImportantMatch, isNewLeagueCup, isCupFinal, cupFinalRound, isEgyBig, isBraBig, isArgBig, isArgPlayoffRound, isAlgBig7, isSauBig, LG_EN, makeAccept, extractFbPostId, bumpOkDay, foPost, manualFtTick, manualRound, AMPUTEE_WC, NBA_AR, NBA_CARD_SUMMARY, NBA_CARD_MATCH, nbaFetchDay, nbaPhase, nbaSummaryTick, nbaGameTick, nbaCardUrl, nbaParseEvent, nbaSummaryCaption, nbaGameCaption, nbaSeriesLine, cleanTeamAr, LR, feedJob, feedSplitTick, feedSelfUrl, feedCallSelf, feedHasTransport, feedWatchdogStale, feedAuthOk, FEED_SPLIT_STALE_MS, FEED_SPLIT_TIMEOUT_MS, d1On, d1ClaimOne, d1ClaimMany, d1MarkGoal, d1MarkClaim, d1Unclaim, d1ClaimGet, d1PostedTriples, d1PostedTriplesAll, d1ClaimGetAny, d1RoundGet, d1RoundPut, d1RoundPutSafe, d1RoundPosted, d1SnapGet, d1GuardInsert, d1GuardRead, d1Cleanup, d1Reconcile, d1Backfill, d1NoteFallback, d1FbAdd, d1FbList, d1FbClear, D1_FB_KEY };
 export const getCard = () => CARD;
 export const setClaimCrit = (v) => { CLAIM_CRIT = !!v; };
 export const getKvLvl = () => KV_LVL;
