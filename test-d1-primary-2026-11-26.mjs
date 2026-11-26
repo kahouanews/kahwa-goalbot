@@ -75,6 +75,10 @@ class MockD1 {
       const store = { claims: this.claims, posted_goals: this.posted, round_posts: this.rounds, mc_matches: this.matches }[table];
       let n = 0; for (const [k, v] of [...store.entries()]) { if (n >= 500) break; if (v.expires_at < p[0]) { store.delete(k); n++; } } return res(n);
     }
+    if (/^DELETE FROM guard_log WHERE ts < \?/.test(sql)) { // PR D: 30-day retention
+      const before = this.guard.length; this.guard = this.guard.filter((g) => g.ts >= p[0]); return res(before - this.guard.length);
+    }
+    if (/^DELETE FROM (posted_fixtures|phantom_flags|blocked_fixtures) WHERE created_at < \?/.test(sql)) return res(0); // PR D: new tables, no mock store
     if (/^DELETE FROM guard_log WHERE id NOT IN/.test(sql)) {
       const keep = new Set([...this.guard].sort((a, b) => b.ts - a.ts || b.id - a.id).slice(0, 500).map((g) => g.id));
       const before = this.guard.length; this.guard = this.guard.filter((g) => keep.has(g.id)); return res(before - this.guard.length);
@@ -412,10 +416,12 @@ ok("d1On: binding, no flip -> false", d1On({ DB: new MockD1() }) === false);
   db.claims.set("ev:live", { value: "1", created_at: now, expires_at: now + 3600e3 });
   db.posted.set("1|1|t|p", { fm_id: "1", min_raw: "1", min_true: 1, team_key: "t", pk: "p", posted_at: now - 7200e3, expires_at: now - 1000 });
   for (let i = 0; i < 505; i++) db.guard.push({ id: ++db.guardSeq, ts: now - i * 1000, what: "old", text: "x", issues: "[]" });
+  db.guard.push({ id: ++db.guardSeq, ts: now - 31 * 86400000, what: "ancient", text: "x", issues: "[]" }); // 31 days old — the PR D 30-day retention deletes it
   await d1Cleanup(env);
   ok("cleanup: expired claim deleted, live kept", !db.claims.has("ev:old") && db.claims.has("ev:live"));
   ok("cleanup: expired goal deleted", !db.posted.has("1|1|t|p"));
   ok("cleanup: guard_log trimmed to newest 500", db.guard.length === 500, `n=${db.guard.length}`);
+  ok("cleanup: 31-day-old guard row deleted by the 30-day retention", !db.guard.some((g) => g.what === "ancient"));
 }
 
 // ---------- 16. Budget: a busy tick's D1 calls stay far under 50 ----------

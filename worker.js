@@ -595,7 +595,7 @@ async function d1Reconcile(env) { // copy KV-fallback markers back into D1 (INSE
   } catch { return 0; }
 }
 let D1_CLEANUP_AT = 0;
-async function d1Cleanup(env) { // hourly hygiene: chunked DELETEs of expired rows + guard_log trim to newest 500. Never throws. Correctness never depends on this (every read carries expires_at > now); a failed cleanup only logs.
+async function d1Cleanup(env) { // hourly hygiene: chunked DELETEs of expired rows + 30-day retention for guard_log / posted_fixtures / phantom_flags / blocked_fixtures (DESIGN §7.2) + the guard_log newest-500 cap as a volume backstop (tested by test-d1-primary). Never throws. Correctness never depends on this (every read carries expires_at > now); a failed cleanup only logs.
   try {
     if (!d1On(env)) return;
     if (Date.now() - D1_CLEANUP_AT < 3600e3) return; // at most once/hour per isolate
@@ -605,7 +605,12 @@ async function d1Cleanup(env) { // hourly hygiene: chunked DELETEs of expired ro
     await d1Run(env, "DELETE FROM posted_goals WHERE expires_at < ? LIMIT 500", [past]);
     await d1Run(env, "DELETE FROM round_posts WHERE expires_at < ? LIMIT 500", [past]);
     await d1Run(env, "DELETE FROM mc_matches WHERE expires_at < ? LIMIT 500", [past]);
-    await d1Run(env, "DELETE FROM guard_log WHERE id NOT IN (SELECT id FROM guard_log ORDER BY ts DESC LIMIT 500)", []);
+    const monthAgo = past - 30 * 86400000;
+    await d1Run(env, "DELETE FROM guard_log WHERE ts < ?", [monthAgo]);
+    await d1Run(env, "DELETE FROM posted_fixtures WHERE created_at < ?", [monthAgo]);
+    await d1Run(env, "DELETE FROM phantom_flags WHERE created_at < ?", [monthAgo]);
+    await d1Run(env, "DELETE FROM blocked_fixtures WHERE created_at < ?", [monthAgo]);
+    await d1Run(env, "DELETE FROM guard_log WHERE id NOT IN (SELECT id FROM guard_log ORDER BY ts DESC LIMIT 500)", []); // the 500-row cap stays as a volume backstop (tested by test-d1-primary) alongside the 30-day retention above
   } catch (e) { try { await guardLog(env, "d1_cleanup_fail", String((e && e.message) || e).slice(0, 80), ["d1"]); } catch {} }
 }
 // Backfill: enumerate the DO's kc: rows (kc_list op, paginated) and INSERT OR IGNORE
@@ -1377,6 +1382,88 @@ async function mappingHealthTick(env) { // daily call: one guard line per miss +
     }
     return h;
   } catch { return { misses: [], checked: 0 }; }
+}
+// ---- DESIGN §7.1 (PR D): posted-fixture record — one D1 row per published post, every path.
+// The phantom audit (§7.2) re-checks these rows. fmId falls back to the pair key
+// 'pair:<teamKey(home)>|<teamKey(away)>' when no FotMob id is known. Never throws;
+// a no-op when D1 is off (the audit simply has nothing to check that day).
+async function postFixtureRecord(env, rec) {
+  try {
+    if (!d1On(env)) return false;
+    const { fmId, home, away, day, league, kind, score, postId, actor, via } = rec || {};
+    if (!home || !away || !kind) return false;
+    const id = fmId ? String(fmId) : ("pair:" + (teamKey(home).k || home) + "|" + (teamKey(away).k || away));
+    const d = day || ymd(new Date());
+    await d1Run(env, "INSERT OR REPLACE INTO posted_fixtures (fm_id, day, kind, post_id, score, home, away, league, actor, via, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      [id, d, kind, postId || "", score || "", home, away, league || "", actor || "", via || "", Date.now()]);
+    return true;
+  } catch { return false; }
+}
+// ---- DESIGN §7.2 (PR D): phantom audit — re-check every post from the last 24h
+// against FotMob matchDetails. Flags a phantom when the fixture is postponed /
+// cancelled / abandoned / suspended, or absent, or never started, or (finished)
+// the posted score contradicts FotMob's final score, or an FT was posted while the
+// match was still live. On a flag: D1 phantom_flags row + guard-log 'phantom_flagged'
+// WITH the post id + blocklist write + trust decrement. NEVER deletes, never
+// unpublishes, never edits a caption, never re-posts. Never throws.
+async function phantomAudit(env) {
+  try {
+    if (!d1On(env)) return { checked: 0, flagged: 0 };
+    const since = Date.now() - 86400000;
+    let rows = [];
+    try { const r = await d1All(env, "SELECT fm_id, day, kind, post_id, score, home, away, league, actor, via, created_at FROM posted_fixtures WHERE created_at > ? ORDER BY created_at DESC LIMIT 500", [since]); rows = (r && r.results) || []; } catch { return { checked: 0, flagged: 0 }; }
+    let flagged = 0;
+    for (const row of rows) {
+      try {
+        const home = row.home || "", away = row.away || "", league = row.league || "";
+        let fmId = row.fm_id && !String(row.fm_id).startsWith("pair:") ? String(row.fm_id) : null;
+        if (!fmId) { try { fmId = await fmFindMatch(env, { home, away, league }, ""); } catch { fmId = null; } }
+        let truth = null;
+        if (fmId) { try { const det = await fmDetails(env, fmId); truth = det ? fixtureTruthDecide(det, { home, away, league }, Date.now()) : { state: "absent", score: null, clock: null, why: "U2-absent" }; } catch { truth = null; } }
+        else truth = { state: "absent", score: null, clock: null, why: "U2-absent" };
+        if (!truth || truth.state === "unknown") continue; // cannot verify (outage) — never flag on an unknown
+        let reason = "";
+        if (TRUTH_DROP_STATES.includes(truth.state)) reason = "truth_" + truth.state;
+        else if (truth.state === "absent") reason = "truth_absent";
+        else if (truth.state === "not-started") reason = "truth_not_started";
+        else if (truth.state === "live" && row.kind === "ft") reason = "truth_not_finished_yet";
+        else if (truth.state === "finished" && (row.kind === "goal" || row.kind === "ft" || row.kind === "ht") && row.score && truth.score) {
+          const want = truth.score.hs + "-" + truth.score.as;
+          if (String(row.score).replace(/\u2013/g, "-") !== want) reason = "truth_score_mismatch";
+        }
+        if (!reason) continue;
+        flagged++;
+        try { await d1Run(env, "INSERT INTO phantom_flags (fm_id, day, kind, post_id, reason, payload, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+          [fmId || row.fm_id || "", row.day || "", row.kind || "", row.post_id || "", reason, JSON.stringify({ post: { fmId: fmId || row.fm_id, day: row.day, kind: row.kind, postId: row.post_id, score: row.score, home, away, league, via: row.via }, truth: { state: truth.state, score: truth.score, why: truth.why }, checkedAt: new Date().toISOString() }), Date.now()]); } catch {}
+        try { await guardLog(env, "phantom_flagged", (row.post_id ? "post " + row.post_id + " :: " : "") + home + " vs " + away + " (" + (row.kind || "?") + ") :: " + reason + " :: truth=" + truth.state + (truth.score ? " " + truth.score.hs + "-" + truth.score.as : ""), [row.actor || "", reason, row.post_id || ""]); } catch {}
+        try { await truthBlockWrite(env, { fmId: fmId || null, home, away, day: row.day || ymd(new Date()), reason, actor: row.actor || "audit" }); } catch {}
+        if (row.actor) { try { await trustDec(env, row.actor, TRUTH_TRUST_DEC_TRUTH, reason); } catch {} }
+      } catch {}
+    }
+    // Coverage assertion: every FINISHED match in the day bundle for a covered league
+    // must have an FT post row (by fmId) or an ft_skipped_<reason> guard line, else ft_missing.
+    try {
+      const ftIds = new Set(rows.filter((r) => r.kind === "ft").map((r) => String(r.fm_id || "")));
+      let skipped = new Set();
+      try { const gl = await d1GuardRead(env, 200); for (const g of gl) { if (String(g.what || "").startsWith("ft_skipped")) { for (const iss of (g.issues || [])) { if (String(iss).startsWith("fm")) skipped.add(String(iss).slice(2)); } } } } catch {}
+      const days = [ymd(new Date()), ymdShift(ymd(new Date()), -1)];
+      for (const d of days) {
+        let bundle = null; try { bundle = await fmBundleCached(env, d); } catch { bundle = null; }
+        if (!bundle) continue;
+        for (const lg of (bundle.leagues || [])) {
+          const lk = fmLgKey(lg.name || "", lg.ccode); if (!lk) continue; // unmapped league: the mapping-health job reports it, not the audit
+          for (const m of (lg.matches || [])) {
+            const st = m.status || {};
+            if (!st.finished || st.cancelled) continue;
+            const id = String(m.id);
+            if (ftIds.has(id) || ftIds.has("fm" + id) || skipped.has(id)) continue;
+            try { await guardLog(env, "ft_missing", (lg.name || "") + " :: " + (m.home?.name || "?") + " vs " + (m.away?.name || "?") + " :: finished, no FT post row and no ft_skipped marker", ["audit", "fm" + id]); } catch {}
+          }
+        }
+      }
+    } catch {}
+    return { checked: rows.length, flagged };
+  } catch { return { checked: 0, flagged: 0 }; }
 }
 // ===== API-Football second verifier (2026-11-21, Momo "اربطو") =====
 // EGY_BIG3 goals get a second opinion from API-Football (Egypt PL league 233,
@@ -3753,6 +3840,7 @@ async function run__0(env, dry = false) {
       if (!dry && env.ENABLED === "true" && env.MAKE_WEBHOOK) {
         const okb = await bufferPost(env, ar, image);
         if (okb === true && storyable) STORY_AFTER.push({ kind, text: ar.split("\n")[0], card: image });
+        if (okb === true) { try { const psc = parseScore(ar); await postFixtureRecord(env, { fmId: kind === "goal" ? goalMid : kind === "ft" ? ftMid : kind === "ht" ? htMid : kind === "ko" ? koMid : null, home: (card && card.homeEn) || (psc && psc.home) || "", away: (card && card.awayEn) || (psc && psc.away) || "", day: ymd(new Date(p.indexedAt)), league: (card && card.lgEn) || (psc && psc.league) || "", kind, score: psc ? psc.hs + "-" + psc.as : "", postId: "", actor, via: "feed" }); } catch {} } // DESIGN §7.1: every published post gets a posted-fixture row (the phantom audit's input)
         if (okb) { if (okb !== true) { await capUndo(env); if (evK) await unclaim(env, evK); await unclaimAll(env, evgK); if (skK) await unclaim(env, skK); if (skFmK) await unclaim(env, skFmK); if (okb === "quota_skip" || okb === "budget") blockedAny = true; } else if (kind === "goal") { await feedGoalMark(env, goalMid, goalSc, goalGt); if (postAgeMin > GOAL_LATE_SLA_MIN + 3) await guardLog(env, "goal_late_post", ar, [actor, "age_min=" + Math.round(postAgeMin)]); } continue; } // 2026-11-17 v78: release the shared KO key too; guard_block / dup_block / quota_skip: nothing went out; release the ev claim so a later retry can post. 2026-11-22: "budget" (subrequest limit) must ALSO hold the high-water mark — without it the next tick never re-fetches the item and the goal is swallowed (Bellingham 66').
         const mon = "count:" + new Date().toISOString().slice(0, 7);
         const n = parseInt((await env.STATE.get(mon)) || "0");
@@ -5757,9 +5845,9 @@ function koCaption(ev, lgAr) {
   const tag = `${lg ? `\n\n🏆 ${lg}` : ""}\n\n${[ht(tr(ev.home)), ht(tr(ev.away)), ...(lg ? [ht(lg)] : []), "#كرة_القدم", "#كورة", "#Football", "#Kahwa_sports"].join(" ")}`;
   return `🔔 انطلاق المباراة: ${flagOf(ev.home)}${tr(ev.home)} ضد ${flagOf(ev.away)}${tr(ev.away)}${tag}`;
 }
-async function koPublish(env, ar, image, top, ev) { // run__0's publish tail for a ko event: chain, then Make (AP overflow when the Make month is spent); returns {via} — guard_block / dup_block / quota_skip / make_cap mean nothing went out
+async function koPublish(env, ar, image, top, ev, kind = "ko", via = "detector") { // run__0's publish tail for a ko event: chain, then Make (AP overflow when the Make month is spent); returns {via} — guard_block / dup_block / quota_skip / make_cap mean nothing went out. kind/via (DESIGN §7.1): the posted-fixture record's kind and path — kickoffTick passes ("ko","detector"), mcPublish passes its kind + ("manual"|"mustcover").
   const okb = await bufferPost(env, ar, image);
-  if (okb === true) { if (top) { try { await postStory(env, { kind: "ko", big: true }, ar.split("\n")[0], image); } catch {} } return { via: "chain:" + (LAST_VIA || "?") }; }
+  if (okb === true) { try { const psc = parseScore(ar); await postFixtureRecord(env, { fmId: ev && String(ev.id || "").startsWith("fm") ? String(ev.id).slice(2) : null, home: ev?.home || "", away: ev?.away || "", day: ev?.date ? ymd(new Date(ev.date)) : ymd(new Date()), league: ev?.lgName || "", kind, score: psc ? psc.hs + "-" + psc.as : "", postId: "", actor: via, via }); } catch {} if (top) { try { await postStory(env, { kind: "ko", big: true }, ar.split("\n")[0], image); } catch {} } return { via: "chain:" + (LAST_VIA || "?") }; }
   if (okb) return { via: String(okb) }; // guard_block / dup_block / quota_skip: nothing went out, no Make fallback
   const mon = "count:" + new Date().toISOString().slice(0, 7);
   const n = parseInt((await env.STATE.get(mon)) || "0");
@@ -5895,7 +5983,7 @@ async function kickoffTick(env, dry = false) { // poll today's popular matches, 
       CLAIM_CRIT = prevCrit;
       if (!claimed) { await capUndo(env); out.push({ ...base, skip: "dup" }); continue; } // two isolates racing the same flip: the atomic DO claim lets exactly one through
       let res = null;
-      try { res = await koPublish(env, ar, image, top, e); } catch { res = null; }
+      try { res = await koPublish(env, ar, image, top, e, "ko", "detector"); } catch { res = null; }
       if (!res || res.via === "guard_block" || res.via === "dup_block" || res.via === "quota_skip" || res.via === "make_cap" || res.via === "make_failed" || res.via === "ap_failed") { await capUndo(env); out.push({ ...base, skip: res ? res.via : "publish_fail" }); continue; }
       if (res.via === "make_accepted" || res.via === "ap_accepted") { out.push({ ...base, posted: false, via: res.via, message: ar, image }); continue; } // webhook accepted (2xx only), Facebook delivery NOT verified — honest record, not posted; no foRecord (the failover must not re-post a handed-off KO); the KO claims stay held so it cannot re-fire
       if (!dry) await foRecord(env, { uri: "espn:" + e.id, actor: "espn", kind: "ko", eventTime: e.date, message: ar.split("\n")[0], full: ar, image, seenAt: new Date().toISOString() }); // failover: same record run__0 keeps for feed KOs
@@ -6828,7 +6916,7 @@ async function mcPublish(env, ar, kind, top, ev, claimKey, dry, cardObj) { // ca
   let evgK2 = []; // 2026-11-17 v81: same minute-based claim as the feed path, generalized to all kinds (was goal-only in v74) — either claim hit blocks the post
   if (!dry) { try { const mk2 = await claimMinKeys(env, kind, ar, "mustcover", evClaimTtl(kind)); if (mk2 === null) { await capUndo(env); await unclaim(env, claimKey); if (evK2) await unclaim(env, evK2); if (evK3) await unclaim(env, evK3); return false; } evgK2 = mk2; } catch {} }
   let res = null;
-  try { res = await koPublish(env, ar, image, top, ev); } catch { res = null; }
+  try { res = await koPublish(env, ar, image, top, ev, kind, ev && String(ev.id || "").startsWith("manual:") ? "manual" : "mustcover"); } catch { res = null; }
   if (!res || res.via === "guard_block" || res.via === "dup_block" || res.via === "quota_skip" || res.via === "make_cap" || res.via === "make_failed" || res.via === "ap_failed" || res.via === "budget") { await capUndo(env); await unclaim(env, claimKey); if (evK2) await unclaim(env, evK2); if (evK3) await unclaim(env, evK3); await unclaimAll(env, evgK2); return false; } // v89: also release the mc claimKey on publish failure — it was NOT released, so a Zernio-quota failure poisoned the goal/FT for 6h (Niger-Morocco Ouazane goal 22'). 2026-11-22: "budget" (subrequest limit) releases too — the next tick retries with a fresh budget instead of the FT being marked published (Real Madrid FT 22:03:58Z).
   // "make_accepted" / "ap_accepted": handed to a webhook (2xx only), delivery NOT verified — treated as handed off (mc claim set below, return true, no retry), NOT as a verified post. koPublish already guard-logged it honestly.
   try { const mkTtl = claimKey.startsWith("manual:ft:") ? 86400 * 5 : 86400; if (d1On(env) && !claimKey.startsWith("mcgoal:")) { try { await d1MarkClaim(env, claimKey, mkTtl); } catch (e) { await d1NoteFallback(env, "claim", claimKey, mkTtl, "1"); } } if (env.STATE.putBatched) await env.STATE.putBatched(claimKey, "1", { expirationTtl: mkTtl }); else await env.STATE.put(claimKey, "1", { expirationTtl: mkTtl }); await mcGoalIdxAppend(env, claimKey, mkTtl); } catch {} // batched via kc_mput; the claimOnce above is the exactly-once guard. 2026-11-24 (sports audit, duplicate Amputee final FT): the manual:ft: marker must outlive the 5-day manual:ft list — a 24h marker let the first tick after expiry re-post the FT (03:08:47Z, 24h01m after the original). 5 days = the list TTL; the list is also pruned after posting (manualFtTick), so this is the second guard. mcGoalIdxAppend is a no-op unless the key is mcgoal: (goals only — the retraction/minute readers use the per-match index, not markers).
@@ -9188,7 +9276,7 @@ const GOALBOT = {
     const m5 = mU % 5 === 0; // 2026-11-10: single "* * * * *" trigger (goalbot consolidated move, Option A) — route by wall-clock time, not by cron string; old cron-string checks kept as OR-fallbacks only
     const daily = c === "0 6,8,9,10 * * *" || (mU === 0 && (hU === 6 || hU === 8 || hU === 9 || hU === 10)); // daily first: 06:00 fixtures, 08:00 NBA summary, 09:00 standings+bracket, 10:00 on-this-day+cxPrep
     ctx.waitUntil(foEvaluate(env).catch(() => null)); // failover liveness check on every tick (tffh copy only; shadow mode logs WOULD POST, armed mode posts via foPost)
-    if (c === "0 6 * * *" || (daily && hU === 6)) { ctx.waitUntil((async () => { await fixturesRun(env); await mappingHealthTick(env); })()); return; }
+    if (c === "0 6 * * *" || (daily && hU === 6)) { ctx.waitUntil((async () => { await fixturesRun(env); await mappingHealthTick(env); await phantomAudit(env); })()); return; } // DESIGN §7.2: the phantom audit runs on the existing 06:00 tick (no new cron slot — cron triggers are at 5/5 free)
     if (c === "0 9 * * *" || (daily && hU === 9)) { ctx.waitUntil(standingsRun(env).then(() => bracketRun(env))); return; }
     if (daily && hU === 8) { ctx.waitUntil(nbaSummaryTick(env).then(async (out) => { const r = (out || [])[0] || {}; await guardLog(env, "nba_summary", r.posted ? `posted ${r.games} games via ${r.via}` : `skip=${r.skip || "?"}`, [r.day || ""]); }).catch(() => null)); return; } // NBA nightly summary 09:00 CET (08:00 UTC) — regular season + Round 1 only; 0 games = no post. 2026-11-25: the tick outcome is guard-logged (one nba_summary line/day) — before this fix the branch swallowed the result, so the 25 Nov miss was silent (zero NBA guard entries).
     if ((tU.getUTCDay() === 4 || tU.getUTCDay() === 5 || tU.getUTCDay() === 6) && hU === 17 && mU === 0) { ctx.waitUntil(awardsTick(env).then(async (out) => { const p = out && out.potw, t = out && out.totw; await guardLog(env, "awards_tick", `md${(out && out.round) || "?"} potw=${p ? (p.posted ? "posted" : p.dup ? "dup" : p.err || "skip") : "?"} totw=${t ? (t.posted ? "posted" : t.dup ? "dup" : t.err || "skip") : "?"}`, []).catch(() => null); }).catch(() => null)); return; } // 2026-11-26 (weekly awards): UCL POTW + TOTW, Thu 17:00 UTC primary, Fri/Sat 17:00 UTC catch-up for the lagging UEFA hub; fail-closed, never a stale week
@@ -9782,7 +9870,7 @@ async function fpReport(env) {
 
 export const setReach = (v) => { REACH_ON = !!v; };
 export const setAfViaRelay = (v) => { AF_VIA_RELAY = !!v; }; // test hook for the AF relay flip (2026-11-21) — live flip is the AF_VIA_RELAY const (flipped true 2026-11-23)
-export { tgNorm, tgChoose, tgRetag, tgSplit, tgIndex, tagsValidate, tagsSelftest, tagsLoad, tagsRoute, tagsState, tagsReset, tagsSet, TAGS_SEED, TG_LATIN_ALLOW, kvbReset, hasBait, reachClean, kvFlush, guardFlush, guardLog, foRecord, foEvaluate, kvCacheClear, KV_LIMITS, KV_GW_RESERVE, CAF_LG, CAF_LG_NAMES, CAF_LOGO_KEYS, CAF_OFFICIAL, cafEmbL, cafMarkL, cafLayerId, cxLogoL, xl, xurlBig, csz, CARD_AR_F, CARD_COMP_F, isTopTeam, isTopMatch, isPopTeam, topLine, popular, leagueAr, capUndo, fpPlan, fpMegaFrom, fpFlush, fpNote, fpDaily, fpReport, fpQuiet, fpAlign, fpIsNU, FP, TOP_RE, send2, publishAlbum, albDrain, albQueue, holdUntil, capAllowed, dayCap, threeClockOk, luKey, t2Publish, t2RoundAlbum, scorersCapture, dzHM, asList, crestFor, crestMatch, crestList, crestFotmob, fmBadgeId, FM_BADGE_SEED, FM_BADGE_ALIAS, cardCrests, nmReview, crestLayers, NAT_ISO, sha16, claimOnce, claimMany, unclaim, unclaimAll, evKey, evClaimTtl, evGoalMinKey, evMinKey, minScorerKey, claimMinKeys, zernioFind, ytRun, fixturesRun, onThisDayRun, spHandle, spDecide, spFresh, postStory, storyDrain, ftStar, playerPk, ppLayers, portraitFor, getLastSc, SP, spDO, isBanned, uaeOk, uaeLive, wrapState, kcHandle, kvUsage, KV_ONLY, _setBanUae, run, bufferPost, bufferPost0, zernioPost, woopPost, shapelessPost, hermosoPost, classifyFbErr, pubHealth, cxSetBudget, cxFmCrest, cupsTick, cxActive, cxGroupTick, cxRoundTick, cxFinalTick, cxFinalPost, cxRoundTies, cxMatchCard, cxMatchLayers, cxStandings, cxCards, cxGroupLayers, cxChain, cxNames, cxWikiBoxes, cxClinched, cxCrestPrep, cxPrep, cxComps, CX_GROUPS, CX_ROUNDS, CX_FINALS, CUPS_WIN, bracketRun, cupDay, cupRun, cupNote, cupSide, roundAr, table2Tick, standingsRun, stRoundGate, stTableSig, stPlayoffStage, stPlayoffKey, stPlayoffParseLeague, stZoneKey, t2Form, t2Standings, t2Layers, t2Render, t2Caption, T2_COMPS, TEAMS, TEAMS_EXTRA, NM_DROP, teamKey, playerKey, toArabic, HT_RESUME_LINE, resolve, resolveCheap, EMERALD_ON, emeraldCardUrl, VAR_CARD, varCardUrl, emeraldStatsCardUrl, emeraldFixtureCard, emeraldLineupLayers, emeraldLineupsUrl, emeraldEndroundCard, endroundZonesFromNotes, endroundPayload, endroundPayloadFromT2, endroundArNames, endroundForm, endroundCrest, t2LeagueGames, ENDROUND_RENDER_URL, ENDROUND_ZONES, ENDROUND_BASE, cardImageFor, xurlSplit, cardUrl, firstGoodImage, scorersBlock, goalInfo, espnScorersFallback, fotmobScorersByTeams, verifyFeedGoal, verifyEspnGoal, feedGoalMark, verifyGoalDecide, verifyFtDecide, verifyFeedFt, verifyFeedKo, verifyKoDecide, koDropKey, koDropMark, koDroppedFor, fixtureTruthDecide, fixtureTruth, koVerdict, mappingHealth, mappingHealthTick, COVERED_LG_PROBES, verifyAfGoal, afGoalDecide, afFindFixture, afLeagueForFm, afTeamMatch, afFetch, afFixtures, feedLeagueKey, fmFindMatch, fmClock, goalMin, fmMinStr, fmEventTime, parseScore, fmScorersFrom, tr, pl, teamLookup, playerLookup, guardText, guardImageUrl, translitName, phonOK, resolveNames, goodAr, NON_ARABIC_LETTERS, PLAYERS_AR, isBadScorer, tagify, bigTeam, coachOf, badCoachName, groupedLines, POSRANK, POSGRP_AR, koDtLine, espnStatsFor, fmStatsFrom, verifyFtStats, statsCardUrl, statsScorerLayout, fifaRankingFetch, fifaRankingFetchFifa, fifaRankingFetchWiki, fifaIsoDate, fotmobReferee, refereeLine, fmStartedSet, FM_LG, fmMatchLeagues, fmLgKey, fmLiveRecs, fmFinishedRecs, fmDetails, fmKoEvent, FM_FT_ONLY, rankingCardUrl, rankingCaption, rankingTick, rankingSeed, uefaPotwParse, uefaPotwFetch, fmTotwSlot, fmTotwPick, fmTotwFromDetails, awardsRound, potwCaption, totwCaption, potwCardUrl, totwCardUrl, awardsTick, AWARDS_AR, fifaRowAr, fifaDateStr, kickoffTick, koDecide, koGatePass, koArgPlayoff, PLAYOFF_KO_MAX_AGE_MS, logTickSkips, lineupKoWatch, gateDropReason, koCaption, koFetchDay, t2Day, espnEvents, fotmobDay, fotmobEvents, koKey, koSharedKey, koFmKey, koPublish, fmLineupsFrom, fmLineupsByTeams, fmUnavailableNames, lineupRun, mustCoverTick, mcPublish, mcGoalKey, mcRedKey, isRedCard, isSecondYellow, postedGoalMinutes, applyPostedMinutes, postedGoalKey, mcRetractCheck, mcGoalIdxAppend, mcGoalKeyParts, mcGoalScore, mcWrite, mcGet, mcDay, truthBlockKeyFm, truthBlockKeyPair, truthBlockWrite, isBlocked, trustGet, trustDec, trustBump, trustReset, TRUTH_BLOCK_TTL, TRUTH_TRUST_START, TRUTH_DROP_STATES, TRUTH_HOLD_STATES, concacafImportantNow, isSauDomestic, sauImportantMatch, isBraDomestic, braImportantMatch, isArgDomestic, argImportantMatch, isEgyDomestic, egyImportantMatch, isNewLeagueCup, isCupFinal, cupFinalRound, isEgyBig, isBraBig, isArgBig, isArgPlayoffRound, isAlgBig7, isSauBig, LG_EN, makeAccept, extractFbPostId, bumpOkDay, foPost, manualFtTick, manualRound, AMPUTEE_WC, NBA_AR, NBA_CARD_SUMMARY, NBA_CARD_MATCH, nbaFetchDay, nbaPhase, nbaSummaryTick, nbaGameTick, nbaCardUrl, nbaParseEvent, nbaSummaryCaption, nbaGameCaption, nbaSeriesLine, cleanTeamAr, LR, feedJob, feedSplitTick, feedSelfUrl, feedCallSelf, feedHasTransport, feedWatchdogStale, feedAuthOk, FEED_SPLIT_STALE_MS, FEED_SPLIT_TIMEOUT_MS, d1On, d1ClaimOne, d1ClaimMany, d1MarkGoal, d1MarkClaim, d1Unclaim, d1ClaimGet, d1PostedTriples, d1PostedTriplesAll, d1ClaimGetAny, d1RoundGet, d1RoundPut, d1RoundPutSafe, d1RoundPosted, d1SnapGet, d1GuardInsert, d1GuardRead, d1Cleanup, d1Reconcile, d1Backfill, d1NoteFallback, d1FbAdd, d1FbList, d1FbClear, D1_FB_KEY };
+export { tgNorm, tgChoose, tgRetag, tgSplit, tgIndex, tagsValidate, tagsSelftest, tagsLoad, tagsRoute, tagsState, tagsReset, tagsSet, TAGS_SEED, TG_LATIN_ALLOW, kvbReset, hasBait, reachClean, kvFlush, guardFlush, guardLog, foRecord, foEvaluate, kvCacheClear, KV_LIMITS, KV_GW_RESERVE, CAF_LG, CAF_LG_NAMES, CAF_LOGO_KEYS, CAF_OFFICIAL, cafEmbL, cafMarkL, cafLayerId, cxLogoL, xl, xurlBig, csz, CARD_AR_F, CARD_COMP_F, isTopTeam, isTopMatch, isPopTeam, topLine, popular, leagueAr, capUndo, fpPlan, fpMegaFrom, fpFlush, fpNote, fpDaily, fpReport, fpQuiet, fpAlign, fpIsNU, FP, TOP_RE, send2, publishAlbum, albDrain, albQueue, holdUntil, capAllowed, dayCap, threeClockOk, luKey, t2Publish, t2RoundAlbum, scorersCapture, dzHM, asList, crestFor, crestMatch, crestList, crestFotmob, fmBadgeId, FM_BADGE_SEED, FM_BADGE_ALIAS, cardCrests, nmReview, crestLayers, NAT_ISO, sha16, claimOnce, claimMany, unclaim, unclaimAll, evKey, evClaimTtl, evGoalMinKey, evMinKey, minScorerKey, claimMinKeys, zernioFind, ytRun, fixturesRun, onThisDayRun, spHandle, spDecide, spFresh, postStory, storyDrain, ftStar, playerPk, ppLayers, portraitFor, getLastSc, SP, spDO, isBanned, uaeOk, uaeLive, wrapState, kcHandle, kvUsage, KV_ONLY, _setBanUae, run, bufferPost, bufferPost0, zernioPost, woopPost, shapelessPost, hermosoPost, classifyFbErr, pubHealth, cxSetBudget, cxFmCrest, cupsTick, cxActive, cxGroupTick, cxRoundTick, cxFinalTick, cxFinalPost, cxRoundTies, cxMatchCard, cxMatchLayers, cxStandings, cxCards, cxGroupLayers, cxChain, cxNames, cxWikiBoxes, cxClinched, cxCrestPrep, cxPrep, cxComps, CX_GROUPS, CX_ROUNDS, CX_FINALS, CUPS_WIN, bracketRun, cupDay, cupRun, cupNote, cupSide, roundAr, table2Tick, standingsRun, stRoundGate, stTableSig, stPlayoffStage, stPlayoffKey, stPlayoffParseLeague, stZoneKey, t2Form, t2Standings, t2Layers, t2Render, t2Caption, T2_COMPS, TEAMS, TEAMS_EXTRA, NM_DROP, teamKey, playerKey, toArabic, HT_RESUME_LINE, resolve, resolveCheap, EMERALD_ON, emeraldCardUrl, VAR_CARD, varCardUrl, emeraldStatsCardUrl, emeraldFixtureCard, emeraldLineupLayers, emeraldLineupsUrl, emeraldEndroundCard, endroundZonesFromNotes, endroundPayload, endroundPayloadFromT2, endroundArNames, endroundForm, endroundCrest, t2LeagueGames, ENDROUND_RENDER_URL, ENDROUND_ZONES, ENDROUND_BASE, cardImageFor, xurlSplit, cardUrl, firstGoodImage, scorersBlock, goalInfo, espnScorersFallback, fotmobScorersByTeams, verifyFeedGoal, verifyEspnGoal, feedGoalMark, verifyGoalDecide, verifyFtDecide, verifyFeedFt, verifyFeedKo, verifyKoDecide, koDropKey, koDropMark, koDroppedFor, fixtureTruthDecide, fixtureTruth, koVerdict, mappingHealth, mappingHealthTick, COVERED_LG_PROBES, postFixtureRecord, phantomAudit, verifyAfGoal, afGoalDecide, afFindFixture, afLeagueForFm, afTeamMatch, afFetch, afFixtures, feedLeagueKey, fmFindMatch, fmClock, goalMin, fmMinStr, fmEventTime, parseScore, fmScorersFrom, tr, pl, teamLookup, playerLookup, guardText, guardImageUrl, translitName, phonOK, resolveNames, goodAr, NON_ARABIC_LETTERS, PLAYERS_AR, isBadScorer, tagify, bigTeam, coachOf, badCoachName, groupedLines, POSRANK, POSGRP_AR, koDtLine, espnStatsFor, fmStatsFrom, verifyFtStats, statsCardUrl, statsScorerLayout, fifaRankingFetch, fifaRankingFetchFifa, fifaRankingFetchWiki, fifaIsoDate, fotmobReferee, refereeLine, fmStartedSet, FM_LG, fmMatchLeagues, fmLgKey, fmLiveRecs, fmFinishedRecs, fmDetails, fmKoEvent, FM_FT_ONLY, rankingCardUrl, rankingCaption, rankingTick, rankingSeed, uefaPotwParse, uefaPotwFetch, fmTotwSlot, fmTotwPick, fmTotwFromDetails, awardsRound, potwCaption, totwCaption, potwCardUrl, totwCardUrl, awardsTick, AWARDS_AR, fifaRowAr, fifaDateStr, kickoffTick, koDecide, koGatePass, koArgPlayoff, PLAYOFF_KO_MAX_AGE_MS, logTickSkips, lineupKoWatch, gateDropReason, koCaption, koFetchDay, t2Day, espnEvents, fotmobDay, fotmobEvents, koKey, koSharedKey, koFmKey, koPublish, fmLineupsFrom, fmLineupsByTeams, fmUnavailableNames, lineupRun, mustCoverTick, mcPublish, mcGoalKey, mcRedKey, isRedCard, isSecondYellow, postedGoalMinutes, applyPostedMinutes, postedGoalKey, mcRetractCheck, mcGoalIdxAppend, mcGoalKeyParts, mcGoalScore, mcWrite, mcGet, mcDay, truthBlockKeyFm, truthBlockKeyPair, truthBlockWrite, isBlocked, trustGet, trustDec, trustBump, trustReset, TRUTH_BLOCK_TTL, TRUTH_TRUST_START, TRUTH_DROP_STATES, TRUTH_HOLD_STATES, concacafImportantNow, isSauDomestic, sauImportantMatch, isBraDomestic, braImportantMatch, isArgDomestic, argImportantMatch, isEgyDomestic, egyImportantMatch, isNewLeagueCup, isCupFinal, cupFinalRound, isEgyBig, isBraBig, isArgBig, isArgPlayoffRound, isAlgBig7, isSauBig, LG_EN, makeAccept, extractFbPostId, bumpOkDay, foPost, manualFtTick, manualRound, AMPUTEE_WC, NBA_AR, NBA_CARD_SUMMARY, NBA_CARD_MATCH, nbaFetchDay, nbaPhase, nbaSummaryTick, nbaGameTick, nbaCardUrl, nbaParseEvent, nbaSummaryCaption, nbaGameCaption, nbaSeriesLine, cleanTeamAr, LR, feedJob, feedSplitTick, feedSelfUrl, feedCallSelf, feedHasTransport, feedWatchdogStale, feedAuthOk, FEED_SPLIT_STALE_MS, FEED_SPLIT_TIMEOUT_MS, d1On, d1ClaimOne, d1ClaimMany, d1MarkGoal, d1MarkClaim, d1Unclaim, d1ClaimGet, d1PostedTriples, d1PostedTriplesAll, d1ClaimGetAny, d1RoundGet, d1RoundPut, d1RoundPutSafe, d1RoundPosted, d1SnapGet, d1GuardInsert, d1GuardRead, d1Cleanup, d1Reconcile, d1Backfill, d1NoteFallback, d1FbAdd, d1FbList, d1FbClear, D1_FB_KEY };
 export const getCard = () => CARD;
 export const setClaimCrit = (v) => { CLAIM_CRIT = !!v; };
 export const getKvLvl = () => KV_LVL;
