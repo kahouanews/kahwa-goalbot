@@ -137,13 +137,13 @@ const envStub = {};
 // (run__0) always passes the actor; these e2e calls do the same.
 check("e2e-setif-dropped", await verifyFeedGoal(envStub, scSetif, 9, "ES Setif", "algeria.goalbot.dev"), { v: "contradicted", why: "P1-arithmetic" });
 check("e2e-biskra-confirmed", await verifyFeedGoal(envStub, scBiskra, 32, "US Biskra", "algeria.goalbot.dev"), { v: "confirmed", why: "C1-minute-team" });
-// No match in the bundle -> unknown, posts (U1-no-match).
+// No match in the bundle -> unknown (U1-no-match). The FUNCTION still returns unknown (unchanged); run__0 now HOLDS such a goal via the fixture-truth gate (PR B, 2026-11-26) instead of posting it — the old "posts" behaviour was the CRB–CSC hole.
 globalThis.fetch = async (url) => {
   if (String(url).includes("matches?date=")) return { ok: true, json: async () => ({ leagues: [] }) };
   return { ok: false, json: async () => null };
 };
 check("e2e-no-match-unknown", await verifyFeedGoal({}, scSetif, 9, "ES Setif"), { v: "unknown", why: "U1-no-match" });
-// FotMob down entirely -> unknown, posts.
+// FotMob down entirely -> unknown (U1-no-match). Same as above: the function is unchanged; run__0 holds it on a partial failure, or posts it TEXT-ONLY on a total FotMob outage (PR B).
 globalThis.fetch = async () => { throw new Error("down"); };
 check("e2e-fotmob-down-unknown", await verifyFeedGoal({}, scSetif, 9, "ES Setif"), { v: "unknown", why: "U1-no-match" });
 globalThis.fetch = realFetch;

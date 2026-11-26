@@ -173,7 +173,11 @@ function makeMockD1() {
   const key = await truthBlockWrite(env, { fmId: 5989893, home: "CR Belouizdad", away: "CS Constantine", day: "20261125", reason: "postponed", actor: "algeria.goalbot.dev" });
   checkEq("F2 block key is blocked:<fmId>", key, "blocked:5989893");
   checkBool("F3 blocked by fmId -> true", (await isBlocked(env, { fmId: 5989893, home: "CR Belouizdad", away: "CS Constantine", day: "20261125" })) === true);
-  checkBool("F4 fmId block does NOT cover the pair key (different key)", (await isBlocked(env, { home: "CR Belouizdad", away: "CS Constantine", day: "20261125" })) === false);
+  checkBool("F4 fmId+pair write covers BOTH keys (both-keys write, PR B — the top-of-loop pair gate must see a block written by a hook that knew the fmId; the old 'fmId does NOT cover the pair' premise is superseded)", (await isBlocked(env, { home: "CR Belouizdad", away: "CS Constantine", day: "20261125" })) === true);
+  const envB = makeEnvNoD1();
+  await truthBlockWrite(envB, { fmId: 5989893, reason: "postponed", actor: "algeria.goalbot.dev" }); // fmId ONLY, no pair given
+  checkBool("F4b fmId-only write does NOT cover the pair key (no pair was given to write)", (await isBlocked(envB, { home: "CR Belouizdad", away: "CS Constantine", day: "20261125" })) === false);
+  checkBool("F4c fmId-only write DOES cover the fmId key", (await isBlocked(envB, { fmId: 5989893 })) === true);
   const pairKey = await truthBlockWrite(env, { home: "CR Belouizdad", away: "CS Constantine", day: "20261125", reason: "postponed", actor: "algeria.goalbot.dev" });
   checkBool("F5 pair block key is day + sorted teamKeys", pairKey.startsWith("blocked:20261125:") && pairKey === truthBlockKeyPair("20261125", "CS Constantine", "CR Belouizdad"), pairKey);
   checkBool("F6 blocked by pair after pair write -> true", (await isBlocked(env, { home: "CS Constantine", away: "CR Belouizdad", day: "20261125" })) === true);

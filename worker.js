@@ -1268,6 +1268,16 @@ function koVerdict(state) {
   return { v: "unknown", why: "U1-fotmob-down" };
 }
 // 2026-11-26 (CRB–CSC phantom KO): KO fixture-status gate. The Bluesky feed
+// Fixture-truth verdicts for the feed loop (CRB–CSC radical fix, PR B):
+// which truth states DROP an item (the fixture never started / never will),
+// which HOLD it (retry next tick), and which PASS it to the item's own
+// verification. "finished" is a DROP for a KO (a kickoff after the match
+// ended is stale) but a PASS for a goal/FT/HT/red (the event may be real and
+// late — the item's own verification decides). The outage is the only
+// fail-open, and only for goals/FTs (text-only, audit-queued).
+const TRUTH_DROP_STATES = ["postponed", "cancelled", "suspended", "abandoned"];
+const TRUTH_HOLD_STATES = ["not-started", "absent", "unknown"];
+
 // emitted a complete phantom half (KO 1–0, GOAL 32', HT 1–1) for a Ligue 1
 // fixture FotMob marks cancelled/postponed (matchDetails 5989893: cancelled
 // true, reason postponed, started false, finished false, events []) — and the
@@ -3398,6 +3408,25 @@ async function run__0(env, dry = false) {
         } catch {}
         continue;
       }
+      // 2026-11-26 (CRB–CSC radical fix, PR B): the blocklist + kill-switch
+      // run FIRST for every item that passed the toArabic gate (design §5.6
+      // check order: blocklist -> kill-switch -> importance gates -> truth
+      // -> score confirmation -> dedupe -> publish). A blocked fixture is a
+      // proven phantom: DROP it (the high-water mark advances — no retry
+      // will ever post it). A kill-switched actor (trust <= 0) HOLDs every
+      // item (blockedAny) until a human resets it. The pair-key block is
+      // checked here (no FotMob id yet); the fmId block is checked again in
+      // each hook once fixtureTruth resolves the id.
+      try {
+        const scB = parseScore((p.record?.text || "").split("\n")[0].replace(/\s\((?!agg)[^)]*\)/g, ""));
+        if (scB && (await isBlocked(env, { home: scB.home, away: scB.away, day: ymd(new Date(p.indexedAt)) }))) { await guardLog(env, "truth_blocked", ar, [actor, scB.home + " vs " + scB.away]); continue; }
+        const trB = await trustGet(env, actor);
+        if (trB.score <= TRUTH_TRUST_KILL) {
+          const qk = actor + ":" + ymd(new Date());
+          if (!TRUTH_QUAR_SEEN.has(qk)) { TRUTH_QUAR_SEEN.add(qk); if (TRUTH_QUAR_SEEN.size > 100) TRUTH_QUAR_SEEN.clear(); await guardLog(env, "actor_quarantined", actor + " trust=0", [actor]); }
+          blockedAny = true; continue;
+        }
+      } catch {}
       if (LG_UNMAPPED && !dry && !LG_SEEN.has(LG_UNMAPPED)) { LG_SEEN.add(LG_UNMAPPED); await guardLog(env, "league_unmapped", LG_UNMAPPED, [actor]); }
       const card = CARD; // 2026-11-24 (sports audit, JSK–MCA FT card): snapshot the card SYNCHRONOUSLY with the caption — the verify blocks below await (FotMob/Bluesky/ESPN), and a concurrent invocation's toArabic replaces the module-level CARD in the meantime; capturing after the awaits rendered a stale card (0–1 + Mahious only) under a 1–1 caption. The FT/HT branch below also re-asserts the score from the caption.
       // 2026-11-20 (Sétif false goal): pre-publish verification — a feed goal contradicted by
@@ -3428,6 +3457,7 @@ async function run__0(env, dry = false) {
   }
   let goalMid = null; // 2026-11-24 (feed retraction): FotMob id of the verified goal, for the match-keyed posted record (parallel to ftMid/htMid)
   let goalVMin = null; // 2026-11-25 (Leipzig Nusa "90" vs "90+4"): the verified stoppage minute, when verification confirms one
+  let truthOutage = false; // 2026-11-26 (radical fix, PR B): a total FotMob outage posts this goal/FT text-only (the design's one fail-open) — the card step forces image="" for it
   if (ar.startsWith("⚽") && verified < 8) {
     const firstLine = (p.record?.text || "").split("\n")[0];
     const sc0 = parseScore(firstLine.replace(/\s\((?!agg)[^)]*\)/g, ""));
@@ -3435,8 +3465,28 @@ async function run__0(env, dry = false) {
     const ageMin = (Date.now() - Date.parse(p.indexedAt || "")) / 60000;
     if (sc0 && gt && ageMin < 30) {
       verified++;
-      const v = await verifyFeedGoal(env, sc0, goalMin(gt.min), gt.team, actor); goalMid = v.mid || null; if (v.v === "confirmed" && v.mmin) goalVMin = v.mmin; // 2026-11-21 (class 14): true minute ("90+4" -> 94), not parseInt's 90
-      if (v.v === "contradicted") { await guardLog(env, "verify_drop_goal", ar, [actor, v.why]); continue; }
+      // 2026-11-26 (CRB–CSC radical fix, PR B): the fixture-truth gate runs
+      // BEFORE the goal confirmation (design §5 check order). A goal for a
+      // fixture FotMob says never started is a CONTRADICTION, not an
+      // unconfirmed goal: DROP it + blocklist + trust −25 (the old hook
+      // held it 25 min as U3/U4, then dropped it silently — the phantom
+      // goal never got a blocklist entry). "finished" is NOT a drop here
+      // (a late-reported goal for a finished match may be real —
+      // verifyFeedGoal decides from the events). Not-started/absent/
+      // unknown HOLD for the next tick; only a total FotMob outage posts,
+      // TEXT-ONLY, audit-queued (the design's one fail-open — truthOutage
+      // forces image="" at the card step below).
+      const tG = await fixtureTruth(env, { home: sc0.home, away: sc0.away, league: sc0.league, actor });
+      if (TRUTH_DROP_STATES.includes(tG.state)) {
+        await guardLog(env, "truth_" + tG.state, ar, [actor, tG.why]);
+        if (!dry) { await truthBlockWrite(env, { fmId: tG.fmId, home: sc0.home, away: sc0.away, day: ymd(new Date(p.indexedAt)), reason: tG.state, actor }); await trustDec(env, actor, TRUTH_TRUST_DEC_TRUTH, "truth_" + tG.state); }
+        continue;
+      }
+      if (tG.fmId && (await isBlocked(env, { fmId: tG.fmId }))) { await guardLog(env, "truth_blocked", ar, [actor, "fm" + tG.fmId]); continue; }
+      if (tG.state === "unknown" && tG.outage) { truthOutage = true; }
+      else if (TRUTH_HOLD_STATES.includes(tG.state)) { await guardLog(env, "truth_" + tG.state, ar, [actor, tG.why]); blockedAny = true; continue; }
+      const v = truthOutage ? { v: "confirmed", why: "outage-text-only", mid: tG.fmId } : await verifyFeedGoal(env, sc0, goalMin(gt.min), gt.team, actor); goalMid = v.mid || null; if (v.v === "confirmed" && v.mmin) goalVMin = v.mmin; // 2026-11-21 (class 14): true minute ("90+4" -> 94), not parseInt's 90
+      if (v.v === "contradicted") { await guardLog(env, "verify_drop_goal", ar, [actor, v.why]); if (!dry) { try { await trustDec(env, actor, TRUTH_TRUST_DEC_SCORE, "truth_score_mismatch"); } catch {} } continue; }
       if (v.v === "unknown" && (v.why === "U3-settle" || v.why === "U4-late-unconfirmed")) {
         const holdK = "hold:" + actor + ":" + (await sha16(evKey("goal", ar)));
         const firstSeen = parseInt((await env.STATE.get(holdK)) || "0") || Date.now();
@@ -3446,6 +3496,7 @@ async function run__0(env, dry = false) {
         if (heldMin >= 25) { await guardLog(env, "verify_drop_unconfirmed", ar, [actor, v.why, "held_min=" + heldMin]); continue; } // 25-min deadline: FotMob + ESPN both unlisted for 25 min — drop EXPLICITLY (logged) instead of silently ageing out at MAX_AGE_MS. A real goal this late is recovered by mustCoverTick's late recovery, not by an unverified post.
         blockedAny = true; continue;
       }
+      if (v.v === "confirmed" && !truthOutage) { try { await trustBump(env, actor); } catch {} } // 2026-11-26 (radical fix, PR B): a truth-confirmed goal feeds the actor's trust streak
     }
   } else if (ar.startsWith("⚽")) { try { await guardLog(env, "verify_cap_hold", ar, [actor, "verified=" + verified]); } catch {} blockedAny = true; continue; } // 2026-11-25 (Leipzig Nusa posted UNVERIFIED — the shared 8/tick cap silently skipped verification on a busy UCL night): a goal the cap skipped must HOLD for the next tick, never post unverified. The 30-min freshness filter bounds the hold.
   // 2026-11-25 (Leipzig Nusa "90" vs FotMob/ESPN "90+4"): when verification confirms the goal with a stoppage minute, render the VERIFIED minute, not the actor's truncated base minute. Only the stoppage-alias case rewrites (mmin present and different); a plain C1/C4 confirm keeps the actor minute.
@@ -3498,9 +3549,30 @@ async function run__0(env, dry = false) {
     const ageMin = (Date.now() - Date.parse(p.indexedAt || "")) / 60000;
     if (sc0 && ageMin < 30) {
       verified++;
-      const v = await verifyFeedFt(env, sc0, actor);
-      if (v.v === "contradicted") { await guardLog(env, "verify_drop_ft", ar, [actor, v.why]); continue; }
+      // 2026-11-26 (CRB–CSC radical fix, PR B): the fixture-truth gate runs
+      // BEFORE the FT confirmation (design §5 check order), and it is the
+      // F4 race fix: an FT claimed while FotMob still says the match is
+      // LIVE is HELD (truth_not_finished_yet), never dropped — the old
+      // P3-not-finished verdict dropped it permanently, so a real FT that
+      // arrived seconds before FotMob's flip was lost (the P3 guard below
+      // is belt-and-braces for the same race). A postponed/cancelled/
+      // suspended/abandoned fixture DROPs the FT + blocklist + trust −25.
+      // Not-started/absent/unknown HOLD; only a total FotMob outage posts,
+      // TEXT-ONLY, audit-queued (truthOutage forces image="" below).
+      const tF = await fixtureTruth(env, { home: sc0.home, away: sc0.away, league: sc0.league, actor });
+      if (TRUTH_DROP_STATES.includes(tF.state)) {
+        await guardLog(env, "truth_" + tF.state, ar, [actor, tF.why]);
+        if (!dry) { await truthBlockWrite(env, { fmId: tF.fmId, home: sc0.home, away: sc0.away, day: ymd(new Date(p.indexedAt)), reason: tF.state, actor }); await trustDec(env, actor, TRUTH_TRUST_DEC_TRUTH, "truth_" + tF.state); }
+        continue;
+      }
+      if (tF.state === "live") { await guardLog(env, "truth_not_finished_yet", ar, [actor, tF.why]); blockedAny = true; continue; }
+      if (tF.fmId && (await isBlocked(env, { fmId: tF.fmId }))) { await guardLog(env, "truth_blocked", ar, [actor, "fm" + tF.fmId]); continue; }
+      if (tF.state === "unknown" && tF.outage) { truthOutage = true; }
+      else if (TRUTH_HOLD_STATES.includes(tF.state)) { await guardLog(env, "truth_" + tF.state, ar, [actor, tF.why]); blockedAny = true; continue; }
+      const v = truthOutage ? { v: "confirmed", why: "outage-text-only", mid: tF.fmId } : await verifyFeedFt(env, sc0, actor);
+      if (v.v === "contradicted") { if (v.why === "P3-not-finished") { await guardLog(env, "truth_not_finished_yet", ar, [actor, v.why]); blockedAny = true; continue; } await guardLog(env, "verify_drop_ft", ar, [actor, v.why]); if (!dry) { try { await trustDec(env, actor, TRUTH_TRUST_DEC_SCORE, "truth_score_mismatch"); } catch {} } continue; }
       if (v.v === "unknown") { await guardLog(env, "verify_unknown_ft", ar, [actor, v.why]); blockedAny = true; continue; }
+      if (v.v === "confirmed" && !truthOutage) { try { await trustBump(env, actor); } catch {} } // 2026-11-26 (radical fix, PR B): a truth-confirmed FT feeds the actor's trust streak
       ftMid = v.mid || null;
     }
   } else if (ar.startsWith("🏁")) { try { await guardLog(env, "verify_cap_hold", ar, [actor, "ft", "verified=" + verified]); } catch {} blockedAny = true; continue; } // 2026-11-25 (Leipzig verify-cap hole): an FT the cap skipped must HOLD for the next tick, never post unverified.
@@ -3537,13 +3609,14 @@ async function run__0(env, dry = false) {
     if (sc0 && ageMin < 30) {
       verified++;
       const v = await verifyFeedKo(env, sc0, actor);
-      if (v.v === "contradicted") { await guardLog(env, "ko_status_drop", ar, [actor, v.why]); if (!dry) await koDropMark(env, sc0.home, sc0.away, ymd(new Date(p.indexedAt))); continue; }
+      if (v.v === "contradicted") { await guardLog(env, "ko_status_drop", ar, [actor, v.why]); if (!dry) { await koDropMark(env, sc0.home, sc0.away, ymd(new Date(p.indexedAt))); await truthBlockWrite(env, { fmId: v.mid, home: sc0.home, away: sc0.away, day: ymd(new Date(p.indexedAt)), reason: v.why, actor }); await trustDec(env, actor, TRUTH_TRUST_DEC_TRUTH, v.why); } continue; }
       if (v.v === "unknown") { await guardLog(env, "ko_status_fail", ar, [actor, v.why]); blockedAny = true; continue; }
       koMid = v.mid || null;
+      if (!dry) { try { await trustBump(env, actor); } catch {} } // 2026-11-26 (radical fix, PR B): a truth-confirmed KO feeds the actor's trust streak
       if ((+sc0.hs || 0) + (+sc0.as || 0) > 0) { // non-0–0 KO: only a goal the bot itself posted explains it
         let nPosted = 0;
         try { if (koMid) { const pm = await postedGoalMinutes(env, koMid); nPosted = [...(pm || new Map()).values()].reduce((n, ms) => n + (ms || []).length, 0); } } catch {}
-        if (!nPosted) { await guardLog(env, "ko_score_suspect", ar, [actor, "fm" + koMid, `ko=${sc0.hs}-${sc0.as}`]); if (!dry) await koDropMark(env, sc0.home, sc0.away, ymd(new Date(p.indexedAt))); continue; }
+        if (!nPosted) { await guardLog(env, "ko_score_suspect", ar, [actor, "fm" + koMid, `ko=${sc0.hs}-${sc0.as}`]); await guardLog(env, "truth_score_mismatch", ar, [actor, "fm" + koMid, `ko=${sc0.hs}-${sc0.as}`]); if (!dry) { await koDropMark(env, sc0.home, sc0.away, ymd(new Date(p.indexedAt))); await truthBlockWrite(env, { fmId: koMid, home: sc0.home, away: sc0.away, day: ymd(new Date(p.indexedAt)), reason: "truth_score_mismatch", actor }); await trustDec(env, actor, TRUTH_TRUST_DEC_SCORE, "truth_score_mismatch"); } continue; }
       }
     } else if (!sc0 && ageMin < 30) { await guardLog(env, "ko_status_fail", ar, [actor, "U1-unparseable"]); blockedAny = true; continue; } // unparseable KO line (unreachable in practice: toArabic already parsed it) — hold, never post blind
   } else if (ar.startsWith("🔔")) { try { await guardLog(env, "verify_cap_hold", ar, [actor, "ko", "verified=" + verified]); } catch {} blockedAny = true; continue; } // 2026-11-26 (Leipzig verify-cap hole, KO edition): a KO the cap skipped must HOLD for the next tick, never post unverified.
@@ -3620,11 +3693,38 @@ async function run__0(env, dry = false) {
         if (koBad) { await guardLog(env, "ko_missing", ar, [actor, kind, "ko-dropped-phantom"]); blockedAny = true; continue; }
       }
       // owner 2026-11-14: kickoff posts EVEN when the lineup card is already out (KO_MERGE suppression removed — the lineup and the kickoff are different posts)
+      if (kind === "ht" || kind === "red" || kind === "var" || kind === "pen") {
+      // 2026-11-26 (CRB–CSC radical fix, PR B): HT/red/VAR/pen have no
+      // verify hook of their own, so the fixture-truth gate runs HERE,
+      // after gate #2 (ko_missing) and before the day-cap — gate #2 must
+      // fire first, or the phantom half's HT would drop (mark advances)
+      // instead of holding (the E6 contract: a held HT does not advance
+      // the high-water mark). A postponed/cancelled/suspended/abandoned
+      // fixture DROPs the item + blocklist + trust −25. Not-started/absent/
+      // unknown HOLD (blockedAny); an outage HOLDS these kinds too — the
+      // outage fail-open covers goals/FTs ONLY, never a red/VAR/pen.
+      // Live/finished PASS to the item's own verification (the scorers
+      // block / stats guard decide the content, not the truth gate).
+      {
+        const scH = parseScore((p.record?.text || "").split("\n")[0].replace(/\s\((?!agg)[^)]*\)/g, "")) || (card && card.homeEn && card.awayEn ? { home: card.homeEn, away: card.awayEn, league: card.lgEn || "", hs: card.hs != null ? String(card.hs) : "0", as: card.as != null ? String(card.as) : "0" } : null);
+        if (scH) {
+          const tH = await fixtureTruth(env, { home: scH.home, away: scH.away, league: scH.league, actor });
+          if (TRUTH_DROP_STATES.includes(tH.state)) {
+            await guardLog(env, "truth_" + tH.state, ar, [actor, tH.why]);
+            if (!dry) { await truthBlockWrite(env, { fmId: tH.fmId, home: scH.home, away: scH.away, day: ymd(new Date(p.indexedAt)), reason: tH.state, actor }); await trustDec(env, actor, TRUTH_TRUST_DEC_TRUTH, "truth_" + tH.state); }
+            continue;
+          }
+          if (tH.fmId && (await isBlocked(env, { fmId: tH.fmId }))) { await guardLog(env, "truth_blocked", ar, [actor, "fm" + tH.fmId]); continue; }
+          if (TRUTH_HOLD_STATES.includes(tH.state) || (tH.state === "unknown" && tH.outage)) { await guardLog(env, "truth_" + tH.state, ar, [actor, tH.why]); blockedAny = true; continue; }
+        }
+      }
+      }
       CAP_TIER = top && kind === "ft" ? "A" : top && kind === "ko" ? "B" : "C";
       if (!dry && !(await dayCap(env, top && (kind === "ft" || kind === "ko")))) { CAP_TIER = ""; blockedAny = true; continue; } // 2026-11-17 v78: cap-blocked = retryable, do not swallow
       CAP_TIER = "";
       let image = `${env.SELF_URL || "https://kahwa-goalbot.monobb558.workers.dev"}/img/${kind}.jpg`;
-      if (card) { for (const k of ["home", "away", "sub", "hsc", "asc"]) if (card[k]) card[k] = (await resolve(card[k], env)).replace(/^#/, ""); if (!dry || env.CREST_DRY === "true") await cardCrests(env, card, actor);
+      if (truthOutage) { image = ""; if (!dry) { try { await guardLog(env, "truth_outage", ar, [actor, kind]); } catch {} } } // 2026-11-26 (radical fix, PR B): the outage fail-open posts TEXT-ONLY (no card) — the audit (PR D) re-checks it
+      else if (card) { for (const k of ["home", "away", "sub", "hsc", "asc"]) if (card[k]) card[k] = (await resolve(card[k], env)).replace(/^#/, ""); if (!dry || env.CREST_DRY === "true") await cardCrests(env, card, actor);
         // 2026-11-25 (Nusa goal card rendered the literal placeholder "{{P:Antonio Nusa@@RB Leipzig}}"): the structured goal/red fields were never resolved — only home/away/sub/hsc/asc are. Resolve them the same way so no placeholder ever reaches a card URL.
         if (card.goal) { if (card.goal.player) card.goal.player = await resolve(card.goal.player, env); if (card.goal.team) card.goal.team = await resolve(card.goal.team, env); }
         if (card.red) { if (card.red.player) card.red.player = await resolve(card.red.player, env); if (card.red.team) card.red.team = await resolve(card.red.team, env); }
@@ -5378,13 +5478,19 @@ const TRUTH_TRUST_TTL = 90 * 86400;
 const truthBlockKeyFm = (fmId) => `blocked:${fmId}`;
 const truthBlockKeyPair = (day, home, away) => { const ks = [teamKey(home).k, teamKey(away).k].sort(); return `blocked:${day}:${ks[0]}:${ks[1]}`; };
 function truthMemo(env) { if (!env.__truthBlocked) env.__truthBlocked = new Map(); return env.__truthBlocked; }
-async function truthBlockWrite(env, { fmId, home, away, day, reason, actor }) { // returns the block key; never throws. D1 first, KV mirror on failure.
+async function truthBlockWrite(env, { fmId, home, away, day, reason, actor }) { // returns the block key; never throws. D1 first, KV mirror on failure. Writes BOTH keys when both are known (fmId + pair): the fmId key is checked by the hooks once fixtureTruth resolves the id, the pair key is checked by the top-of-loop gate before any FotMob lookup — writing only one left the other gate blind (PR B fix, found by the F1c/F3c tests: a goal-drop blocklisted by fmId alone was invisible to the pair check).
   const now = Date.now(), exp = now + TRUTH_BLOCK_TTL * 1000;
-  const key = fmId ? truthBlockKeyFm(fmId) : truthBlockKeyPair(day || ymd(new Date()), home, away);
+  const keys = [];
+  if (fmId) keys.push(truthBlockKeyFm(fmId));
+  if (home && away) keys.push(truthBlockKeyPair(day || ymd(new Date()), home, away));
+  if (!keys.length) return null;
+  const key = keys[0];
   const val = JSON.stringify({ reason: reason || "postponed", actor: actor || "", firstSeen: new Date(now).toISOString(), home: home || "", away: away || "", fmId: fmId || "" });
-  if (d1On(env)) { try { await d1Run(env, "INSERT OR REPLACE INTO blocked_fixtures(fixture_key, reason, actor, payload, created_at, expires_at) VALUES(?, ?, ?, ?, ?, ?)", [key, reason || "postponed", actor || "", val, now, exp]); } catch (e) { try { await guardLog(env, "d1_fallback", "block_write " + key, ["d1"]); } catch {} } }
-  try { if (env.STATE.putBatched) await env.STATE.putBatched(key, val, { expirationTtl: TRUTH_BLOCK_TTL }); else await env.STATE.put(key, val, { expirationTtl: TRUTH_BLOCK_TTL }); } catch {}
-  truthMemo(env).set(key, true);
+  for (const k of keys) {
+    if (d1On(env)) { try { await d1Run(env, "INSERT OR REPLACE INTO blocked_fixtures(fixture_key, reason, actor, payload, created_at, expires_at) VALUES(?, ?, ?, ?, ?, ?)", [k, reason || "postponed", actor || "", val, now, exp]); } catch (e) { try { await guardLog(env, "d1_fallback", "block_write " + k, ["d1"]); } catch {} } }
+    try { if (env.STATE.putBatched) await env.STATE.putBatched(k, val, { expirationTtl: TRUTH_BLOCK_TTL }); else await env.STATE.put(k, val, { expirationTtl: TRUTH_BLOCK_TTL }); } catch {}
+    truthMemo(env).set(k, true);
+  }
   return key;
 }
 async function isBlocked(env, { fmId, home, away, day }) { // true when a live block entry exists for the fixture. Never throws; a store outage reads as NOT blocked (the truth gate itself is the primary defense — the blocklist only prevents re-polling).
@@ -5578,6 +5684,7 @@ async function logTickSkips(env, tag, out) {
 // set, zero KV cost). A both-big failure naming a club that SHOULD be big
 // (Cruzeiro vs Flamengo -> gate=brazil) is exactly the Botafogo shape.
 const GATE_DROP_SEEN = new Set();
+const TRUTH_QUAR_SEEN = new Set(); // actor_quarantined log, once per actor per day
 function gateDropReason(sc, actor) {
   if (!sc || !sc.home || !sc.away) return "";
   if (isBraDomestic(sc.league, actor) && !braImportantMatch(sc.home, sc.away, sc.league, actor)) return "brazil";
@@ -9634,7 +9741,7 @@ async function fpReport(env) {
 
 export const setReach = (v) => { REACH_ON = !!v; };
 export const setAfViaRelay = (v) => { AF_VIA_RELAY = !!v; }; // test hook for the AF relay flip (2026-11-21) — live flip is the AF_VIA_RELAY const (flipped true 2026-11-23)
-export { tgNorm, tgChoose, tgRetag, tgSplit, tgIndex, tagsValidate, tagsSelftest, tagsLoad, tagsRoute, tagsState, tagsReset, tagsSet, TAGS_SEED, TG_LATIN_ALLOW, kvbReset, hasBait, reachClean, kvFlush, guardFlush, guardLog, foRecord, foEvaluate, kvCacheClear, KV_LIMITS, KV_GW_RESERVE, CAF_LG, CAF_LG_NAMES, CAF_LOGO_KEYS, CAF_OFFICIAL, cafEmbL, cafMarkL, cafLayerId, cxLogoL, xl, xurlBig, csz, CARD_AR_F, CARD_COMP_F, isTopTeam, isTopMatch, isPopTeam, topLine, popular, leagueAr, capUndo, fpPlan, fpMegaFrom, fpFlush, fpNote, fpDaily, fpReport, fpQuiet, fpAlign, fpIsNU, FP, TOP_RE, send2, publishAlbum, albDrain, albQueue, holdUntil, capAllowed, dayCap, threeClockOk, luKey, t2Publish, t2RoundAlbum, scorersCapture, dzHM, asList, crestFor, crestMatch, crestList, crestFotmob, fmBadgeId, FM_BADGE_SEED, FM_BADGE_ALIAS, cardCrests, nmReview, crestLayers, NAT_ISO, sha16, claimOnce, claimMany, unclaim, unclaimAll, evKey, evClaimTtl, evGoalMinKey, evMinKey, minScorerKey, claimMinKeys, zernioFind, ytRun, fixturesRun, onThisDayRun, spHandle, spDecide, spFresh, postStory, storyDrain, ftStar, playerPk, ppLayers, portraitFor, getLastSc, SP, spDO, isBanned, uaeOk, uaeLive, wrapState, kcHandle, kvUsage, KV_ONLY, _setBanUae, run, bufferPost, bufferPost0, zernioPost, woopPost, shapelessPost, hermosoPost, classifyFbErr, pubHealth, cxSetBudget, cxFmCrest, cupsTick, cxActive, cxGroupTick, cxRoundTick, cxFinalTick, cxFinalPost, cxRoundTies, cxMatchCard, cxMatchLayers, cxStandings, cxCards, cxGroupLayers, cxChain, cxNames, cxWikiBoxes, cxClinched, cxCrestPrep, cxPrep, cxComps, CX_GROUPS, CX_ROUNDS, CX_FINALS, CUPS_WIN, bracketRun, cupDay, cupRun, cupNote, cupSide, roundAr, table2Tick, standingsRun, stRoundGate, stTableSig, stPlayoffStage, stPlayoffKey, stPlayoffParseLeague, stZoneKey, t2Form, t2Standings, t2Layers, t2Render, t2Caption, T2_COMPS, TEAMS, TEAMS_EXTRA, NM_DROP, teamKey, playerKey, toArabic, HT_RESUME_LINE, resolve, resolveCheap, EMERALD_ON, emeraldCardUrl, VAR_CARD, varCardUrl, emeraldStatsCardUrl, emeraldFixtureCard, emeraldLineupLayers, emeraldLineupsUrl, emeraldEndroundCard, endroundZonesFromNotes, endroundPayload, endroundPayloadFromT2, endroundArNames, endroundForm, endroundCrest, t2LeagueGames, ENDROUND_RENDER_URL, ENDROUND_ZONES, ENDROUND_BASE, cardImageFor, xurlSplit, cardUrl, firstGoodImage, scorersBlock, goalInfo, espnScorersFallback, fotmobScorersByTeams, verifyFeedGoal, verifyEspnGoal, feedGoalMark, verifyGoalDecide, verifyFtDecide, verifyFeedFt, verifyFeedKo, verifyKoDecide, koDropKey, koDropMark, koDroppedFor, fixtureTruthDecide, fixtureTruth, koVerdict, mappingHealth, mappingHealthTick, COVERED_LG_PROBES, verifyAfGoal, afGoalDecide, afFindFixture, afLeagueForFm, afTeamMatch, afFetch, afFixtures, feedLeagueKey, fmFindMatch, fmClock, goalMin, fmMinStr, fmEventTime, parseScore, fmScorersFrom, tr, pl, teamLookup, playerLookup, guardText, guardImageUrl, translitName, phonOK, resolveNames, goodAr, NON_ARABIC_LETTERS, PLAYERS_AR, isBadScorer, tagify, bigTeam, coachOf, badCoachName, groupedLines, POSRANK, POSGRP_AR, koDtLine, espnStatsFor, fmStatsFrom, verifyFtStats, statsCardUrl, statsScorerLayout, fifaRankingFetch, fifaRankingFetchFifa, fifaRankingFetchWiki, fifaIsoDate, fotmobReferee, refereeLine, fmStartedSet, FM_LG, fmMatchLeagues, fmLgKey, fmLiveRecs, fmFinishedRecs, fmDetails, fmKoEvent, FM_FT_ONLY, rankingCardUrl, rankingCaption, rankingTick, rankingSeed, uefaPotwParse, uefaPotwFetch, fmTotwSlot, fmTotwPick, fmTotwFromDetails, awardsRound, potwCaption, totwCaption, potwCardUrl, totwCardUrl, awardsTick, AWARDS_AR, fifaRowAr, fifaDateStr, kickoffTick, koDecide, koGatePass, koArgPlayoff, PLAYOFF_KO_MAX_AGE_MS, logTickSkips, lineupKoWatch, gateDropReason, koCaption, koFetchDay, t2Day, espnEvents, fotmobDay, fotmobEvents, koKey, koSharedKey, koFmKey, koPublish, fmLineupsFrom, fmLineupsByTeams, fmUnavailableNames, lineupRun, mustCoverTick, mcPublish, mcGoalKey, mcRedKey, isRedCard, isSecondYellow, postedGoalMinutes, applyPostedMinutes, postedGoalKey, mcRetractCheck, mcGoalIdxAppend, mcGoalKeyParts, mcGoalScore, mcWrite, mcGet, mcDay, truthBlockKeyFm, truthBlockKeyPair, truthBlockWrite, isBlocked, trustGet, trustDec, trustBump, trustReset, TRUTH_BLOCK_TTL, TRUTH_TRUST_START, concacafImportantNow, isSauDomestic, sauImportantMatch, isBraDomestic, braImportantMatch, isArgDomestic, argImportantMatch, isEgyDomestic, egyImportantMatch, isNewLeagueCup, isCupFinal, cupFinalRound, isEgyBig, isBraBig, isArgBig, isArgPlayoffRound, isAlgBig7, isSauBig, LG_EN, makeAccept, extractFbPostId, bumpOkDay, foPost, manualFtTick, manualRound, AMPUTEE_WC, NBA_AR, NBA_CARD_SUMMARY, NBA_CARD_MATCH, nbaFetchDay, nbaPhase, nbaSummaryTick, nbaGameTick, nbaCardUrl, nbaParseEvent, nbaSummaryCaption, nbaGameCaption, nbaSeriesLine, cleanTeamAr, LR, feedJob, feedSplitTick, feedSelfUrl, feedCallSelf, feedHasTransport, feedWatchdogStale, feedAuthOk, FEED_SPLIT_STALE_MS, FEED_SPLIT_TIMEOUT_MS, d1On, d1ClaimOne, d1ClaimMany, d1MarkGoal, d1MarkClaim, d1Unclaim, d1ClaimGet, d1PostedTriples, d1PostedTriplesAll, d1ClaimGetAny, d1RoundGet, d1RoundPut, d1RoundPutSafe, d1RoundPosted, d1SnapGet, d1GuardInsert, d1GuardRead, d1Cleanup, d1Reconcile, d1Backfill, d1NoteFallback, d1FbAdd, d1FbList, d1FbClear, D1_FB_KEY };
+export { tgNorm, tgChoose, tgRetag, tgSplit, tgIndex, tagsValidate, tagsSelftest, tagsLoad, tagsRoute, tagsState, tagsReset, tagsSet, TAGS_SEED, TG_LATIN_ALLOW, kvbReset, hasBait, reachClean, kvFlush, guardFlush, guardLog, foRecord, foEvaluate, kvCacheClear, KV_LIMITS, KV_GW_RESERVE, CAF_LG, CAF_LG_NAMES, CAF_LOGO_KEYS, CAF_OFFICIAL, cafEmbL, cafMarkL, cafLayerId, cxLogoL, xl, xurlBig, csz, CARD_AR_F, CARD_COMP_F, isTopTeam, isTopMatch, isPopTeam, topLine, popular, leagueAr, capUndo, fpPlan, fpMegaFrom, fpFlush, fpNote, fpDaily, fpReport, fpQuiet, fpAlign, fpIsNU, FP, TOP_RE, send2, publishAlbum, albDrain, albQueue, holdUntil, capAllowed, dayCap, threeClockOk, luKey, t2Publish, t2RoundAlbum, scorersCapture, dzHM, asList, crestFor, crestMatch, crestList, crestFotmob, fmBadgeId, FM_BADGE_SEED, FM_BADGE_ALIAS, cardCrests, nmReview, crestLayers, NAT_ISO, sha16, claimOnce, claimMany, unclaim, unclaimAll, evKey, evClaimTtl, evGoalMinKey, evMinKey, minScorerKey, claimMinKeys, zernioFind, ytRun, fixturesRun, onThisDayRun, spHandle, spDecide, spFresh, postStory, storyDrain, ftStar, playerPk, ppLayers, portraitFor, getLastSc, SP, spDO, isBanned, uaeOk, uaeLive, wrapState, kcHandle, kvUsage, KV_ONLY, _setBanUae, run, bufferPost, bufferPost0, zernioPost, woopPost, shapelessPost, hermosoPost, classifyFbErr, pubHealth, cxSetBudget, cxFmCrest, cupsTick, cxActive, cxGroupTick, cxRoundTick, cxFinalTick, cxFinalPost, cxRoundTies, cxMatchCard, cxMatchLayers, cxStandings, cxCards, cxGroupLayers, cxChain, cxNames, cxWikiBoxes, cxClinched, cxCrestPrep, cxPrep, cxComps, CX_GROUPS, CX_ROUNDS, CX_FINALS, CUPS_WIN, bracketRun, cupDay, cupRun, cupNote, cupSide, roundAr, table2Tick, standingsRun, stRoundGate, stTableSig, stPlayoffStage, stPlayoffKey, stPlayoffParseLeague, stZoneKey, t2Form, t2Standings, t2Layers, t2Render, t2Caption, T2_COMPS, TEAMS, TEAMS_EXTRA, NM_DROP, teamKey, playerKey, toArabic, HT_RESUME_LINE, resolve, resolveCheap, EMERALD_ON, emeraldCardUrl, VAR_CARD, varCardUrl, emeraldStatsCardUrl, emeraldFixtureCard, emeraldLineupLayers, emeraldLineupsUrl, emeraldEndroundCard, endroundZonesFromNotes, endroundPayload, endroundPayloadFromT2, endroundArNames, endroundForm, endroundCrest, t2LeagueGames, ENDROUND_RENDER_URL, ENDROUND_ZONES, ENDROUND_BASE, cardImageFor, xurlSplit, cardUrl, firstGoodImage, scorersBlock, goalInfo, espnScorersFallback, fotmobScorersByTeams, verifyFeedGoal, verifyEspnGoal, feedGoalMark, verifyGoalDecide, verifyFtDecide, verifyFeedFt, verifyFeedKo, verifyKoDecide, koDropKey, koDropMark, koDroppedFor, fixtureTruthDecide, fixtureTruth, koVerdict, mappingHealth, mappingHealthTick, COVERED_LG_PROBES, verifyAfGoal, afGoalDecide, afFindFixture, afLeagueForFm, afTeamMatch, afFetch, afFixtures, feedLeagueKey, fmFindMatch, fmClock, goalMin, fmMinStr, fmEventTime, parseScore, fmScorersFrom, tr, pl, teamLookup, playerLookup, guardText, guardImageUrl, translitName, phonOK, resolveNames, goodAr, NON_ARABIC_LETTERS, PLAYERS_AR, isBadScorer, tagify, bigTeam, coachOf, badCoachName, groupedLines, POSRANK, POSGRP_AR, koDtLine, espnStatsFor, fmStatsFrom, verifyFtStats, statsCardUrl, statsScorerLayout, fifaRankingFetch, fifaRankingFetchFifa, fifaRankingFetchWiki, fifaIsoDate, fotmobReferee, refereeLine, fmStartedSet, FM_LG, fmMatchLeagues, fmLgKey, fmLiveRecs, fmFinishedRecs, fmDetails, fmKoEvent, FM_FT_ONLY, rankingCardUrl, rankingCaption, rankingTick, rankingSeed, uefaPotwParse, uefaPotwFetch, fmTotwSlot, fmTotwPick, fmTotwFromDetails, awardsRound, potwCaption, totwCaption, potwCardUrl, totwCardUrl, awardsTick, AWARDS_AR, fifaRowAr, fifaDateStr, kickoffTick, koDecide, koGatePass, koArgPlayoff, PLAYOFF_KO_MAX_AGE_MS, logTickSkips, lineupKoWatch, gateDropReason, koCaption, koFetchDay, t2Day, espnEvents, fotmobDay, fotmobEvents, koKey, koSharedKey, koFmKey, koPublish, fmLineupsFrom, fmLineupsByTeams, fmUnavailableNames, lineupRun, mustCoverTick, mcPublish, mcGoalKey, mcRedKey, isRedCard, isSecondYellow, postedGoalMinutes, applyPostedMinutes, postedGoalKey, mcRetractCheck, mcGoalIdxAppend, mcGoalKeyParts, mcGoalScore, mcWrite, mcGet, mcDay, truthBlockKeyFm, truthBlockKeyPair, truthBlockWrite, isBlocked, trustGet, trustDec, trustBump, trustReset, TRUTH_BLOCK_TTL, TRUTH_TRUST_START, TRUTH_DROP_STATES, TRUTH_HOLD_STATES, concacafImportantNow, isSauDomestic, sauImportantMatch, isBraDomestic, braImportantMatch, isArgDomestic, argImportantMatch, isEgyDomestic, egyImportantMatch, isNewLeagueCup, isCupFinal, cupFinalRound, isEgyBig, isBraBig, isArgBig, isArgPlayoffRound, isAlgBig7, isSauBig, LG_EN, makeAccept, extractFbPostId, bumpOkDay, foPost, manualFtTick, manualRound, AMPUTEE_WC, NBA_AR, NBA_CARD_SUMMARY, NBA_CARD_MATCH, nbaFetchDay, nbaPhase, nbaSummaryTick, nbaGameTick, nbaCardUrl, nbaParseEvent, nbaSummaryCaption, nbaGameCaption, nbaSeriesLine, cleanTeamAr, LR, feedJob, feedSplitTick, feedSelfUrl, feedCallSelf, feedHasTransport, feedWatchdogStale, feedAuthOk, FEED_SPLIT_STALE_MS, FEED_SPLIT_TIMEOUT_MS, d1On, d1ClaimOne, d1ClaimMany, d1MarkGoal, d1MarkClaim, d1Unclaim, d1ClaimGet, d1PostedTriples, d1PostedTriplesAll, d1ClaimGetAny, d1RoundGet, d1RoundPut, d1RoundPutSafe, d1RoundPosted, d1SnapGet, d1GuardInsert, d1GuardRead, d1Cleanup, d1Reconcile, d1Backfill, d1NoteFallback, d1FbAdd, d1FbList, d1FbClear, D1_FB_KEY };
 export const getCard = () => CARD;
 export const setClaimCrit = (v) => { CLAIM_CRIT = !!v; };
 export const getKvLvl = () => KV_LVL;

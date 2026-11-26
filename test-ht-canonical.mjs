@@ -256,10 +256,13 @@ console.log("== E. units ==");
   check("E4 must-cover still posts when only a divergent text key is held (control)", htPosts(mark0).length === 1, JSON.stringify(out.map((o) => [o.kind, o.posted, o.skip])));
 }
 
-// ---------- (F) Fail-open: feed HT still posts when FotMob cannot
-// resolve the fixture (htMid null -> text key fallback; no verify gate
-// on HT, so a FotMob outage can never swallow an HT) ----------
-console.log("== F. fail-open: unresolvable fixture still posts via text key ==");
+// ---------- (F) Fail-CLOSED (CHANGED in the radical fix, PR B): an HT whose fixture
+// FotMob cannot resolve is HELD (truth_absent), never posted. The old contract
+// ("no verify gate on HT, so a FotMob outage can never swallow an HT") is reversed
+// by DESIGN.md §5.3: "Never fail open on absent — 'FotMob doesn't list it' is
+// exactly what a phantom looks like." The text-key fallback is retained for
+// mustCover (which resolves the fixture from FotMob directly), not the feed path.
+console.log("== F. fail-closed (PR B): unresolvable HT is held, not posted ==");
 {
   const fix = FIX.psgRen; bundleFixtures = []; // empty bundle: fmFindMatch finds nothing
   // Goal posts in the feed so the scorers block finds names without the
@@ -271,13 +274,15 @@ console.log("== F. fail-open: unresolvable fixture still posts via text key ==")
     { uri: "g6c", at: iso(22), text: "GOAL! 40' — Bradley Barcola scores for Paris Saint-Germain. Paris Saint-Germain 2–1 Rennes. Ligue 1" },
   ];
   const env = makeEnv(BASE_ENV);
-  await env.STATE.put("last:" + LIGUE1, iso(25));
+  const seededLast = iso(25);
+  await env.STATE.put("last:" + LIGUE1, seededLast);
   const mark0 = posted.length;
   const out = await runFeed(env, false);
-  check("F1 feed posts the HT even with no fixture resolution", htPosts(mark0).length === 1, JSON.stringify(out.map((o) => (o.message || "").slice(0, 60))));
+  check("F1 feed does NOT post the HT with no fixture resolution (truth_absent hold)", htPosts(mark0).length === 0, JSON.stringify(out.map((o) => (o.message || "").slice(0, 60))));
   check("F2 no canonical key claimed (htMid was null)", (await env.STATE.get("ev:ht:fm6000005")) == null);
-  const textK = "ev:" + (await sha16(evKey("ht", htPosts(mark0)[0])));
-  check("F3 text key claimed instead (fallback bridge)", (await env.STATE.get(textK)) != null, textK);
+  const guard = await readGuardLog();
+  check("F3 guard log records truth_absent (the HT is held, not posted)", guard.map((g) => g.what).includes("truth_absent"), JSON.stringify(guard.map((g) => g.what).slice(-6)));
+  check("F4 high-water mark did NOT advance past the held HT", (await env.STATE.get("last:" + LIGUE1)) === seededLast, "mark=" + JSON.stringify(await env.STATE.get("last:" + LIGUE1)) + " seeded=" + seededLast);
 }
 
 // ---------- (G) Source-level: the canonical layer is present ----------
