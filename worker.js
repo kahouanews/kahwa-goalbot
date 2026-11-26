@@ -1906,10 +1906,20 @@ function endroundPayload(lg, rnd, rows, ar, form, crest, zones) { // rows: stand
     zones };
 }
 async function endroundPayloadFromT2(env, C, T) { // T2 (t2Standings-shape) rows -> /render-table payload; form from T.form (reversed to oldest-first), crests = ESPN logo (dark variant via T2_DARK), zones from ESPN notes
-  const rows = T.rows.map((r) => ({ rank: r.rank, team: r.ar || r.en, played: r.P, W: r.W, D: r.D, L: r.L, GF: r.GF, GA: r.GA, GD: r.GD, pts: r.PTS,
+  // 2026-11-25 (Momo order): UEFA league-phase tables have 36 rows — emeraldEndroundCard's
+  // 24-row guard throws on them, so the 25 Nov UCL standings post went text-only. The card shows
+  // the TOP 12 rows only (AS reference): slice the UEFA payload here; zones are computed from the
+  // FULL 36 rows via endroundZonesFromNotes then clipped to ranks 1-12 (1-8 R16 + 9-12 playoff),
+  // which equals the zones computed on the sliced rows (test proves it). The 24-row guard still
+  // applies to the sliced payload (<=12 rows). ARG/ALG are never UEFA and stay untouched.
+  const uefa = !!C.uefa;
+  const full = T.rows;
+  const zonesFull = endroundZonesFromNotes(full, uefa);
+  const zones = uefa ? zonesFull.filter((z) => z.start <= 12).map((z) => ({ ...z, end: Math.min(z.end, 12) })) : zonesFull;
+  const rows = (uefa ? full.slice(0, 12) : full).map((r) => ({ rank: r.rank, team: r.ar || r.en, played: r.P, W: r.W, D: r.D, L: r.L, GF: r.GF, GA: r.GA, GD: r.GD, pts: r.PTS,
     form: T.form && T.form[r.id] ? [...T.form[r.id]].reverse().join("") : null,
     ...(r.logo ? { crestUrl: T2_DARK.has(r.id) ? `https://a.espncdn.com/i/teamlogos/soccer/500-dark/${r.id}.png` : r.logo } : {}) }));
-  return { league: C.lg, round: T.n, rows, zones: endroundZonesFromNotes(T.rows, !!C.uefa) };
+  return { league: C.lg, round: T.n, rows, zones };
 }
 // 2026-11-24 emerald swap: ONE image builder for the three match-card call sites
 // (feed, kickoff, must-cover). Emerald (default): only emerald variants in the
