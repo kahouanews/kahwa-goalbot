@@ -390,6 +390,11 @@ async function guardFlush(env) {
   if (!GUARD_BUF.length) return;
   if (!env || !env.STATE || !env.STATE.putBatched) return; // GUARD-LOG RESTORE (2026-11-24): no putBatched (raw env) — do NOT splice. Keep the batch for a later flush with a wrapped env. Diagnostics must still never cost a raw KV write (KV BURN FIX 2026-11-23); keeping is free, dropping is data loss. The old code spliced FIRST and then returned here, deleting the batch forever.
   const lines = GUARD_BUF.splice(0, GUARD_BUF.length);
+  // D1 PRIMARY (2026-11-26): guard lines go to the append-only guard_log table
+  // (no read-modify-write race — concurrent flushes can no longer drop each
+  // other's lines). On D1 failure the batch falls through to the KV array path
+  // below, and a d1_fallback line is queued for the next flush (never silent).
+  if (d1On(env)) { try { await d1GuardInsert(env, lines); return; } catch (e) { try { GUARD_BUF.push({ t: new Date().toISOString(), what: "d1_fallback", issues: ["d1"], text: "guard_log" }); } catch {} } }
   try {
     const L = JSON.parse((await env.STATE.get("guard:log")) || "[]");
     L.unshift(...lines);
@@ -399,6 +404,251 @@ async function guardFlush(env) {
 async function guardLog(env, what, text, issues) { // never throws; buffered, flushed by kvFlush (one get + one putBatched per invocation, not per call)
   try { GUARD_BUF.push({ t: new Date().toISOString(), what, issues, text: String(text).slice(0, 200) }); if (GUARD_BUF.length > 50) GUARD_BUF.shift(); } catch {}
 }
+
+// ===== D1 AS PRIMARY STATE STORE (2026-11-26, PR d1-primary) =====
+// Design (sections/migration.md + characteristics.md + limits.md):
+//   PRIMARY: D1 (100k rows written/day, strong consistency on the primary,
+//   batch() atomic, INSERT OR IGNORE + meta.changes dedupe). The publish gate
+//   is ONE SQL statement — never read-then-write as two calls (two D1 calls
+//   can double-post). NO BEGIN/COMMIT (D1 rejects it).
+//   FALLBACK (Momo 2026-11-26 10:30 CET — "نرجعو D1 اساسي ولوكان يتوقف او
+//   يخلصو ،يرجع اوتوماتيكي إلى kv"): on ANY D1 write failure the marker is
+//   written to KV/DO instead — the existing STATE namespace + mcgoalidx index
+//   + DO append path (PR #37) stays as the automatic emergency store. The
+//   robot NEVER stops posting: if D1 AND KV both fail, the claim lives in
+//   isolate memory (claimOnce's existing fail-open path) + a loud guard line.
+//   This SUPERSEDES migration §5 #2's "claim-write failure -> do not post":
+//   a D1 failure now degrades to KV, never to a skipped post.
+//   READ PATH: D1 first, then KV/DO — a marker written to KV during a D1
+//   outage MUST be seen, or the goal re-posts. KV's ~60s eventual consistency
+//   is the known cost of the fallback read; the D1 claim is the real guard.
+//   RECONCILER: d1Reconcile (called from kvFlushInner every invocation)
+//   copies KV-fallback markers (raw-KV list d1:fb) back into D1 with
+//   INSERT OR IGNORE once D1 answers again, then clears the list. Fallback
+//   entries expire on their 24h TTL if D1 never comes back.
+//   GUARD: D1 paths are active ONLY when the binding exists AND the
+//   D1_PRIMARY flip is "true" (d1On). With no binding / flip off, every
+//   function below is a no-op and the existing KV/DO path runs byte-identical
+//   — so this PR is safely deployable BEFORE the database exists.
+//   BUDGET: batch() counts as ONE D1 query (50/invocation Free); all marker
+//   writes are one batch per event, reads are PK lookups, cleanup is hourly.
+//   withSession("first-primary") forces dedupe reads onto the primary (a
+//   no-op today — read replication is NOT enabled — and skipped when the
+//   binding has no withSession). The DO stays as the atomic guard/serialiser
+//   during dual-write and retires only after 7 clean days post-cutover
+//   (separate step-4 PR). tick:lock stays DO-only (migration §6 Q3).
+//   TTL: expires_at + `AND expires_at > now` on EVERY read (correctness) +
+//   hourly chunked DELETE (hygiene). A missing expiry predicate is the top
+//   storage risk — never omit it.
+// Tables (d1-schema.sql, applied at DB creation, NOT by the worker): claims,
+// posted_goals, round_posts, guard_log, mc_matches. Counters/caches/KV_ONLY
+// keys, fo:pending, manual:ft list, quota and last:<actor> stay in KV/DO.
+const d1On = (env) => !!(env && env.DB && env.D1_PRIMARY === "true");
+const d1db = (env) => { const db = env && env.DB; if (!db) return null; try { return typeof db.withSession === "function" ? db.withSession("first-primary") : db; } catch { return db; } };
+async function d1Run(env, sql, params) { const db = d1db(env); if (!db) throw new Error("d1: no binding"); return db.prepare(sql).bind(...(params || [])).run(); }
+async function d1All(env, sql, params) { const db = d1db(env); if (!db) throw new Error("d1: no binding"); return db.prepare(sql).bind(...(params || [])).all(); }
+async function d1First(env, sql, params) { const db = d1db(env); if (!db) throw new Error("d1: no binding"); return db.prepare(sql).bind(...(params || [])).first(); }
+async function d1Batch(env, stmts) { const db = d1db(env); if (!db) throw new Error("d1: no binding"); return db.batch(stmts.map(([sql, params]) => db.prepare(sql).bind(...(params || [])))); }
+// Atomic claim: DELETE the expired row for this key (if any) + INSERT OR IGNORE,
+// in ONE batch() call (atomic on the single-writer primary). Winner = the INSERT
+// changed 1 row. Two racing claims: exactly one sees changes === 1.
+// Returns true (won) / false (already live). Throws on any D1 error.
+async function d1ClaimOne(env, key, ttlSec = 43200, value = "1") {
+  const now = Date.now(), exp = now + Math.max(60, ttlSec) * 1000;
+  const res = await d1Batch(env, [
+    ["DELETE FROM claims WHERE key = ? AND expires_at <= ?", [key, now]],
+    ["INSERT OR IGNORE INTO claims(key, value, created_at, expires_at) VALUES(?, ?, ?, ?)", [key, String(value), now, exp]],
+  ]);
+  const ins = res && res[1];
+  return !!(ins && ins.meta && ins.meta.changes === 1);
+}
+async function d1ClaimMany(env, items) { // same atomic claim for N keys; ≤20 keys/batch (2 stmts/key, ≤40 stmts/batch). Returns booleans aligned with items. Throws on D1 error.
+  const list = (items || []).map((it) => (typeof it === "string" ? { k: it, ttl: 43200, v: "1" } : it));
+  const out = [];
+  for (let i = 0; i < list.length; i += 20) {
+    const chunk = list.slice(i, i + 20), stmts = [], now = Date.now();
+    for (const it of chunk) { stmts.push(["DELETE FROM claims WHERE key = ? AND expires_at <= ?", [it.k, now]]); stmts.push(["INSERT OR IGNORE INTO claims(key, value, created_at, expires_at) VALUES(?, ?, ?, ?)", [it.k, String(it.v ?? "1"), now, now + Math.max(60, it.ttl || 43200) * 1000]]); }
+    const res = await d1Batch(env, stmts);
+    for (let j = 0; j < chunk.length; j++) { const ins = res && res[j * 2 + 1]; out.push(!!(ins && ins.meta && ins.meta.changes === 1)); }
+  }
+  return out;
+}
+async function d1Unclaim(env, key) { try { await d1Run(env, "DELETE FROM claims WHERE key = ?", [key]); } catch {} } // best-effort release (mirrors the DO release in unclaim)
+// Marker write for a non-goal marker (mcft:/mcred:/manual:ft:): DELETE expired +
+// INSERT OR IGNORE + extend a live (short) claim row to the marker TTL, one batch.
+// Idempotent; returns true on success. Throws on D1 error.
+async function d1MarkClaim(env, key, ttlSec = 86400) {
+  const now = Date.now(), exp = now + Math.max(60, ttlSec) * 1000;
+  await d1Batch(env, [
+    ["DELETE FROM claims WHERE key = ? AND expires_at <= ?", [key, now]],
+    ["INSERT OR IGNORE INTO claims(key, value, created_at, expires_at) VALUES(?, '1', ?, ?)", [key, now, exp]],
+    ["UPDATE claims SET expires_at = ? WHERE key = ? AND expires_at < ?", [exp, key, exp]],
+  ]);
+  return true;
+}
+// Mark a posted goal in D1: claims marker row + posted_goals index row, one batch.
+// Idempotent (INSERT OR IGNORE). Returns true on success. Throws on D1 error.
+async function d1MarkGoal(env, key, ttlSec = 86400) {
+  const p = mcGoalKeyParts(key); if (!p) return false;
+  const now = Date.now(), exp = now + Math.max(60, ttlSec) * 1000;
+  await d1Batch(env, [
+    ["DELETE FROM claims WHERE key = ? AND expires_at <= ?", [key, now]],
+    ["INSERT OR IGNORE INTO claims(key, value, created_at, expires_at) VALUES(?, '1', ?, ?)", [key, now, exp]],
+    ["UPDATE claims SET expires_at = ? WHERE key = ? AND expires_at < ?", [exp, key, exp]],
+    ["DELETE FROM posted_goals WHERE fm_id = ? AND min_raw = ? AND team_key = ? AND pk = ? AND expires_at <= ?", [p.fmId, p.min, p.teamK, p.pk, now]],
+    ["INSERT OR IGNORE INTO posted_goals(fm_id, min_raw, min_true, team_key, pk, posted_at, expires_at) VALUES(?, ?, ?, ?, ?, ?, ?)", [p.fmId, p.min, goalMin(p.min), p.teamK, p.pk, now, exp]],
+  ]);
+  return true;
+}
+async function d1ClaimGet(env, key) { // live claim value or null; throws on D1 error
+  const row = await d1First(env, "SELECT value FROM claims WHERE key = ? AND expires_at > ?", [key, Date.now()]);
+  return row ? row.value : null;
+}
+async function d1PostedTriples(env, fmId) { // live [[min_raw, team_key, pk]] for a match; throws on D1 error
+  const r = await d1All(env, "SELECT min_raw, team_key, pk FROM posted_goals WHERE fm_id = ? AND expires_at > ?", [fmId, Date.now()]);
+  return ((r && r.results) || []).map((x) => [x.min_raw, x.team_key, x.pk]);
+}
+async function d1PostedTriplesAll(env, fmId) { // union of D1 posted_goals + DO/KV mcgoalidx: triples (exact-triple dedupe); never throws. The KV side is what makes a D1-outage marker visible.
+  const out = [], seen = new Set();
+  const push = (t) => { if (Array.isArray(t) && t.length >= 3) { const k = t[0] + "|" + t[1] + "|" + t[2]; if (!seen.has(k)) { seen.add(k); out.push([t[0], t[1], t[2]]); } } };
+  if (d1On(env)) { try { for (const t of await d1PostedTriples(env, fmId)) push(t); } catch (e) { try { await guardLog(env, "d1_read_fail", "posted_goals fm=" + fmId, ["d1"]); } catch {} } }
+  try { const idx = await env.STATE.get(`mcgoalidx:${fmId}`); if (idx) { const p = JSON.parse(idx); if (Array.isArray(p)) for (const t of p) push(t); } } catch {}
+  return out;
+}
+async function d1ClaimGetAny(env, key) { // D1 claim value, else DO/KV value, else null; never throws
+  if (d1On(env)) { try { const v = await d1ClaimGet(env, key); if (v != null) return v; } catch {} }
+  try { return await env.STATE.get(key); } catch { return null; }
+}
+async function d1RoundGet(env, comp, zone, roundNo, kind) { // round_posts row or null; throws on D1 error
+  return d1First(env, "SELECT sig, settled_at FROM round_posts WHERE comp = ? AND zone = ? AND round_no = ? AND kind = ? AND expires_at > ?", [comp, zone || "", roundNo, kind, Date.now()]);
+}
+async function d1RoundPut(env, comp, zone, roundNo, kind, sig, settledAt, ttlSec) { // snap = upsert (INSERT OR REPLACE); round = INSERT OR IGNORE (never overwrite a posted round). Returns true. Throws on D1 error.
+  const now = Date.now();
+  if (kind === "snap") await d1Run(env, "INSERT OR REPLACE INTO round_posts(comp, zone, round_no, kind, sig, settled_at, posted_at, expires_at) VALUES(?, ?, ?, 'snap', ?, ?, ?, ?)", [comp, zone || "", roundNo, sig || null, settledAt || null, now, now + Math.max(60, ttlSec || 604800) * 1000]);
+  else await d1Batch(env, [
+    ["DELETE FROM round_posts WHERE comp = ? AND zone = ? AND round_no = ? AND kind = 'round' AND expires_at <= ?", [comp, zone || "", roundNo, now]],
+    ["INSERT OR IGNORE INTO round_posts(comp, zone, round_no, kind, sig, settled_at, posted_at, expires_at) VALUES(?, ?, ?, 'round', NULL, NULL, ?, ?)", [comp, zone || "", roundNo, now, now + Math.max(60, ttlSec || 2592000) * 1000]],
+  ]);
+  return true;
+}
+async function d1RoundPutSafe(env, comp, suf, roundNo, kind, sig, settledAt) { // never throws; a D1 failure logs d1_fallback and the DO/KV write (done by the caller) is the emergency store
+  if (!d1On(env)) return;
+  try { await d1RoundPut(env, comp, (suf || "").replace(/^:/, ""), roundNo, kind, sig, settledAt); } catch (e) { try { await guardLog(env, "d1_fallback", "round_put " + comp + " r" + roundNo, ["d1"]); } catch {} }
+}
+async function d1SnapGet(env, comp, suf, roundNo) { // {rnd, sig, t} or null; never throws
+  if (!d1On(env)) return null;
+  try { const row = await d1RoundGet(env, comp, (suf || "").replace(/^:/, ""), roundNo, "snap"); if (!row) return null; return { rnd: roundNo, sig: row.sig, t: row.settled_at }; } catch { return null; }
+}
+async function d1RoundPosted(env, comp, suf, roundNo) { // true = round already posted. Never throws. D1 first, then KV; FAIL-CLOSED (skip the standings post) only when D1 AND KV both fail to answer.
+  const zone = (suf || "").replace(/^:/, ""), rk = `st:round:${comp}${suf || ""}:${roundNo}`;
+  if (d1On(env)) {
+    let d1err = false;
+    try { if (await d1RoundGet(env, comp, zone, roundNo, "round")) return true; } catch { d1err = true; }
+    try { if (await env.STATE.get(rk)) return true; } catch (e) { if (d1err) { try { await guardLog(env, "d1_read_fail", "round_posts " + comp + " r" + roundNo + " skipped=1", ["d1"]); } catch {} return true; } }
+    return false;
+  }
+  try { return !!(await env.STATE.get(rk)); } catch { return false; }
+}
+async function d1GuardInsert(env, lines) { // append guard lines to guard_log, chunked ≤40/batch; throws on D1 error
+  for (let i = 0; i < lines.length; i += 40) {
+    const chunk = lines.slice(i, i + 40);
+    await d1Batch(env, chunk.map((L) => ["INSERT INTO guard_log(ts, what, text, issues) VALUES(?, ?, ?, ?)", [Date.parse(L.t) || Date.now(), String(L.what || ""), String(L.text || "").slice(0, 200), JSON.stringify(L.issues || [])]]));
+  }
+  return true;
+}
+async function d1GuardRead(env, limit = 100) { // newest-first guard lines from D1; throws on D1 error
+  const r = await d1All(env, "SELECT ts, what, text, issues FROM guard_log ORDER BY ts DESC LIMIT ?", [limit]);
+  return ((r && r.results) || []).map((x) => ({ t: new Date(x.ts).toISOString(), what: x.what, text: x.text, issues: (() => { try { return JSON.parse(x.issues || "[]"); } catch { return []; } })() }));
+}
+// ---- KV fallback list + reconciler (Momo 2026-11-26 10:30 CET) ----
+const D1_FB_KEY = "d1:fb"; // raw-KV list of D1 writes that fell back to KV/DO during an outage, [{k, v, exp, goal?}]. Cap 200, oldest dropped. The reconciler replays them into D1 (INSERT OR IGNORE). Never enumerated with list() — one key, one get.
+const d1RawKv = (env) => (env && env.STATE && env.STATE.raw) || (env && env.STATE) || null;
+async function d1FbAdd(env, entry) { try { const raw = d1RawKv(env); if (!raw || typeof raw.get !== "function" || typeof raw.put !== "function") return; let arr = []; try { arr = JSON.parse((await raw.get(D1_FB_KEY)) || "[]"); if (!Array.isArray(arr)) arr = []; } catch {} if (!arr.some((e) => e && e.k === entry.k)) arr.push(entry); await raw.put(D1_FB_KEY, JSON.stringify(arr.slice(-200)), { expirationTtl: 86400 }); } catch {} }
+async function d1FbList(env) { try { const raw = d1RawKv(env); if (!raw || typeof raw.get !== "function") return []; const arr = JSON.parse((await raw.get(D1_FB_KEY)) || "[]"); return Array.isArray(arr) ? arr : []; } catch { return []; } }
+async function d1FbClear(env) { try { const raw = d1RawKv(env); if (raw && typeof raw.delete === "function") await raw.delete(D1_FB_KEY); } catch {} }
+async function d1NoteFallback(env, kind, key, ttlSec, value, isGoal) { // record a D1 write that fell back to KV/DO: guard-log d1_fallback + reconciler queue. Never throws. The fallback entry carries an ABSOLUTE expiry (no extension past the original TTL).
+  try { D1_FB_DIRTY = true; await guardLog(env, "d1_fallback", kind + " " + key, ["d1"]); } catch {}
+  try { await d1FbAdd(env, { k: key, v: String(value ?? "1"), exp: Date.now() + Math.max(60, ttlSec || 86400) * 1000, ...(isGoal ? { goal: 1 } : {}) }); } catch {}
+}
+let D1_FB_CHECK_AT = 0, D1_FB_DIRTY = false; // D1_FB_DIRTY: this isolate fell back to KV (reconcile on the next flush); the 10-min throttle covers other isolates
+async function d1Reconcile(env) { // copy KV-fallback markers back into D1 (INSERT OR IGNORE, idempotent); never throws. Returns #replayed. A still-down D1 leaves the list for the next attempt; expired entries are dropped, not replayed.
+  try {
+    if (!d1On(env)) return 0;
+    const now = Date.now();
+    if (!D1_FB_DIRTY && now - D1_FB_CHECK_AT < 600e3) return 0;
+    D1_FB_CHECK_AT = now;
+    const list = await d1FbList(env);
+    if (!list.length) { D1_FB_DIRTY = false; return 0; }
+    await d1First(env, "SELECT 1 AS one", []); // probe: D1 must answer before we replay
+    const stmts = [];
+    for (const e of list) {
+      if (!e || !e.k || !e.exp || e.exp <= Date.now()) continue;
+      stmts.push(["DELETE FROM claims WHERE key = ? AND expires_at <= ?", [e.k, Date.now()]]);
+      stmts.push(["INSERT OR IGNORE INTO claims(key, value, created_at, expires_at) VALUES(?, ?, ?, ?)", [e.k, String(e.v ?? "1"), Date.now(), e.exp]]);
+      if (e.goal) { const p = mcGoalKeyParts(e.k); if (p) { stmts.push(["DELETE FROM posted_goals WHERE fm_id = ? AND min_raw = ? AND team_key = ? AND pk = ? AND expires_at <= ?", [p.fmId, p.min, p.teamK, p.pk, Date.now()]]); stmts.push(["INSERT OR IGNORE INTO posted_goals(fm_id, min_raw, min_true, team_key, pk, posted_at, expires_at) VALUES(?, ?, ?, ?, ?, ?, ?)", [p.fmId, p.min, goalMin(p.min), p.teamK, p.pk, Date.now(), e.exp]]); } }
+    }
+    for (let i = 0; i < stmts.length; i += 40) await d1Batch(env, stmts.slice(i, i + 40));
+    await d1FbClear(env); D1_FB_DIRTY = false;
+    await guardLog(env, "d1_recovered", `reconciled ${list.length} KV-fallback markers into D1`, ["d1"]);
+    return list.length;
+  } catch { return 0; }
+}
+let D1_CLEANUP_AT = 0;
+async function d1Cleanup(env) { // hourly hygiene: chunked DELETEs of expired rows + guard_log trim to newest 500. Never throws. Correctness never depends on this (every read carries expires_at > now); a failed cleanup only logs.
+  try {
+    if (!d1On(env)) return;
+    if (Date.now() - D1_CLEANUP_AT < 3600e3) return; // at most once/hour per isolate
+    D1_CLEANUP_AT = Date.now();
+    const past = Date.now();
+    await d1Run(env, "DELETE FROM claims WHERE expires_at < ? LIMIT 500", [past]);
+    await d1Run(env, "DELETE FROM posted_goals WHERE expires_at < ? LIMIT 500", [past]);
+    await d1Run(env, "DELETE FROM round_posts WHERE expires_at < ? LIMIT 500", [past]);
+    await d1Run(env, "DELETE FROM mc_matches WHERE expires_at < ? LIMIT 500", [past]);
+    await d1Run(env, "DELETE FROM guard_log WHERE id NOT IN (SELECT id FROM guard_log ORDER BY ts DESC LIMIT 500)", []);
+  } catch (e) { try { await guardLog(env, "d1_cleanup_fail", String((e && e.message) || e).slice(0, 80), ["d1"]); } catch {} }
+}
+// Backfill: enumerate the DO's kc: rows (kc_list op, paginated) and INSERT OR IGNORE
+// them into D1. Idempotent — safe to re-run. Runs via GET /?d1backfill=1&t=<BULLETIN_TOKEN>,
+// one page per request (cursor = last DO key); returns {done, next, inserted, tables}.
+// Source of truth is the DO (truth since 27 Oct); KV is not enumerated.
+// Legacy st:<comp>:<day> keys are SKIPPED (no round number in the key — the runtime
+// seal check for them stays as-is). tick:lock and ko: state-machine keys stay in DO.
+async function d1Backfill(env, cursor) {
+  const out = { done: false, next: "", inserted: 0, tables: { claims: 0, posted_goals: 0, round_posts: 0, guard_log: 0, mc_matches: 0 } };
+  if (!d1On(env)) { out.err = "d1_off"; return out; }
+  let r;
+  try { r = await quotaDO(env, { op: "kc_list", prefix: "kc:", limit: 500, startAfter: cursor || undefined }); } catch (e) { out.err = String((e && e.message) || e).slice(0, 80); return out; }
+  const entries = (r && r.entries) || [];
+  const now = Date.now();
+  const stmts = []; // [sql, params, table] — tag tracks inserted counts per table
+  const claimExp = (e) => (e && e > now ? e : now + 86400e3);
+  const pushClaim = (key, v, expMs) => { stmts.push(["DELETE FROM claims WHERE key = ? AND expires_at <= ?", [key, now], "claims"]); stmts.push(["INSERT OR IGNORE INTO claims(key, value, created_at, expires_at) VALUES(?, ?, ?, ?)", [key, String(v ?? "1"), now, expMs], "claims"]); };
+  for (const e of entries) {
+    const k = String(e.k || "").replace(/^kc:/, ""); if (!k) continue;
+    if (k === "guard:log") { let arr = []; try { arr = JSON.parse(e.v || "[]"); } catch {} for (const L of arr) { if (!L || !L.what) continue; stmts.push(["INSERT INTO guard_log(ts, what, text, issues) SELECT ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM guard_log WHERE ts = ? AND what = ? AND text = ?)", [Date.parse(L.t) || now, String(L.what), String(L.text || "").slice(0, 200), JSON.stringify(L.issues || []), Date.parse(L.t) || now, String(L.what), String(L.text || "").slice(0, 200)], "guard_log"]); } continue; }
+    if (k.startsWith("mcgoalidx:")) { let arr = []; try { arr = JSON.parse(e.v || "[]"); } catch {} const fmId = k.slice("mcgoalidx:".length), exp = claimExp(e.e); for (const t of arr) { if (!Array.isArray(t) || t.length < 3) continue; stmts.push(["DELETE FROM posted_goals WHERE fm_id = ? AND min_raw = ? AND team_key = ? AND pk = ? AND expires_at <= ?", [fmId, String(t[0]), String(t[1]), String(t[2]), now], "posted_goals"]); stmts.push(["INSERT OR IGNORE INTO posted_goals(fm_id, min_raw, min_true, team_key, pk, posted_at, expires_at) VALUES(?, ?, ?, ?, ?, ?, ?)", [fmId, String(t[0]), goalMin(String(t[0])), String(t[1]), String(t[2]), now, exp], "posted_goals"]); } continue; }
+    if (k.startsWith("st:round:")) { const rest = k.slice("st:round:".length).split(":"); const rnd = parseInt(rest[rest.length - 1], 10); if (Number.isNaN(rnd)) continue; const zone = rest.length > 2 ? rest[rest.length - 2] : "", comp = rest.slice(0, rest.length - (rest.length > 2 ? 2 : 1)).join(":"); stmts.push(["INSERT OR IGNORE INTO round_posts(comp, zone, round_no, kind, sig, settled_at, posted_at, expires_at) VALUES(?, ?, ?, 'round', NULL, NULL, ?, ?)", [comp, zone, rnd, now, claimExp(e.e) === now + 86400e3 ? now + 2592000e3 : e.e], "round_posts"]); continue; }
+    if (k.startsWith("st:snap:")) { let snap = null; try { snap = JSON.parse(e.v || "{}"); } catch {} if (!snap || snap.rnd == null) continue; const rest = k.slice("st:snap:".length).split(":"); const zone = rest.length > 1 ? rest[rest.length - 1] : "", comp = rest.slice(0, rest.length - (rest.length > 1 ? 1 : 0)).join(":"); stmts.push(["INSERT OR IGNORE INTO round_posts(comp, zone, round_no, kind, sig, settled_at, posted_at, expires_at) VALUES(?, ?, ?, 'snap', ?, ?, ?, ?)", [comp, zone, +snap.rnd, snap.sig || null, snap.t || null, now, e.e && e.e > now ? e.e : now + 604800e3], "round_posts"]); continue; }
+    if (k.startsWith("mc:") || k.startsWith("mcday:")) {
+      const recs = [];
+      if (k.startsWith("mc:")) { try { const rec = JSON.parse(e.v || "null"); if (rec && rec.espnId) recs.push(rec); } catch {} }
+      else { try { const arr = JSON.parse(e.v || "[]"); if (Array.isArray(arr)) for (const rec of arr) if (rec && rec.espnId) recs.push(rec); } catch {} }
+      for (const rec of recs) { const day = rec.day || k.split(":")[1] || ""; stmts.push(["INSERT OR REPLACE INTO mc_matches(day, espn_id, fm_id, payload, expires_at) VALUES(?, ?, ?, ?, ?)", [day, rec.espnId, rec.fmId || "", JSON.stringify(rec), claimExp(e.e)], "mc_matches"]); }
+      continue;
+    }
+    if (/^(ev:|mcgoal:|mcft:|mcred:|mccorr:|manual:ft:|ko:shared:|ko:fire:|pub:)/.test(k)) { pushClaim(k, e.v, claimExp(e.e)); continue; }
+    // everything else stays in KV/DO (counters, caches, ko: state machine, tick:lock, KV_ONLY)
+  }
+  for (let i = 0; i < stmts.length; i += 40) {
+    const chunk = stmts.slice(i, i + 40);
+    const res = await d1Batch(env, chunk.map(([s, p]) => [s, p]));
+    chunk.forEach(([s, p, tag], j) => { const ch = res && res[j] && res[j].meta && res[j].meta.changes; if (ch) { out.inserted += ch; if (tag === "claims") out.tables.claims += ch; else if (tag === "posted_goals") out.tables.posted_goals += ch; else if (tag === "round_posts") out.tables.round_posts += ch; else if (tag === "guard_log") out.tables.guard_log += ch; else if (tag === "mc_matches") out.tables.mc_matches += ch; } });
+  }
+  out.done = entries.length < 500;
+  out.next = out.done ? "" : (entries.length ? String(entries[entries.length - 1].k || "") : "");
+  return out;
+}
+
 
 async function gtx(q) {
   const tries = [
@@ -3540,6 +3790,11 @@ async function kcHandle(st, b) {
     return { ok: true, n: arr.length };
   }
   if (b.op === "kc_del") { await st.put(K(b.k), { tomb: 1, e: now + 30 * 86400000 }); return { ok: true }; }
+  if (b.op === "kc_list") { // D1 backfill (2026-11-26): enumerate the DO's kc: rows, paginated. startAfter = last key returned (full "kc:..." form). Returns live-or-expired entries; the caller filters by expiry.
+    const L = await st.list({ prefix: b.prefix || "kc:", limit: Math.min(+b.limit || 500, 2000), ...(b.startAfter ? { startAfter: b.startAfter } : {}) });
+    const entries = []; for (const [k, e] of L) entries.push({ k, v: e && e.v, e: e && e.e });
+    return { ok: true, entries };
+  }
   if (b.op === "kc_stats") { // per UTC day KV op counters + throttle level (self-measured; watchdog reports its own ops as ext.wd)
     const dk = "kvc:" + new Date(now).toISOString().slice(0, 10), cur = (await st.get(dk)) || { r: 0, w: 0, d: 0, err: 0 };
     let dirty = false;
@@ -3567,6 +3822,8 @@ let KV_FLUSH_AT = 0; // DO RADICAL (2026-11-19): the kc_stats report is sent at 
 let KV_FLUSH_CHAIN = Promise.resolve(); // GUARD-LOG RESTORE (2026-11-24): serialize flushes per isolate — guardFlush is read-modify-write on one shared guard:log (get → merge → putBatched → kc_mput); two concurrent flushes (child waitUntil vs parent chain-end, foEvaluate vs chain) both read the same base list and the last kc_mput wins, dropping the other's batch. Chaining costs no KV/DO ops; an empty-buffer flush is a no-op.
 async function kvFlush(env) { const p = KV_FLUSH_CHAIN.then(() => kvFlushInner(env)).catch(() => null); KV_FLUSH_CHAIN = p.catch(() => null); return p; }
 async function kvFlushInner(env) { // add this invocation's KV op counts (+ DO request count) to today's record (one DO call, no KV write); the DO raises the level itself
+  try { await d1Reconcile(env); } catch {} // D1 recovery first: replay KV-fallback markers (no-op when D1 is off or nothing is pending); the d1_recovered line it logs rides the guardFlush below
+  try { if (new Date().getMinutes() === 0) await d1Cleanup(env); } catch {} // hourly D1 hygiene (throttled to once/hour/isolate inside d1Cleanup)
   try { await guardFlush(env); } catch {} // batched guard lines first (one get + one putBatched for the whole invocation, not per guardLog call)
   try { if (env && env.STATE && env.STATE.flushBatched) await env.STATE.flushBatched(); } catch {} // batched kc_mput first, so the stats call counts its DO calls too (no-op on the raw env in GOALBOT.fetch — only the scheduled path queues batched puts)
   if (Date.now() - KV_FLUSH_AT < 300e3) return; // stats report throttled: counts keep accumulating in KV_STATS
@@ -3747,6 +4004,22 @@ async function claimOnce(env, key, ttl = 43200, v = "1") {
   // water mark still stop re-processing inside each isolate; the 200/day cap
   // still binds). A [do-down] console marker is logged so the outage is visible.
   const exp = Date.now() + ttl * 1000;
+  // D1 PRIMARY (2026-11-26): the atomic D1 claim is the publish gate when the
+  // binding + flip are on. D1 win -> ALSO claim the DO copy (dual-write: the DO
+  // stays the emergency store while D1 is primary); a DO copy that is already
+  // claimed (backfill gap) vetoes the D1 win and the D1 row is released. D1
+  // error -> d1_fallback + fall through to the existing DO->KV->memory path
+  // (Momo 2026-11-26: KV is the automatic fallback; a D1 failure never skips
+  // a post). tick:lock stays DO-only (migration §6 Q3).
+  if (key !== "tick:lock" && d1On(env)) {
+    try {
+      if (await d1ClaimOne(env, key, ttl, v)) {
+        try { const r2 = await quotaDO(env, { op: "kc_claim", k: key, ttl, v: String(v) }); if (r2 && r2.ok === false) { await d1Unclaim(env, key); return false; } } catch {}
+        return true;
+      }
+      return false;
+    } catch (e) { await d1NoteFallback(env, "claim", key, ttl, v); }
+  }
   if (doLvl() < 2) { // level 2 (>=90% of the DO quota): skip the DO claim attempt entirely — the DO is nearly exhausted and a claim must not burn it; KV-first
     try { const r = await quotaDO(env, { op: "kc_claim", k: key, ttl, v: String(v) }); if (r && typeof r.ok === "boolean") return r.ok; } catch {}
   }
@@ -3760,6 +4033,19 @@ async function claimOnce(env, key, ttl = 43200, v = "1") {
 async function claimMany(env, items) { // DO RADICAL (2026-11-19): batch claim — one kc_claims DO call for N keys; returns booleans aligned with items. On DO failure (or at level 2) falls back to per-key claimOnce (KV + fail-open) — same semantics, more calls.
   const list = (items || []).map((it) => (typeof it === "string" ? { k: it, ttl: 43200, v: "1" } : it));
   if (!list.length) return [];
+  if (d1On(env) && list.every((it) => it.k !== "tick:lock")) { // D1 PRIMARY: one atomic batch for all keys; DO cross-check on the winners (same veto as claimOnce); D1 error -> fall through to the DO/KV path below
+    try {
+      const won = await d1ClaimMany(env, list);
+      const winIdx = won.map((w, i) => (w ? i : -1)).filter((i) => i >= 0);
+      if (winIdx.length) {
+        try {
+          const r2 = await quotaDO(env, { op: "kc_claims", items: winIdx.map((i) => list[i]) });
+          if (r2 && Array.isArray(r2.results)) { for (let j = 0; j < winIdx.length; j++) { if (!r2.results[j].ok) { await d1Unclaim(env, list[winIdx[j]].k); won[winIdx[j]] = false; } } }
+        } catch {}
+      }
+      return won;
+    } catch (e) { for (const it of list) await d1NoteFallback(env, "claim", it.k, it.ttl, it.v); }
+  }
   if (doLvl() < 2) {
     try { const r = await quotaDO(env, { op: "kc_claims", items: list }); if (r && Array.isArray(r.results) && r.results.length === list.length) return r.results.map((x) => !!x.ok); } catch {}
   }
@@ -3768,6 +4054,7 @@ async function claimMany(env, items) { // DO RADICAL (2026-11-19): batch claim �
   return out;
 }
 async function unclaim(env, key) { CLAIM_MEM.delete(key); // v98 (restored 2026-11-20 v99: the line was lost from the live-sync file — without it a failed publish's retry stays blocked for the full TTL whenever the DO is down, because claimOnce consults CLAIM_MEM before the store)
+  if (d1On(env)) await d1Unclaim(env, key); // D1 PRIMARY: release the D1 claim row too (mirrors the DO release below)
   try { const r = await quotaDO(env, { op: "kc_del", k: key }); if (r && r.ok) return; } catch {} try { await env.STATE.delete(key); } catch {} }
 function evKey(kind, ar, day = new Date().toISOString().slice(0, 10)) { // same match event -> same key, whatever bot/wording ("هدددف" vs "هدف! X يسجل")
   const L = String(ar || "").split("\n"), first = (L[0] || "").replace(/[^\p{L}\p{N}:\s]/gu, "").replace(/\s+/g, " ").trim();
@@ -4539,13 +4826,18 @@ async function mcWrite(env, rec) { // write the record + append to the daily ind
       if (!arr.some((r) => r && r.espnId === rec.espnId)) arr.push(rec);
       await env.STATE.put(dk, JSON.stringify(arr), { expirationTtl: ttl });
     } catch {}
+    if (d1On(env)) { try { await d1Run(env, "INSERT OR REPLACE INTO mc_matches(day, espn_id, fm_id, payload, expires_at) VALUES(?, ?, ?, ?, ?)", [rec.day, rec.espnId, rec.fmId || "", JSON.stringify(rec), Date.now() + ttl * 1000]); } catch (e) { try { await guardLog(env, "d1_fallback", "mc_write " + rec.day + ":" + rec.espnId, ["d1"]); } catch {} } } // D1 PRIMARY: per-record row (the day array above stays the DO/KV mirror)
   } catch {}
 }
 async function mcGet(env, day, espnId) { // -> record object or null; never throws
+  if (d1On(env)) { try { const row = await d1First(env, "SELECT payload FROM mc_matches WHERE day = ? AND espn_id = ? AND expires_at > ?", [day, espnId, Date.now()]); if (row && row.payload) { const r = JSON.parse(row.payload); if (r && r.espnId) return r; } } catch {} }
   try { const c = await env.STATE.get(mcKey(day, espnId)); if (!c) return null; const r = JSON.parse(c); return r && r.espnId ? r : null; } catch { return null; }
 }
 async function mcDay(env, day) { // -> array of records for the day (usually 0-3); never throws
-  try { const c = await env.STATE.get(mcDayKey(day)); if (!c) return []; const a = JSON.parse(c); return Array.isArray(a) ? a.filter((r) => r && r.espnId) : []; } catch { return []; }
+  const byId = new Map(); // D1 PRIMARY: per-record rows first (D1 wins on conflict), then the DO/KV day array fills the rest
+  if (d1On(env)) { try { const r = await d1All(env, "SELECT payload FROM mc_matches WHERE day = ? AND expires_at > ?", [day, Date.now()]); for (const x of (r && r.results) || []) { try { const rec = JSON.parse(x.payload); if (rec && rec.espnId) byId.set(rec.espnId, rec); } catch {} } } catch {} }
+  try { const c = await env.STATE.get(mcDayKey(day)); if (c) { const a = JSON.parse(c); if (Array.isArray(a)) for (const r of a) if (r && r.espnId && !byId.has(r.espnId)) byId.set(r.espnId, r); } } catch {}
+  return [...byId.values()];
 }
 // ===== CONCACAF remaining matches (owner order 2026-11-16: "المباريات اللي بقات تاع
 // الكونكاكاف لازم نعقبوها بالتفاصيل على خاطر كلها مهمة") =====
@@ -5281,24 +5573,32 @@ function mcGoalKeyParts(key) { // "mcgoal:<fmId>:<min>:<teamKey>:<pk>" -> {fmId,
   if (parts.length < 5) return null;
   return { fmId: parts[1], min: parts[2], teamK: parts[3], pk: parts.slice(4).join(":") };
 }
-async function mcGoalIdxAppend(env, key, ttl) { // 2026-11-26 (KV LIST FIX): append one POSTED goal to the per-match index mcgoalidx:<fmId> (JSON array of [min, teamKey, pk] triples) — the replacement for rawMark's raw-KV mcgoal: marker (rawMark retired: its only consumers were the two raw.list() calls below, both gone). The index is read with ONE get by postedGoalMinutes/mcRetractCheck; the raw.list() enumeration that burned 651 KV lists on 25 Nov (65% of the 1,000/day free cap) is gone. Atomic via the DO (kc_idxappend, wrapped env) — no worker-side read-modify-write, so two goals in one tick cannot lose one; exact-triple dedupe. The DO copy of the marker (putBatched) stays the truth (exactly-once is DO-guarded by kc_claim) and is untouched. Best-effort, never throws. Only mcgoal: keys — other claimKeys (mcft:/mcred:/ev:) have no index consumer, exactly like rawMark before it. Deliberately NOT called for the AF-drop marker (mustCover): that goal was never posted, so it must never appear in a retraction/minute index.
+async function mcGoalIdxAppend(env, key, ttl) { // 2026-11-26 (KV LIST FIX): append one POSTED goal to the per-match index mcgoalidx:<fmId> (JSON array of [min, teamKey, pk] triples) — the replacement for rawMark's raw-KV mcgoal: marker (rawMark retired: its only consumers were the two raw.list() calls below, both gone). The index is read with ONE get by postedGoalMinutes/mcRetractCheck; the raw.list() enumeration that burned 651 KV lists on 25 Nov (65% of the 1,000/day free cap) is gone. Atomic via the DO (kc_idxappend, wrapped env) — no worker-side read-modify-write, so two goals in one tick cannot lose one; exact-triple dedupe. The DO copy of the marker (putBatched) stays the truth (exactly-once is DO-guarded by kc_claim) and is untouched. Best-effort, never throws. Only mcgoal: keys — other claimKeys (mcft:/mcred:/ev:) have no index consumer, exactly like rawMark before it. Deliberately NOT called for the AF-drop marker (mustCover): that goal was never posted, so it must never appear in a retraction/minute index. D1 PRIMARY 2026-11-26: the D1 posted_goals row is written FIRST (one atomic batch with the claims marker row); the DO/KV path below still runs as the dual-write copy and the automatic emergency store (Momo 2026-11-26: if D1 stops or runs out, KV takes over automatically). A D1 failure logs d1_fallback + queues the marker for the reconciler; if the DO/KV write ALSO fails, a d1_marker_fail line is logged and the claim is NOT released (a missing marker alone can never duplicate a post).
   try {
     const p = mcGoalKeyParts(key);
     if (!p) return false;
     const k = `mcgoalidx:${p.fmId}`;
     const rec = { m: p.min, t: p.teamK, p: p.pk };
-    if (env.STATE && typeof env.STATE.idxAppend === "function") return !!(await env.STATE.idxAppend(k, rec, ttl || 86400));
-    if (env.QUOTA) { const r = await quotaDO(env, { op: "kc_idxappend", k, rec, ttl: ttl || 86400 }); return !!(r && r.ok); }
-    const raw = (env.STATE && env.STATE.raw) || env.STATE; // raw env (no wrapper, no DO): best-effort raw-KV read-modify-write of the same key/shape
-    if (!raw || typeof raw.get !== "function" || typeof raw.put !== "function") return false;
-    let arr = [];
-    try { const p2 = JSON.parse((await raw.get(k)) || "[]"); if (Array.isArray(p2)) arr = p2; } catch {}
-    const kk = rec.m + "|" + rec.t + "|" + rec.p;
-    if (!arr.some((r) => Array.isArray(r) && r.length >= 3 && (r[0] + "|" + r[1] + "|" + r[2]) === kk)) arr.push([rec.m, rec.t, rec.p]);
-    await raw.put(k, JSON.stringify(arr), { expirationTtl: ttl || 86400 });
-    return true;
+    let d1ok = false;
+    if (d1On(env)) { try { d1ok = await d1MarkGoal(env, key, ttl || 86400); } catch (e) { await d1NoteFallback(env, "goal", key, ttl || 86400, "1", true); } }
+    let doOk = false;
+    if (env.STATE && typeof env.STATE.idxAppend === "function") doOk = !!(await env.STATE.idxAppend(k, rec, ttl || 86400));
+    else if (env.QUOTA) { const r = await quotaDO(env, { op: "kc_idxappend", k, rec, ttl: ttl || 86400 }); doOk = !!(r && r.ok); }
+    else {
+      const raw = (env.STATE && env.STATE.raw) || env.STATE; // raw env (no wrapper, no DO): best-effort raw-KV read-modify-write of the same key/shape
+      if (!raw || typeof raw.get !== "function" || typeof raw.put !== "function") return d1ok;
+      let arr = [];
+      try { const p2 = JSON.parse((await raw.get(k)) || "[]"); if (Array.isArray(p2)) arr = p2; } catch {}
+      const kk = rec.m + "|" + rec.t + "|" + rec.p;
+      if (!arr.some((r) => Array.isArray(r) && r.length >= 3 && (r[0] + "|" + r[1] + "|" + r[2]) === kk)) arr.push([rec.m, rec.t, rec.p]);
+      await raw.put(k, JSON.stringify(arr), { expirationTtl: ttl || 86400 });
+      doOk = true;
+    }
+    if (!d1ok && !doOk) { try { await guardLog(env, "d1_marker_fail", key, ["d1", "do-kv"]); } catch {} }
+    return d1ok || doOk;
   } catch { return false; }
 }
+
 async function feedGoalMark(env, mid, sc, gt) { // 2026-11-24 (feed retraction): write the match-keyed posted record for a FEED-posted goal, in mcgoal: format (mcGoalKey), so mcRetractCheck can retract it exactly like a mustCover-posted goal. Returns the key or "". Never throws. TTL 24h, like mcPublish's marker. Call ONLY on confirmed hand-off (Buffer true / AP / Make accepted) — never before the publish legs, or a failed post would be marked posted.
   try {
     if (!mid || !sc || !gt || !gt.min || !gt.team) return "";
@@ -5315,14 +5615,10 @@ function postedGoalKey(team, name) { // the "teamKey:pk" tail of an mcgoal: mark
   const sur = toks[toks.length - 1] || "", ini = toks[0] ? toks[0][0] : "";
   return teamKey(team).k + ":" + (((ini + sur).replace(/[^a-z0-9]/g, "")) || "?");
 }
-async function postedGoalMinutes(env, fmId) { // 2026-11-23 (sports audit, item 1 — HT minute reuse, RADICAL): the minutes the bot ITSELF already posted for this match, read back from its own per-match index mcgoalidx:<fmId> (one GET; 24h TTL, appended by mcPublish/feedGoalMark after a verified post). Map "teamKey:pk" -> [raw minute strings]. A brace needs the whole index, not one value: two entries for one player (16' + 32') must not collapse to a single minute. HT/FT composers consult this BEFORE the feed (FotMob), so a corrected re-post (Esposito 32') always wins over a stale feed minute (33'): an HT/FT post can never show a minute the page itself did not post. Fail-open: any STATE/get failure (or a missing/corrupt index) returns an empty map and the composers fall back to feed minutes unchanged. KV LIST FIX 2026-11-26: the raw.list() enumeration is gone (651 lists on 25 Nov = 65% of the 1,000/day free cap) — the read is a single governor-counted get (DO mget in the wrapped path, KV get when the DO is down).
+async function postedGoalMinutes(env, fmId) { // 2026-11-23 (sports audit, item 1 — HT minute reuse, RADICAL): the minutes the bot ITSELF already posted for this match, read back from its own per-match index mcgoalidx:<fmId> (one GET; 24h TTL, appended by mcPublish/feedGoalMark after a verified post). Map "teamKey:pk" -> [raw minute strings]. A brace needs the whole index, not one value: two entries for one player (16' + 32') must not collapse to a single minute. HT/FT composers consult this BEFORE the feed (FotMob), so a corrected re-post (Esposito 32') always wins over a stale feed minute (33'): an HT/FT post can never show a minute the page itself did not post. Fail-open: any STATE/get failure (or a missing/corrupt index) returns an empty map and the composers fall back to feed minutes unchanged. KV LIST FIX 2026-11-26: the raw.list() enumeration is gone (651 lists on 25 Nov = 65% of the 1,000/day free cap) — the read is a single governor-counted get (DO mget in the wrapped path, KV get when the DO is down). D1 PRIMARY 2026-11-26: triples now come from d1PostedTriplesAll — D1 posted_goals rows UNION the DO/KV index, so a marker written to KV during a D1 outage is still seen (or the goal re-posts).
   const map = new Map();
   try {
-    const idx = await env.STATE.get(`mcgoalidx:${fmId}`);
-    if (!idx) return map; // no index yet: fail open to feed minutes (same as an empty list before)
-    let arr = [];
-    try { const p = JSON.parse(idx); if (Array.isArray(p)) arr = p; } catch { return map; }
-    for (const r of arr) {
+    for (const r of await d1PostedTriplesAll(env, fmId)) {
       if (!Array.isArray(r) || r.length < 3) continue; // index entries are [min, teamKey, pk] triples
       const key = r[1] + ":" + r[2];
       if (!map.has(key)) map.set(key, []);
@@ -5331,6 +5627,7 @@ async function postedGoalMinutes(env, fmId) { // 2026-11-23 (sports audit, item 
   } catch {}
   return map;
 }
+
 function applyPostedMinutes(goals, posted) { // override each goal's display minute with the POSTED minute of the SAME goal: the posted minute nearest the feed minute, within ±2' (the same goal re-reported at most 2' off — live-vs-official deltas observed 22 Nov: Cissé 62' vs 60'). One-to-one: each posted minute is consumed by at most one feed goal (closest match wins; ties by order). Before this fix the loop was greedy — the 50' Fernandes goal was overwritten to 48' because 48' was the only posted minute and the nearest within ±2' (2026-11-26 sports audit: the 50' goal post never existed, so the FT list read "48'، 48'"). A brace is safe: each feed minute matches its own nearest posted minute. No posted minute within ±2' -> feed minute kept (fail open). The raw posted string is kept, so stoppage time still renders "90+1'", never "91'".
   if (!posted || !posted.size) return goals;
   const cands = [];
@@ -5701,11 +5998,8 @@ async function mustCoverTick(env, dry = false) {
 async function mcRetractCheck(env, det, rec, home, away, lgEn, ev, top, isFinal, curMin, dry, isPlayoff) { // isPlayoff: 2026-11-26 (Momo: Boca–Rivadavia) — a VAR retraction correction for a league playoff tie passes on one big team, like the goal it corrects
   const out = [];
   try {
-    let idx = null;
-    try { idx = await env.STATE.get(`mcgoalidx:${rec.fmId}`); } catch {} // single GET — no list (KV LIST FIX 2026-11-26)
-    if (!idx) return out; // no index yet: nothing posted to retract (same as an empty list before)
     let keys = [];
-    try { const p = JSON.parse(idx); if (Array.isArray(p)) keys = p; } catch { return out; }
+    try { keys = await d1PostedTriplesAll(env, rec.fmId); } catch {} // D1 PRIMARY: posted_goals rows + DO/KV index union (a KV-only marker from a D1 outage is still seen); fail-open to [] = no correction posted, the safe direction
     if (!keys.length) return out;
     const goals = (det?.content?.matchFacts?.events?.events || []).filter((x) => x && x.type === "Goal");
     const fmMin = (g) => (+g.time || 0) + (+g.overloadTime || 0);
@@ -5730,7 +6024,7 @@ async function mcRetractCheck(env, det, rec, home, away, lgEn, ev, top, isFinal,
       const m = goalMin(minStr);
       if (Number.isNaN(m) || Number.isNaN(curMin) || curMin - m < 15) continue; // settle window: FotMob gets 15' to list/correct
       const corrKey = `mccorr:${rec.fmId}:${minStr}:${teamK}:${pk}`;
-      try { if (await env.STATE.get(corrKey)) continue; } catch {}
+      try { if (await d1ClaimGetAny(env, corrKey)) continue; } catch {} // D1 claim first, then DO/KV (the mccorr: claim is D1-claimed by mcPublish when D1 is on)
       if (goals.some((g) => Math.abs(fmMin(g) - m) <= 2 && sideK(g) === teamK)) continue; // still listed (minute ±2) — not retracted
       const n = goals.filter((g) => fmMin(g) <= m && sideK(g) === teamK).length; // FotMob goals for this team up to the claimed minute
       const isHomeSide = teamK === homeK;
@@ -5790,7 +6084,7 @@ async function mcPublish(env, ar, kind, top, ev, claimKey, dry, cardObj) { // ca
   try { res = await koPublish(env, ar, image, top, ev); } catch { res = null; }
   if (!res || res.via === "guard_block" || res.via === "dup_block" || res.via === "quota_skip" || res.via === "make_cap" || res.via === "make_failed" || res.via === "ap_failed" || res.via === "budget") { await capUndo(env); await unclaim(env, claimKey); if (evK2) await unclaim(env, evK2); if (evK3) await unclaim(env, evK3); await unclaimAll(env, evgK2); return false; } // v89: also release the mc claimKey on publish failure — it was NOT released, so a Zernio-quota failure poisoned the goal/FT for 6h (Niger-Morocco Ouazane goal 22'). 2026-11-22: "budget" (subrequest limit) releases too — the next tick retries with a fresh budget instead of the FT being marked published (Real Madrid FT 22:03:58Z).
   // "make_accepted" / "ap_accepted": handed to a webhook (2xx only), delivery NOT verified — treated as handed off (mc claim set below, return true, no retry), NOT as a verified post. koPublish already guard-logged it honestly.
-  try { if (env.STATE.putBatched) await env.STATE.putBatched(claimKey, "1", { expirationTtl: claimKey.startsWith("manual:ft:") ? 86400 * 5 : 86400 }); else await env.STATE.put(claimKey, "1", { expirationTtl: claimKey.startsWith("manual:ft:") ? 86400 * 5 : 86400 }); await mcGoalIdxAppend(env, claimKey, claimKey.startsWith("manual:ft:") ? 86400 * 5 : 86400); } catch {} // batched via kc_mput; the claimOnce above is the exactly-once guard. 2026-11-24 (sports audit, duplicate Amputee final FT): the manual:ft: marker must outlive the 5-day manual:ft list — a 24h marker let the first tick after expiry re-post the FT (03:08:47Z, 24h01m after the original). 5 days = the list TTL; the list is also pruned after posting (manualFtTick), so this is the second guard. mcGoalIdxAppend is a no-op unless the key is mcgoal: (goals only — the retraction/minute readers use the per-match index, not markers).
+  try { const mkTtl = claimKey.startsWith("manual:ft:") ? 86400 * 5 : 86400; if (d1On(env) && !claimKey.startsWith("mcgoal:")) { try { await d1MarkClaim(env, claimKey, mkTtl); } catch (e) { await d1NoteFallback(env, "claim", claimKey, mkTtl, "1"); } } if (env.STATE.putBatched) await env.STATE.putBatched(claimKey, "1", { expirationTtl: mkTtl }); else await env.STATE.put(claimKey, "1", { expirationTtl: mkTtl }); await mcGoalIdxAppend(env, claimKey, mkTtl); } catch {} // batched via kc_mput; the claimOnce above is the exactly-once guard. 2026-11-24 (sports audit, duplicate Amputee final FT): the manual:ft: marker must outlive the 5-day manual:ft list — a 24h marker let the first tick after expiry re-post the FT (03:08:47Z, 24h01m after the original). 5 days = the list TTL; the list is also pruned after posting (manualFtTick), so this is the second guard. mcGoalIdxAppend is a no-op unless the key is mcgoal: (goals only — the retraction/minute readers use the per-match index, not markers).
   return true;
 }
 
@@ -6450,8 +6744,8 @@ async function standingsRun(env, dry = false, force = false) {
       const { rnd, sig } = stTableSig(rows);
       const snapK = `st:snap:${L.k}${tb.suf}`;
       if (!force) { // settle: the table must be unchanged for 2h (absorbs ESPN lag + late updates)
-        let snap = null; try { snap = JSON.parse((await env.STATE.get(snapK)) || "null"); } catch {}
-        if (!snap || snap.sig !== sig || snap.rnd !== rnd) { if (!dry) await env.STATE.put(snapK, JSON.stringify({ rnd, sig, t: now }), { expirationTtl: 604800 }); out.push({ id: L.k, skip: "table changed, settling" }); continue; }
+        let snap = null; try { snap = await d1SnapGet(env, L.k, tb.suf, rnd); if (!snap) snap = JSON.parse((await env.STATE.get(snapK)) || "null"); } catch {}
+        if (!snap || snap.sig !== sig || snap.rnd !== rnd) { if (!dry) { await d1RoundPutSafe(env, L.k, tb.suf, rnd, "snap", sig, now); await env.STATE.put(snapK, JSON.stringify({ rnd, sig, t: now }), { expirationTtl: 604800 }); } out.push({ id: L.k, skip: "table changed, settling" }); continue; }
         if (now - snap.t < ST_SETTLE_MS) { out.push({ id: L.k, skip: "settling" }); continue; }
       }
       const medal = (i) => ["🥇", "🥈", "🥉"][i] || `${i + 1}.`;
@@ -6459,13 +6753,13 @@ async function standingsRun(env, dry = false, force = false) {
       const lines = rows.map((r, i) => `${medal(i)} ${tr(r.t)} - ${pts(r.p)}`);
       const zt = tb.zone ? ` (المجموعة ${tb.zone})` : "";
       const rk = `st:round:${L.k}${tb.suf}:${rnd}`;
-      const hasRk = !dry && (await env.STATE.get(rk));
+      const hasRk = !dry && (await d1RoundPosted(env, L.k, tb.suf, rnd)); // REBASE 26 Nov: PR #41 D1-first round check (was KV-only get); identical when D1 off (d1RoundPosted falls back to KV)
       const hasLegacy = !dry && (await env.STATE.get(`st:${L.k}:${lastFTDay}`));
       // 2026-11-24 migration: rounds posted by the old daily code (ARG-16,
       // ALG-10 on 24 Nov) carry the old date key st:<lg>:<lastFT-day> — seal
       // the new round key instead of re-posting.
       if (hasRk || hasLegacy) {
-        if (hasLegacy && !hasRk) await env.STATE.put(rk, "1", { expirationTtl: 2592000 });
+        if (hasLegacy && !hasRk) { await d1RoundPutSafe(env, L.k, tb.suf, rnd, "round"); await env.STATE.put(rk, "1", { expirationTtl: 2592000 }); } // REBASE 26 Nov: PR #41 D1 seal added (was KV-only); d1RoundPutSafe is a no-op when D1 off
         if (poStage) { // playoff round (REWORK 26 Nov): the QUALIFIED TEAMS + NEXT-ROUND PAIRINGS — the frozen table is never re-posted (big-channels verdict, Momo 10:23 CET). One post per stage per zone, deduped by the playoff stage key; fail-closed on any derivation failure.
           const pk = `st:round:${L.k}${tb.suf}:playoff-${poStage}`;
           if (!dry && (await env.STATE.get(pk))) { out.push({ id: L.k, skip: `already posted playoff ${poStage}` }); continue; }
@@ -6521,7 +6815,7 @@ async function standingsRun(env, dry = false, force = false) {
           xl(IL, part, cols === 3 ? 22 : cols > 1 ? Math.min(fs, 30) : fs, "FFFFFF", "north_east", cols === 3 ? 55 + c * 335 : cols > 1 ? 70 + c * 500 : 110, 290, `_left_line_spacing_${cols === 3 ? 4 : cols > 1 ? Math.round(fs * 0.25) : -2}`); }
         await send2(env, "standings", msg, dry, out, await xurlBig("table", IL));
       }
-      if (!dry) await env.STATE.put(rk, "1", { expirationTtl: 2592000 });
+      if (!dry) { await d1RoundPutSafe(env, L.k, tb.suf, rnd, "round"); await env.STATE.put(rk, "1", { expirationTtl: 2592000 }); }
       posted = true;
     }
     if (posted && !EMERALD_ON(env)) { try { await scorersCard(env, L, dry, out); } catch {} } // 2026-11-24: the scorers card rides a legacy base (kahwa_br/scorers2_base) — blocked with the standings card in emerald mode
@@ -8332,7 +8626,8 @@ const GOALBOT = {
     if (new URL(req.url).searchParams.get("ztest") === "1") { if (!env.ZERNIO_KEY) return Response.json({ err: "no ZERNIO_KEY" }); const r = await fetch("https://zernio.com/api/v1/accounts", { headers: { authorization: "Bearer " + env.ZERNIO_KEY.trim(), "user-agent": "kahwa-goalbot" } }); const d = await r.json().catch(() => null); return Response.json({ status: r.status, accounts: (d?.accounts || []).map((a) => ({ id: a._id, platform: a.platform, name: a.username, active: a.isActive })) }); }
     if (new URL(req.url).searchParams.get("btest") === "1") { if (!env.BUFFER_KEY) return Response.json({ err: "no BUFFER_KEY" }); const r = await fetch("https://api.buffer.com", { method: "POST", headers: { "content-type": "application/json", authorization: "Bearer " + env.BUFFER_KEY.trim() }, body: JSON.stringify({ query: "query { account { id email organizations { id name } } }" }) }); return Response.json({ status: r.status, len: env.BUFFER_KEY.length, body: await r.json().catch(() => null) }); }
     const tq = new URL(req.url).searchParams.get("tr"); if (tq) return Response.json({ q: tq, team: tr(tq), player: pl(tq) }); // dictionary view only (no MT)
-    if (new URL(req.url).searchParams.get("review") === "1") return Response.json({ names: JSON.parse((await env.STATE.get("rev:names")) || "[]"), guard: JSON.parse((await env.STATE.get("guard:log")) || "[]") });
+    if (new URL(req.url).searchParams.get("review") === "1") { let guard = JSON.parse((await env.STATE.get("guard:log")) || "[]"); if (d1On(env)) { try { const d1g = await d1GuardRead(env, 100); const seen = new Set(guard.map((g) => (g.t || "") + "|" + (g.what || "") + "|" + (g.text || ""))); for (const g of d1g) { const k = (g.t || "") + "|" + (g.what || "") + "|" + (g.text || ""); if (!seen.has(k)) { seen.add(k); guard.push(g); } } guard.sort((a, b) => String(b.t || "").localeCompare(String(a.t || ""))); guard = guard.slice(0, 100); } catch {} } return Response.json({ names: JSON.parse((await env.STATE.get("rev:names")) || "[]"), guard }); }
+    if (new URL(req.url).searchParams.get("d1backfill") === "1") { if (!env.BULLETIN_TOKEN || new URL(req.url).searchParams.get("t") !== env.BULLETIN_TOKEN) return new Response("no", { status: 403 }); const q = new URL(req.url).searchParams; return Response.json(await d1Backfill(env, q.get("cursor") || "")); } // D1 backfill (2026-11-26): one DO page per call, idempotent; repeat with ?cursor=<next> until done=true
     const nq = new URL(req.url).searchParams.get("name"); // full resolution test (X-Kahwa-Key): ?name=X&kind=P|T&team=Y&nocache=1
     if (nq) { if (!env.QUOTA_KEY || req.headers.get("x-kahwa-key") !== env.QUOTA_KEY.trim()) return new Response("no", { status: 403 });
       const q = new URL(req.url).searchParams, kind = q.get("kind") === "T" ? "T" : "P", tn = kind + nq + (kind === "P" ? "@@" + (q.get("team") || "") : "");
@@ -8727,7 +9022,7 @@ async function fpReport(env) {
 
 export const setReach = (v) => { REACH_ON = !!v; };
 export const setAfViaRelay = (v) => { AF_VIA_RELAY = !!v; }; // test hook for the AF relay flip (2026-11-21) — live flip is the AF_VIA_RELAY const (flipped true 2026-11-23)
-export { tgNorm, tgChoose, tgRetag, tgSplit, tgIndex, tagsValidate, tagsSelftest, tagsLoad, tagsRoute, tagsState, tagsReset, tagsSet, TAGS_SEED, TG_LATIN_ALLOW, kvbReset, hasBait, reachClean, kvFlush, guardFlush, guardLog, foRecord, foEvaluate, kvCacheClear, KV_LIMITS, KV_GW_RESERVE, CAF_LG, CAF_LG_NAMES, CAF_LOGO_KEYS, CAF_OFFICIAL, cafEmbL, cafMarkL, cafLayerId, cxLogoL, xl, xurlBig, csz, CARD_AR_F, CARD_COMP_F, isTopTeam, isTopMatch, isPopTeam, topLine, popular, leagueAr, capUndo, fpPlan, fpMegaFrom, fpFlush, fpNote, fpDaily, fpReport, fpQuiet, fpAlign, fpIsNU, FP, TOP_RE, send2, publishAlbum, albDrain, albQueue, holdUntil, capAllowed, dayCap, threeClockOk, luKey, t2Publish, t2RoundAlbum, scorersCapture, dzHM, asList, crestFor, crestMatch, crestList, crestFotmob, fmBadgeId, FM_BADGE_SEED, FM_BADGE_ALIAS, cardCrests, nmReview, crestLayers, NAT_ISO, sha16, claimOnce, claimMany, unclaim, unclaimAll, evKey, evClaimTtl, evGoalMinKey, evMinKey, minScorerKey, claimMinKeys, zernioFind, ytRun, fixturesRun, onThisDayRun, spHandle, spDecide, spFresh, postStory, storyDrain, ftStar, playerPk, ppLayers, portraitFor, getLastSc, SP, spDO, isBanned, uaeOk, uaeLive, wrapState, kcHandle, kvUsage, KV_ONLY, _setBanUae, run, bufferPost, bufferPost0, zernioPost, woopPost, shapelessPost, hermosoPost, classifyFbErr, pubHealth, cxSetBudget, cxFmCrest, cupsTick, cxActive, cxGroupTick, cxRoundTick, cxFinalTick, cxFinalPost, cxRoundTies, cxMatchCard, cxMatchLayers, cxStandings, cxCards, cxGroupLayers, cxChain, cxNames, cxWikiBoxes, cxClinched, cxCrestPrep, cxPrep, cxComps, CX_GROUPS, CX_ROUNDS, CX_FINALS, CUPS_WIN, bracketRun, cupDay, cupRun, cupNote, cupSide, roundAr, table2Tick, standingsRun, stRoundGate, stTableSig, stPlayoffStage, stPlayoffKey, stPlayoffParseLeague, stZoneKey, t2Form, t2Standings, t2Layers, t2Render, t2Caption, T2_COMPS, TEAMS, TEAMS_EXTRA, NM_DROP, teamKey, playerKey, toArabic, HT_RESUME_LINE, resolve, resolveCheap, EMERALD_ON, emeraldCardUrl, VAR_CARD, varCardUrl, emeraldStatsCardUrl, emeraldFixtureCard, emeraldLineupLayers, emeraldLineupsUrl, emeraldEndroundCard, endroundZonesFromNotes, endroundPayload, endroundPayloadFromT2, endroundArNames, endroundForm, endroundCrest, t2LeagueGames, ENDROUND_RENDER_URL, ENDROUND_ZONES, ENDROUND_BASE, cardImageFor, xurlSplit, cardUrl, firstGoodImage, scorersBlock, goalInfo, espnScorersFallback, fotmobScorersByTeams, verifyFeedGoal, verifyEspnGoal, feedGoalMark, verifyGoalDecide, verifyFtDecide, verifyFeedFt, verifyAfGoal, afGoalDecide, afFindFixture, afLeagueForFm, afTeamMatch, afFetch, afFixtures, feedLeagueKey, fmFindMatch, fmClock, goalMin, fmMinStr, fmEventTime, parseScore, fmScorersFrom, tr, pl, teamLookup, playerLookup, guardText, guardImageUrl, translitName, phonOK, resolveNames, goodAr, NON_ARABIC_LETTERS, PLAYERS_AR, isBadScorer, tagify, bigTeam, coachOf, badCoachName, groupedLines, POSRANK, POSGRP_AR, koDtLine, espnStatsFor, fmStatsFrom, verifyFtStats, statsCardUrl, statsScorerLayout, fifaRankingFetch, fifaRankingFetchFifa, fifaRankingFetchWiki, fifaIsoDate, fotmobReferee, refereeLine, fmStartedSet, FM_LG, fmMatchLeagues, fmLgKey, fmLiveRecs, fmFinishedRecs, fmDetails, fmKoEvent, FM_FT_ONLY, rankingCardUrl, rankingCaption, rankingTick, rankingSeed, fifaRowAr, fifaDateStr, kickoffTick, koDecide, koGatePass, koArgPlayoff, PLAYOFF_KO_MAX_AGE_MS, logTickSkips, lineupKoWatch, gateDropReason, koCaption, koFetchDay, t2Day, espnEvents, fotmobDay, fotmobEvents, koKey, koSharedKey, koFmKey, koPublish, fmLineupsFrom, fmLineupsByTeams, fmUnavailableNames, lineupRun, mustCoverTick, mcPublish, mcGoalKey, mcRedKey, isRedCard, isSecondYellow, postedGoalMinutes, applyPostedMinutes, postedGoalKey, mcRetractCheck, mcGoalIdxAppend, mcGoalKeyParts, mcGoalScore, mcWrite, mcGet, mcDay, concacafImportantNow, isSauDomestic, sauImportantMatch, isBraDomestic, braImportantMatch, isArgDomestic, argImportantMatch, isEgyDomestic, egyImportantMatch, isNewLeagueCup, isCupFinal, cupFinalRound, isEgyBig, isBraBig, isArgBig, isArgPlayoffRound, isAlgBig7, isSauBig, LG_EN, makeAccept, extractFbPostId, bumpOkDay, foPost, manualFtTick, manualRound, AMPUTEE_WC, NBA_AR, NBA_CARD_SUMMARY, NBA_CARD_MATCH, nbaFetchDay, nbaPhase, nbaSummaryTick, nbaGameTick, nbaCardUrl, nbaParseEvent, nbaSummaryCaption, nbaGameCaption, nbaSeriesLine, cleanTeamAr, LR, feedJob, feedSplitTick, feedSelfUrl, feedCallSelf, feedHasTransport, feedWatchdogStale, feedAuthOk, FEED_SPLIT_STALE_MS, FEED_SPLIT_TIMEOUT_MS };
+export { tgNorm, tgChoose, tgRetag, tgSplit, tgIndex, tagsValidate, tagsSelftest, tagsLoad, tagsRoute, tagsState, tagsReset, tagsSet, TAGS_SEED, TG_LATIN_ALLOW, kvbReset, hasBait, reachClean, kvFlush, guardFlush, guardLog, foRecord, foEvaluate, kvCacheClear, KV_LIMITS, KV_GW_RESERVE, CAF_LG, CAF_LG_NAMES, CAF_LOGO_KEYS, CAF_OFFICIAL, cafEmbL, cafMarkL, cafLayerId, cxLogoL, xl, xurlBig, csz, CARD_AR_F, CARD_COMP_F, isTopTeam, isTopMatch, isPopTeam, topLine, popular, leagueAr, capUndo, fpPlan, fpMegaFrom, fpFlush, fpNote, fpDaily, fpReport, fpQuiet, fpAlign, fpIsNU, FP, TOP_RE, send2, publishAlbum, albDrain, albQueue, holdUntil, capAllowed, dayCap, threeClockOk, luKey, t2Publish, t2RoundAlbum, scorersCapture, dzHM, asList, crestFor, crestMatch, crestList, crestFotmob, fmBadgeId, FM_BADGE_SEED, FM_BADGE_ALIAS, cardCrests, nmReview, crestLayers, NAT_ISO, sha16, claimOnce, claimMany, unclaim, unclaimAll, evKey, evClaimTtl, evGoalMinKey, evMinKey, minScorerKey, claimMinKeys, zernioFind, ytRun, fixturesRun, onThisDayRun, spHandle, spDecide, spFresh, postStory, storyDrain, ftStar, playerPk, ppLayers, portraitFor, getLastSc, SP, spDO, isBanned, uaeOk, uaeLive, wrapState, kcHandle, kvUsage, KV_ONLY, _setBanUae, run, bufferPost, bufferPost0, zernioPost, woopPost, shapelessPost, hermosoPost, classifyFbErr, pubHealth, cxSetBudget, cxFmCrest, cupsTick, cxActive, cxGroupTick, cxRoundTick, cxFinalTick, cxFinalPost, cxRoundTies, cxMatchCard, cxMatchLayers, cxStandings, cxCards, cxGroupLayers, cxChain, cxNames, cxWikiBoxes, cxClinched, cxCrestPrep, cxPrep, cxComps, CX_GROUPS, CX_ROUNDS, CX_FINALS, CUPS_WIN, bracketRun, cupDay, cupRun, cupNote, cupSide, roundAr, table2Tick, standingsRun, stRoundGate, stTableSig, stPlayoffStage, stPlayoffKey, stPlayoffParseLeague, stZoneKey, t2Form, t2Standings, t2Layers, t2Render, t2Caption, T2_COMPS, TEAMS, TEAMS_EXTRA, NM_DROP, teamKey, playerKey, toArabic, HT_RESUME_LINE, resolve, resolveCheap, EMERALD_ON, emeraldCardUrl, VAR_CARD, varCardUrl, emeraldStatsCardUrl, emeraldFixtureCard, emeraldLineupLayers, emeraldLineupsUrl, emeraldEndroundCard, endroundZonesFromNotes, endroundPayload, endroundPayloadFromT2, endroundArNames, endroundForm, endroundCrest, t2LeagueGames, ENDROUND_RENDER_URL, ENDROUND_ZONES, ENDROUND_BASE, cardImageFor, xurlSplit, cardUrl, firstGoodImage, scorersBlock, goalInfo, espnScorersFallback, fotmobScorersByTeams, verifyFeedGoal, verifyEspnGoal, feedGoalMark, verifyGoalDecide, verifyFtDecide, verifyFeedFt, verifyAfGoal, afGoalDecide, afFindFixture, afLeagueForFm, afTeamMatch, afFetch, afFixtures, feedLeagueKey, fmFindMatch, fmClock, goalMin, fmMinStr, fmEventTime, parseScore, fmScorersFrom, tr, pl, teamLookup, playerLookup, guardText, guardImageUrl, translitName, phonOK, resolveNames, goodAr, NON_ARABIC_LETTERS, PLAYERS_AR, isBadScorer, tagify, bigTeam, coachOf, badCoachName, groupedLines, POSRANK, POSGRP_AR, koDtLine, espnStatsFor, fmStatsFrom, verifyFtStats, statsCardUrl, statsScorerLayout, fifaRankingFetch, fifaRankingFetchFifa, fifaRankingFetchWiki, fifaIsoDate, fotmobReferee, refereeLine, fmStartedSet, FM_LG, fmMatchLeagues, fmLgKey, fmLiveRecs, fmFinishedRecs, fmDetails, fmKoEvent, FM_FT_ONLY, rankingCardUrl, rankingCaption, rankingTick, rankingSeed, fifaRowAr, fifaDateStr, kickoffTick, koDecide, koGatePass, koArgPlayoff, PLAYOFF_KO_MAX_AGE_MS, logTickSkips, lineupKoWatch, gateDropReason, koCaption, koFetchDay, t2Day, espnEvents, fotmobDay, fotmobEvents, koKey, koSharedKey, koFmKey, koPublish, fmLineupsFrom, fmLineupsByTeams, fmUnavailableNames, lineupRun, mustCoverTick, mcPublish, mcGoalKey, mcRedKey, isRedCard, isSecondYellow, postedGoalMinutes, applyPostedMinutes, postedGoalKey, mcRetractCheck, mcGoalIdxAppend, mcGoalKeyParts, mcGoalScore, mcWrite, mcGet, mcDay, concacafImportantNow, isSauDomestic, sauImportantMatch, isBraDomestic, braImportantMatch, isArgDomestic, argImportantMatch, isEgyDomestic, egyImportantMatch, isNewLeagueCup, isCupFinal, cupFinalRound, isEgyBig, isBraBig, isArgBig, isArgPlayoffRound, isAlgBig7, isSauBig, LG_EN, makeAccept, extractFbPostId, bumpOkDay, foPost, manualFtTick, manualRound, AMPUTEE_WC, NBA_AR, NBA_CARD_SUMMARY, NBA_CARD_MATCH, nbaFetchDay, nbaPhase, nbaSummaryTick, nbaGameTick, nbaCardUrl, nbaParseEvent, nbaSummaryCaption, nbaGameCaption, nbaSeriesLine, cleanTeamAr, LR, feedJob, feedSplitTick, feedSelfUrl, feedCallSelf, feedHasTransport, feedWatchdogStale, feedAuthOk, FEED_SPLIT_STALE_MS, FEED_SPLIT_TIMEOUT_MS, d1On, d1ClaimOne, d1ClaimMany, d1MarkGoal, d1MarkClaim, d1Unclaim, d1ClaimGet, d1PostedTriples, d1PostedTriplesAll, d1ClaimGetAny, d1RoundGet, d1RoundPut, d1RoundPutSafe, d1RoundPosted, d1SnapGet, d1GuardInsert, d1GuardRead, d1Cleanup, d1Reconcile, d1Backfill, d1NoteFallback, d1FbAdd, d1FbList, d1FbClear, D1_FB_KEY };
 export const getCard = () => CARD;
 export const setClaimCrit = (v) => { CLAIM_CRIT = !!v; };
 export const getKvLvl = () => KV_LVL;
