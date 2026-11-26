@@ -23,7 +23,7 @@
 // pattern from test-sadd-goal-fix-2026-11-24.mjs section D. Run:
 //   node test-feed-retraction-2026-11-24.mjs
 import {
-  run as runFeed, mustCoverTick, verifyFeedGoal, feedGoalMark,
+  run as runFeed, mustCoverTick, verifyFeedGoal, feedGoalMark, mcGoalIdxAppend,
   parseScore, toArabic, resolve, playerLookup, teamLookup,
   guardFlush, wrapState,
 } from "./worker.js";
@@ -207,14 +207,15 @@ const SADD_GT_WAAD = { min: "22", p: "Mohammed Waad", team: "Al-Sadd" };
 }
 
 // ---------- F5: feed phantom retracted ONCE via P1 ----------
-// Seed the marker exactly as feedGoalMark writes it; det: Ronaldo 13',
+// Seed the index exactly as feedGoalMark writes it (mcGoalIdxAppend);
+// det: Ronaldo 13',
 // Waad 22', Félix 52', header 2-1, clock 60'. P1: the later Félix 52' goal's
 // pre-goal home score (1) < n+1 (2) proves the 35' goal false.
 {
   bundleMode = "empty"; detSadd = detFor([RON13, WAAD22, FELIX52], "60'", 2, 1);
   const env = makeEnv(BASE_ENV);
   await seedMcDay(env, 6050103, "afc.champions");
-  await env.STATE.put("mcgoal:6050103:35:al nassr:cronaldo", "1");
+  await mcGoalIdxAppend(env, "mcgoal:6050103:35:al nassr:cronaldo", 86400);
   posted.length = 0;
   const out1 = await mustCoverTick(env);
   const vars1 = out1.filter((o) => o.kind === "var");
@@ -232,7 +233,7 @@ const SADD_GT_WAAD = { min: "22", p: "Mohammed Waad", team: "Al-Sadd" };
   bundleMode = "empty"; detSadd = detFor([RON13, WAAD22, FELIX52], "60'", 2, 1);
   const env = makeEnv(BASE_ENV);
   await seedMcDay(env, 6050103, "afc.champions");
-  await env.STATE.put("mcgoal:6050103:22:al sadd:mwaad", "1");
+  await mcGoalIdxAppend(env, "mcgoal:6050103:22:al sadd:mwaad", 86400);
   posted.length = 0;
   const out = await mustCoverTick(env);
   check("F6 feed real goal (Waad 22', still listed) is NOT retracted", !out.some((o) => o.kind === "var"), JSON.stringify(out.map((o) => [o.kind, o.min, o.posted])));
@@ -255,7 +256,7 @@ const SADD_GT_WAAD = { min: "22", p: "Mohammed Waad", team: "Al-Sadd" };
   bundleMode = "empty"; detSadd = detFor([NEV12, BEN22], "60'", 1, 1, "Al Hilal", "Al Ittihad");
   const env = makeEnv(BASE_ENV);
   await seedMcDay(env, 6050107, "sau.1");
-  await env.STATE.put("mcgoal:6050107:35:al hilal:rneves", "1");
+  await mcGoalIdxAppend(env, "mcgoal:6050107:35:al hilal:rneves", 86400);
   posted.length = 0;
   const out = await mustCoverTick(env);
   const vars = out.filter((o) => o.kind === "var");
@@ -269,7 +270,7 @@ const SADD_GT_WAAD = { min: "22", p: "Mohammed Waad", team: "Al-Sadd" };
   bundleMode = "empty"; detSadd = detFor([RON13, WAAD22], "40'", 1, 1); // clock - min = 5 < 15
   const env = makeEnv(BASE_ENV);
   await seedMcDay(env, 6050103, "afc.champions");
-  await env.STATE.put("mcgoal:6050103:35:al nassr:cronaldo", "1");
+  await mcGoalIdxAppend(env, "mcgoal:6050103:35:al nassr:cronaldo", 86400);
   posted.length = 0;
   const out = await mustCoverTick(env);
   check("F8 no correction at clock 40' (5 min after the 35' goal, inside the 15-min window)", !out.some((o) => o.kind === "var"), JSON.stringify(out.map((o) => [o.kind, o.min, o.posted])));

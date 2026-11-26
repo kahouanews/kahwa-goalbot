@@ -32,9 +32,10 @@ const realFetch = globalThis.fetch;
 const SA = "saudi-pro-league.goalbot.dev";
 const AFC = "afc.goalbot.dev";
 
-// Mock env: Map KV + list() (the retraction check enumerates mcgoal: markers;
-// production STATE.raw.list does this — a mock without list() simply yields no
-// retractions, which is why the list is implemented here, not omitted).
+// Mock env: Map KV + list() (kept for shape-compat; the retraction check
+// now reads the per-match index mcgoalidx:<fmId> with one GET — KV LIST
+// FIX 2026-11-26 retired the raw.list() enumeration, so list() is no
+// longer on the retraction path).
 function makeEnv(vars = {}) {
   const store = new Map(); const putCalls = [];
   const STATE = {

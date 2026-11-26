@@ -3419,6 +3419,21 @@ function wrapState(env) {
       }
       for (const it of failed) if (!it.rq) putBatch.set(it.k, { v: it.v, ttl: it.ttl, rq: true }); // re-queue once: the exactly-once guard is kc_claim, never the batch; a re-queued guard:log is retried by the next kvFlush. Items already re-queued once are dropped, so a permanently-dead DO cannot grow the batch without bound (putBatch is per-invocation).
     },
+    async idxAppend(k, rec, ttl) { // KV LIST FIX (2026-11-26): atomic per-match index append via the DO (kc_idxappend) — one DO call per posted goal, no worker-side read-modify-write. Memo is dropped on success so the next get() in this invocation re-reads the fresh index. DO down / level-2 shed: best-effort raw-KV read-modify-write of the same key/shape (union of the memo copy + the raw copy, so no entry is lost), so the S.get() fallback path still finds it; a lost append only fails open to feed minutes (same as the old rawMark best-effort). Never throws.
+      try {
+        if (!k || !rec || typeof rec.m !== "string") return false;
+        if (!doDown) { try { const r = await DO({ op: "kc_idxappend", k, rec, ttl: ttl || 86400 }); if (r && r.ok) { memo.delete(k); return true; } } catch (e) { if (String((e && e.message) || e) !== "do shed") doDown = true; } }
+        let arr = [];
+        const pushAll = (p) => { if (Array.isArray(p)) for (const r of p) if (Array.isArray(r) && r.length >= 3) { const kk = r[0] + "|" + r[1] + "|" + r[2]; if (!arr.some((x) => (x[0] + "|" + x[1] + "|" + x[2]) === kk)) arr.push([r[0], r[1], r[2]]); } };
+        try { const mv = memo.get(k); if (mv) pushAll(JSON.parse(mv)); } catch {}
+        try { pushAll(JSON.parse((await kv.get(k)) || "[]")); } catch {}
+        const key = rec.m + "|" + rec.t + "|" + rec.p;
+        if (!arr.some((r) => (r[0] + "|" + r[1] + "|" + r[2]) === key)) arr.push([rec.m, rec.t, rec.p]);
+        memo.set(k, JSON.stringify(arr));
+        await kvPut(k, JSON.stringify(arr), { expirationTtl: ttl || 86400 });
+        return true;
+      } catch { return false; }
+    },
     async delete(k) {
       memo.set(k, null); putBatch.delete(k); // a delete supersedes any queued batch for this key
       if (KV_ONLY.test(k)) return kvDel(k);
@@ -3470,6 +3485,17 @@ async function kcHandle(st, b) {
       results.push({ k, ok: true });
     }
     return { ok: true, results };
+  }
+  if (b.op === "kc_idxappend") { // KV LIST FIX (2026-11-26): atomic per-match posted-goals index append. The DO is single-threaded, so read-append-write here cannot lose a goal the way a worker-side KV read-modify-write can (two isolates appending two goals in one tick, or two goals in one tick). Value is a JSON array of [min, teamKey, pk] triples under key mcgoalidx:<fmId>; exact-triple dedupe, so a re-post attempt never doubles the entry. TTL 24h like the old mcgoal: markers. Returns {ok, n}.
+    const k = K(b.k), e = await st.get(k); let arr = [];
+    try { const p = e && !e.tomb && e.v ? JSON.parse(e.v) : []; if (Array.isArray(p)) arr = p; } catch {}
+    const rec = b.rec || {};
+    if (typeof rec.m !== "string" || typeof rec.t !== "string" || typeof rec.p !== "string") return { ok: false };
+    const key = rec.m + "|" + rec.t + "|" + rec.p;
+    if (!arr.some((r) => Array.isArray(r) && r.length >= 3 && (r[0] + "|" + r[1] + "|" + r[2]) === key)) arr.push([rec.m, rec.t, rec.p]);
+    await st.put(k, { v: JSON.stringify(arr), e: now + (b.ttl || 86400) * 1000 });
+    KC_PUTS++; if (KC_PUTS % 300 === 0) await kcPrune(st, now);
+    return { ok: true, n: arr.length };
   }
   if (b.op === "kc_del") { await st.put(K(b.k), { tomb: 1, e: now + 30 * 86400000 }); return { ok: true }; }
   if (b.op === "kc_stats") { // per UTC day KV op counters + throttle level (self-measured; watchdog reports its own ops as ext.wd)
@@ -5186,13 +5212,29 @@ function mcRedKey(fmId, r, home, away, idx) { // mirror of mcGoalKey: minute + c
   }
   return `mcred:${fmId}:${min}:${tk || "?"}:${pk}`;
 }
-async function rawMark(env, key, ttl) { // 2026-11-24 (retraction fix): the raw-KV enumeration index for a POSTED goal's mcgoal: marker. mcRetractCheck + postedGoalMinutes enumerate markers via raw.list() (there is no DO list op), but the wrapped env stores putBatched markers in the DO only — so under scheduled the list was always empty and PR #20's retraction could never fire in production (proven by test-guard-log-restore case 5e: the DO held all 3 kc:mcgoal: markers while raw held zero). The DO copy stays the truth (exactly-once is DO-guarded by kc_claim); this raw copy is ONLY an enumeration index — same key, same TTL, one put per posted goal (dozens/day, far below the KV budget). Best-effort, never throws. Only mcgoal: keys — other claimKeys (mcft:/mcred:/ev:) have no list consumer. Deliberately NOT used for the AF-drop marker (mustCover, ~L4924): that goal was never posted, so it must never appear in a retraction/minute list.
+function mcGoalKeyParts(key) { // "mcgoal:<fmId>:<min>:<teamKey>:<pk>" -> {fmId, min, teamK, pk} or null (mcft:/mcred:/manual: keys are not goal markers and never enter the index)
+  if (!key || typeof key !== "string" || !key.startsWith("mcgoal:")) return null;
+  const parts = key.split(":");
+  if (parts.length < 5) return null;
+  return { fmId: parts[1], min: parts[2], teamK: parts[3], pk: parts.slice(4).join(":") };
+}
+async function mcGoalIdxAppend(env, key, ttl) { // 2026-11-26 (KV LIST FIX): append one POSTED goal to the per-match index mcgoalidx:<fmId> (JSON array of [min, teamKey, pk] triples) — the replacement for rawMark's raw-KV mcgoal: marker (rawMark retired: its only consumers were the two raw.list() calls below, both gone). The index is read with ONE get by postedGoalMinutes/mcRetractCheck; the raw.list() enumeration that burned 651 KV lists on 25 Nov (65% of the 1,000/day free cap) is gone. Atomic via the DO (kc_idxappend, wrapped env) — no worker-side read-modify-write, so two goals in one tick cannot lose one; exact-triple dedupe. The DO copy of the marker (putBatched) stays the truth (exactly-once is DO-guarded by kc_claim) and is untouched. Best-effort, never throws. Only mcgoal: keys — other claimKeys (mcft:/mcred:/ev:) have no index consumer, exactly like rawMark before it. Deliberately NOT called for the AF-drop marker (mustCover): that goal was never posted, so it must never appear in a retraction/minute index.
   try {
-    if (!key || !key.startsWith("mcgoal:")) return;
-    const raw = (env.STATE && env.STATE.raw) || env.STATE;
-    if (!raw || typeof raw.put !== "function") return;
-    await raw.put(key, "1", { expirationTtl: ttl || 86400 });
-  } catch {}
+    const p = mcGoalKeyParts(key);
+    if (!p) return false;
+    const k = `mcgoalidx:${p.fmId}`;
+    const rec = { m: p.min, t: p.teamK, p: p.pk };
+    if (env.STATE && typeof env.STATE.idxAppend === "function") return !!(await env.STATE.idxAppend(k, rec, ttl || 86400));
+    if (env.QUOTA) { const r = await quotaDO(env, { op: "kc_idxappend", k, rec, ttl: ttl || 86400 }); return !!(r && r.ok); }
+    const raw = (env.STATE && env.STATE.raw) || env.STATE; // raw env (no wrapper, no DO): best-effort raw-KV read-modify-write of the same key/shape
+    if (!raw || typeof raw.get !== "function" || typeof raw.put !== "function") return false;
+    let arr = [];
+    try { const p2 = JSON.parse((await raw.get(k)) || "[]"); if (Array.isArray(p2)) arr = p2; } catch {}
+    const kk = rec.m + "|" + rec.t + "|" + rec.p;
+    if (!arr.some((r) => Array.isArray(r) && r.length >= 3 && (r[0] + "|" + r[1] + "|" + r[2]) === kk)) arr.push([rec.m, rec.t, rec.p]);
+    await raw.put(k, JSON.stringify(arr), { expirationTtl: ttl || 86400 });
+    return true;
+  } catch { return false; }
 }
 async function feedGoalMark(env, mid, sc, gt) { // 2026-11-24 (feed retraction): write the match-keyed posted record for a FEED-posted goal, in mcgoal: format (mcGoalKey), so mcRetractCheck can retract it exactly like a mustCover-posted goal. Returns the key or "". Never throws. TTL 24h, like mcPublish's marker. Call ONLY on confirmed hand-off (Buffer true / AP / Make accepted) — never before the publish legs, or a failed post would be marked posted.
   try {
@@ -5200,7 +5242,7 @@ async function feedGoalMark(env, mid, sc, gt) { // 2026-11-24 (feed retraction):
     const key = mcGoalKey(mid, { timeStr: String(gt.min), time: goalMin(gt.min), isHome: teamKey(gt.team).k === teamKey(sc.home).k, player: { name: gt.p || "" } }, sc.home, sc.away, null);
     if (env.STATE.putBatched) await env.STATE.putBatched(key, "1", { expirationTtl: 86400 });
     else await env.STATE.put(key, "1", { expirationTtl: 86400 });
-    await rawMark(env, key, 86400); // retraction index (see rawMark): the DO copy alone is invisible to raw.list()
+    await mcGoalIdxAppend(env, key, 86400); // posted-goals index (see mcGoalIdxAppend): the DO copy alone is invisible to the index readers
     await guardLog(env, "feed_goal_marked", key, ["feed", "fm=" + mid]);
     return key;
   } catch { return ""; }
@@ -5210,21 +5252,18 @@ function postedGoalKey(team, name) { // the "teamKey:pk" tail of an mcgoal: mark
   const sur = toks[toks.length - 1] || "", ini = toks[0] ? toks[0][0] : "";
   return teamKey(team).k + ":" + (((ini + sur).replace(/[^a-z0-9]/g, "")) || "?");
 }
-async function postedGoalMinutes(env, fmId) { // 2026-11-23 (sports audit, item 1 — HT minute reuse, RADICAL): the minutes the bot ITSELF already posted for this match, read back from its own mcgoal: markers (24h TTL, written by mcPublish after a verified post). Map "teamKey:pk" -> [raw minute strings]. A brace needs the LIST, not one value: two markers for one player (16' + 32') must not collapse to a single minute. HT/FT composers consult this BEFORE the feed (FotMob), so a corrected re-post (Esposito 32') always wins over a stale feed minute (33'): an HT/FT post can never show a minute the page itself did not post. Fail-open: any STATE/list failure returns an empty map and the composers fall back to feed minutes unchanged.
+async function postedGoalMinutes(env, fmId) { // 2026-11-23 (sports audit, item 1 — HT minute reuse, RADICAL): the minutes the bot ITSELF already posted for this match, read back from its own per-match index mcgoalidx:<fmId> (one GET; 24h TTL, appended by mcPublish/feedGoalMark after a verified post). Map "teamKey:pk" -> [raw minute strings]. A brace needs the whole index, not one value: two entries for one player (16' + 32') must not collapse to a single minute. HT/FT composers consult this BEFORE the feed (FotMob), so a corrected re-post (Esposito 32') always wins over a stale feed minute (33'): an HT/FT post can never show a minute the page itself did not post. Fail-open: any STATE/get failure (or a missing/corrupt index) returns an empty map and the composers fall back to feed minutes unchanged. KV LIST FIX 2026-11-26: the raw.list() enumeration is gone (651 lists on 25 Nov = 65% of the 1,000/day free cap) — the read is a single governor-counted get (DO mget in the wrapped path, KV get when the DO is down).
   const map = new Map();
   try {
-    const raw = (env.STATE && env.STATE.raw) || env.STATE;
-    if (!raw || typeof raw.list !== "function") return map;
-    const L = await raw.list({ prefix: `mcgoal:${fmId}:`, limit: 1000 });
-    const keys = Array.isArray(L) ? L : (L.keys || []);
-    for (const k of keys) {
-      const name = typeof k === "string" ? k : k.name;
-      if (!name) continue;
-      const parts = name.split(":"); // mcgoal:<fmId>:<min>:<teamKey>:<pk>
-      if (parts.length < 5) continue;
-      const key = parts[3] + ":" + parts.slice(4).join(":");
+    const idx = await env.STATE.get(`mcgoalidx:${fmId}`);
+    if (!idx) return map; // no index yet: fail open to feed minutes (same as an empty list before)
+    let arr = [];
+    try { const p = JSON.parse(idx); if (Array.isArray(p)) arr = p; } catch { return map; }
+    for (const r of arr) {
+      if (!Array.isArray(r) || r.length < 3) continue; // index entries are [min, teamKey, pk] triples
+      const key = r[1] + ":" + r[2];
       if (!map.has(key)) map.set(key, []);
-      if (!map.get(key).includes(parts[2])) map.get(key).push(parts[2]);
+      if (!map.get(key).includes(r[0])) map.get(key).push(r[0]);
     }
   } catch {}
   return map;
@@ -5489,8 +5528,8 @@ async function mustCoverTick(env, dry = false) {
             if (v.v === "contradicted") {
               await guardLog(env, "af_drop_goal", ar, ["mustcover", v.why]);
               // 2026-11-24 (retraction fix): this marker is DO-ONLY on purpose
-              // (no rawMark) — the goal was NEVER posted, so it must never
-              // appear in mcRetractCheck's / postedGoalMinutes' raw lists, or a
+              // (no mcGoalIdxAppend) — the goal was NEVER posted, so it must never
+              // appear in mcRetractCheck's / postedGoalMinutes' index, or a
               // VARX correction (or an HT/FT minute override) would fire for a
               // goal the page never published. Its retry-prevention works
               // through the DO copy + kc_claim, which is all it needs.
@@ -5544,8 +5583,8 @@ async function mustCoverTick(env, dry = false) {
       // DELETE calls in this file only cancel unpublished posts). Runs only
       // while the match is still live; at FT the FT post itself carries the
       // true scorers from FotMob. Scope: goals either path posted
-      // (mcgoal: markers — the match-keyed record of posted goals; the feed
-      // path writes them too, via feedGoalMark since the 2026-11-24 radical
+      // (mcgoalidx: index — the match-keyed record of posted goals; the feed
+      // path writes it too, via feedGoalMark since the 2026-11-24 radical
       // fix, so a feed-posted phantom IS retractable here).
       // Feed phantoms are also prevented pre-post (U3/U4
       // settle — a feed goal FotMob never lists can no longer post at all).
@@ -5555,7 +5594,7 @@ async function mustCoverTick(env, dry = false) {
   return out;
 }
 // 2026-11-24 (phantom Ronaldo 35'): check the goals this bot already posted for
-// one match (mcgoal: markers) against FotMob's CURRENT event list, and post a
+// one match (mcgoalidx: index) against FotMob's CURRENT event list, and post a
 // correction for any goal FotMob now proves false. A goal is "proven false"
 // only on hard arithmetic proof — never on mere absence (absence is what lag
 // looks like, and lag is what the late recovery above forgives):
@@ -5575,10 +5614,11 @@ async function mustCoverTick(env, dry = false) {
 async function mcRetractCheck(env, det, rec, home, away, lgEn, ev, top, isFinal, curMin, dry, isPlayoff) { // isPlayoff: 2026-11-26 (Momo: Boca–Rivadavia) — a VAR retraction correction for a league playoff tie passes on one big team, like the goal it corrects
   const out = [];
   try {
-    const raw = (env.STATE && env.STATE.raw) || env.STATE;
-    if (!raw || typeof raw.list !== "function") return out;
-    const L = await raw.list({ prefix: `mcgoal:${rec.fmId}:`, limit: 1000 });
-    const keys = Array.isArray(L) ? L : (L.keys || []);
+    let idx = null;
+    try { idx = await env.STATE.get(`mcgoalidx:${rec.fmId}`); } catch {} // single GET — no list (KV LIST FIX 2026-11-26)
+    if (!idx) return out; // no index yet: nothing posted to retract (same as an empty list before)
+    let keys = [];
+    try { const p = JSON.parse(idx); if (Array.isArray(p)) keys = p; } catch { return out; }
     if (!keys.length) return out;
     const goals = (det?.content?.matchFacts?.events?.events || []).filter((x) => x && x.type === "Goal");
     const fmMin = (g) => (+g.time || 0) + (+g.overloadTime || 0);
@@ -5598,11 +5638,8 @@ async function mcRetractCheck(env, det, rec, home, away, lgEn, ev, top, isFinal,
     let corrected = 0;
     for (const k of keys) {
       if (corrected >= 2) break; // at most 2 corrections per match per tick
-      const name = typeof k === "string" ? k : k.name;
-      if (!name) continue;
-      const parts = name.split(":"); // mcgoal:<fmId>:<min>:<teamKey>:<pk>
-      if (parts.length < 5) continue;
-      const minStr = parts[2], teamK = parts[3], pk = parts.slice(4).join(":");
+      if (!Array.isArray(k) || k.length < 3) continue; // index entries are [min, teamKey, pk] triples (chronological, not lexicographic like the old list — order only decides which 2 corrections land first this tick; the rest follow next tick)
+      const minStr = k[0], teamK = k[1], pk = k[2];
       const m = goalMin(minStr);
       if (Number.isNaN(m) || Number.isNaN(curMin) || curMin - m < 15) continue; // settle window: FotMob gets 15' to list/correct
       const corrKey = `mccorr:${rec.fmId}:${minStr}:${teamK}:${pk}`;
@@ -5666,7 +5703,7 @@ async function mcPublish(env, ar, kind, top, ev, claimKey, dry, cardObj) { // ca
   try { res = await koPublish(env, ar, image, top, ev); } catch { res = null; }
   if (!res || res.via === "guard_block" || res.via === "dup_block" || res.via === "quota_skip" || res.via === "make_cap" || res.via === "make_failed" || res.via === "ap_failed" || res.via === "budget") { await capUndo(env); await unclaim(env, claimKey); if (evK2) await unclaim(env, evK2); if (evK3) await unclaim(env, evK3); await unclaimAll(env, evgK2); return false; } // v89: also release the mc claimKey on publish failure — it was NOT released, so a Zernio-quota failure poisoned the goal/FT for 6h (Niger-Morocco Ouazane goal 22'). 2026-11-22: "budget" (subrequest limit) releases too — the next tick retries with a fresh budget instead of the FT being marked published (Real Madrid FT 22:03:58Z).
   // "make_accepted" / "ap_accepted": handed to a webhook (2xx only), delivery NOT verified — treated as handed off (mc claim set below, return true, no retry), NOT as a verified post. koPublish already guard-logged it honestly.
-  try { if (env.STATE.putBatched) await env.STATE.putBatched(claimKey, "1", { expirationTtl: claimKey.startsWith("manual:ft:") ? 86400 * 5 : 86400 }); else await env.STATE.put(claimKey, "1", { expirationTtl: claimKey.startsWith("manual:ft:") ? 86400 * 5 : 86400 }); await rawMark(env, claimKey, claimKey.startsWith("manual:ft:") ? 86400 * 5 : 86400); } catch {} // batched via kc_mput; the claimOnce above is the exactly-once guard. 2026-11-24 (sports audit, duplicate Amputee final FT): the manual:ft: marker must outlive the 5-day manual:ft list — a 24h marker let the first tick after expiry re-post the FT (03:08:47Z, 24h01m after the original). 5 days = the list TTL; the list is also pruned after posting (manualFtTick), so this is the second guard. rawMark is a no-op unless the key is mcgoal: (goals only — the retraction/minute lists enumerate mcgoal:).
+  try { if (env.STATE.putBatched) await env.STATE.putBatched(claimKey, "1", { expirationTtl: claimKey.startsWith("manual:ft:") ? 86400 * 5 : 86400 }); else await env.STATE.put(claimKey, "1", { expirationTtl: claimKey.startsWith("manual:ft:") ? 86400 * 5 : 86400 }); await mcGoalIdxAppend(env, claimKey, claimKey.startsWith("manual:ft:") ? 86400 * 5 : 86400); } catch {} // batched via kc_mput; the claimOnce above is the exactly-once guard. 2026-11-24 (sports audit, duplicate Amputee final FT): the manual:ft: marker must outlive the 5-day manual:ft list — a 24h marker let the first tick after expiry re-post the FT (03:08:47Z, 24h01m after the original). 5 days = the list TTL; the list is also pruned after posting (manualFtTick), so this is the second guard. mcGoalIdxAppend is a no-op unless the key is mcgoal: (goals only — the retraction/minute readers use the per-match index, not markers).
   return true;
 }
 
@@ -8456,7 +8493,7 @@ async function fpReport(env) {
 
 export const setReach = (v) => { REACH_ON = !!v; };
 export const setAfViaRelay = (v) => { AF_VIA_RELAY = !!v; }; // test hook for the AF relay flip (2026-11-21) — live flip is the AF_VIA_RELAY const (flipped true 2026-11-23)
-export { tgNorm, tgChoose, tgRetag, tgSplit, tgIndex, tagsValidate, tagsSelftest, tagsLoad, tagsRoute, tagsState, tagsReset, tagsSet, TAGS_SEED, TG_LATIN_ALLOW, kvbReset, hasBait, reachClean, kvFlush, guardFlush, guardLog, foRecord, foEvaluate, kvCacheClear, KV_LIMITS, KV_GW_RESERVE, CAF_LG, CAF_LG_NAMES, CAF_LOGO_KEYS, CAF_OFFICIAL, cafEmbL, cafMarkL, cafLayerId, cxLogoL, xl, xurlBig, csz, CARD_AR_F, CARD_COMP_F, isTopTeam, isTopMatch, isPopTeam, topLine, popular, leagueAr, capUndo, fpPlan, fpMegaFrom, fpFlush, fpNote, fpDaily, fpReport, fpQuiet, fpAlign, fpIsNU, FP, TOP_RE, send2, publishAlbum, albDrain, albQueue, holdUntil, capAllowed, dayCap, threeClockOk, luKey, t2Publish, t2RoundAlbum, scorersCapture, dzHM, asList, crestFor, crestMatch, crestList, crestFotmob, fmBadgeId, FM_BADGE_SEED, FM_BADGE_ALIAS, cardCrests, nmReview, crestLayers, NAT_ISO, sha16, claimOnce, claimMany, unclaim, unclaimAll, evKey, evClaimTtl, evGoalMinKey, evMinKey, minScorerKey, claimMinKeys, zernioFind, ytRun, fixturesRun, onThisDayRun, spHandle, spDecide, spFresh, postStory, storyDrain, ftStar, playerPk, ppLayers, portraitFor, getLastSc, SP, spDO, isBanned, uaeOk, uaeLive, wrapState, kcHandle, kvUsage, KV_ONLY, _setBanUae, run, bufferPost, bufferPost0, zernioPost, woopPost, shapelessPost, hermosoPost, classifyFbErr, pubHealth, cxSetBudget, cxFmCrest, cupsTick, cxActive, cxGroupTick, cxRoundTick, cxFinalTick, cxFinalPost, cxRoundTies, cxMatchCard, cxMatchLayers, cxStandings, cxCards, cxGroupLayers, cxChain, cxNames, cxWikiBoxes, cxClinched, cxCrestPrep, cxPrep, cxComps, CX_GROUPS, CX_ROUNDS, CX_FINALS, CUPS_WIN, bracketRun, cupDay, cupRun, cupNote, cupSide, roundAr, table2Tick, standingsRun, stRoundGate, stTableSig, t2Form, t2Standings, t2Layers, t2Render, t2Caption, T2_COMPS, TEAMS, TEAMS_EXTRA, NM_DROP, teamKey, playerKey, toArabic, HT_RESUME_LINE, resolve, resolveCheap, EMERALD_ON, emeraldCardUrl, VAR_CARD, varCardUrl, emeraldStatsCardUrl, emeraldFixtureCard, emeraldLineupLayers, emeraldLineupsUrl, emeraldEndroundCard, endroundZonesFromNotes, endroundPayload, endroundPayloadFromT2, endroundArNames, endroundForm, endroundCrest, t2LeagueGames, ENDROUND_RENDER_URL, ENDROUND_ZONES, ENDROUND_BASE, cardImageFor, xurlSplit, cardUrl, firstGoodImage, scorersBlock, espnScorersFallback, fotmobScorersByTeams, verifyFeedGoal, verifyEspnGoal, feedGoalMark, verifyGoalDecide, verifyFtDecide, verifyFeedFt, verifyAfGoal, afGoalDecide, afFindFixture, afLeagueForFm, afTeamMatch, afFetch, afFixtures, feedLeagueKey, fmFindMatch, fmClock, goalMin, fmMinStr, fmEventTime, parseScore, fmScorersFrom, tr, pl, teamLookup, playerLookup, guardText, guardImageUrl, translitName, phonOK, resolveNames, isBadScorer, tagify, bigTeam, coachOf, badCoachName, groupedLines, POSRANK, POSGRP_AR, koDtLine, espnStatsFor, fmStatsFrom, verifyFtStats, statsCardUrl, statsScorerLayout, fifaRankingFetch, fifaRankingFetchFifa, fifaRankingFetchWiki, fifaIsoDate, fotmobReferee, refereeLine, fmStartedSet, FM_LG, fmMatchLeagues, fmLgKey, fmLiveRecs, fmFinishedRecs, fmKoEvent, FM_FT_ONLY, rankingCardUrl, rankingCaption, rankingTick, rankingSeed, fifaRowAr, fifaDateStr, kickoffTick, koDecide, koGatePass, koArgPlayoff, PLAYOFF_KO_MAX_AGE_MS, logTickSkips, lineupKoWatch, gateDropReason, koCaption, koFetchDay, t2Day, espnEvents, fotmobDay, fotmobEvents, koKey, koSharedKey, koFmKey, koPublish, fmLineupsFrom, fmLineupsByTeams, lineupRun, mustCoverTick, mcPublish, mcGoalKey, mcRedKey, isRedCard, isSecondYellow, postedGoalMinutes, mcGoalScore, mcWrite, mcGet, mcDay, concacafImportantNow, isSauDomestic, sauImportantMatch, isBraDomestic, braImportantMatch, isArgDomestic, argImportantMatch, isEgyDomestic, egyImportantMatch, isNewLeagueCup, isCupFinal, cupFinalRound, isEgyBig, isBraBig, isArgBig, isArgPlayoffRound, isAlgBig7, isSauBig, LG_EN, makeAccept, extractFbPostId, bumpOkDay, foPost, manualFtTick, manualRound, AMPUTEE_WC, NBA_AR, NBA_CARD_SUMMARY, NBA_CARD_MATCH, nbaFetchDay, nbaPhase, nbaSummaryTick, nbaGameTick, nbaCardUrl, nbaParseEvent, nbaSummaryCaption, nbaGameCaption, nbaSeriesLine, cleanTeamAr, LR, feedJob, feedSplitTick, feedSelfUrl, feedCallSelf, feedHasTransport, feedWatchdogStale, feedAuthOk, FEED_SPLIT_STALE_MS, FEED_SPLIT_TIMEOUT_MS };
+export { tgNorm, tgChoose, tgRetag, tgSplit, tgIndex, tagsValidate, tagsSelftest, tagsLoad, tagsRoute, tagsState, tagsReset, tagsSet, TAGS_SEED, TG_LATIN_ALLOW, kvbReset, hasBait, reachClean, kvFlush, guardFlush, guardLog, foRecord, foEvaluate, kvCacheClear, KV_LIMITS, KV_GW_RESERVE, CAF_LG, CAF_LG_NAMES, CAF_LOGO_KEYS, CAF_OFFICIAL, cafEmbL, cafMarkL, cafLayerId, cxLogoL, xl, xurlBig, csz, CARD_AR_F, CARD_COMP_F, isTopTeam, isTopMatch, isPopTeam, topLine, popular, leagueAr, capUndo, fpPlan, fpMegaFrom, fpFlush, fpNote, fpDaily, fpReport, fpQuiet, fpAlign, fpIsNU, FP, TOP_RE, send2, publishAlbum, albDrain, albQueue, holdUntil, capAllowed, dayCap, threeClockOk, luKey, t2Publish, t2RoundAlbum, scorersCapture, dzHM, asList, crestFor, crestMatch, crestList, crestFotmob, fmBadgeId, FM_BADGE_SEED, FM_BADGE_ALIAS, cardCrests, nmReview, crestLayers, NAT_ISO, sha16, claimOnce, claimMany, unclaim, unclaimAll, evKey, evClaimTtl, evGoalMinKey, evMinKey, minScorerKey, claimMinKeys, zernioFind, ytRun, fixturesRun, onThisDayRun, spHandle, spDecide, spFresh, postStory, storyDrain, ftStar, playerPk, ppLayers, portraitFor, getLastSc, SP, spDO, isBanned, uaeOk, uaeLive, wrapState, kcHandle, kvUsage, KV_ONLY, _setBanUae, run, bufferPost, bufferPost0, zernioPost, woopPost, shapelessPost, hermosoPost, classifyFbErr, pubHealth, cxSetBudget, cxFmCrest, cupsTick, cxActive, cxGroupTick, cxRoundTick, cxFinalTick, cxFinalPost, cxRoundTies, cxMatchCard, cxMatchLayers, cxStandings, cxCards, cxGroupLayers, cxChain, cxNames, cxWikiBoxes, cxClinched, cxCrestPrep, cxPrep, cxComps, CX_GROUPS, CX_ROUNDS, CX_FINALS, CUPS_WIN, bracketRun, cupDay, cupRun, cupNote, cupSide, roundAr, table2Tick, standingsRun, stRoundGate, stTableSig, t2Form, t2Standings, t2Layers, t2Render, t2Caption, T2_COMPS, TEAMS, TEAMS_EXTRA, NM_DROP, teamKey, playerKey, toArabic, HT_RESUME_LINE, resolve, resolveCheap, EMERALD_ON, emeraldCardUrl, VAR_CARD, varCardUrl, emeraldStatsCardUrl, emeraldFixtureCard, emeraldLineupLayers, emeraldLineupsUrl, emeraldEndroundCard, endroundZonesFromNotes, endroundPayload, endroundPayloadFromT2, endroundArNames, endroundForm, endroundCrest, t2LeagueGames, ENDROUND_RENDER_URL, ENDROUND_ZONES, ENDROUND_BASE, cardImageFor, xurlSplit, cardUrl, firstGoodImage, scorersBlock, espnScorersFallback, fotmobScorersByTeams, verifyFeedGoal, verifyEspnGoal, feedGoalMark, verifyGoalDecide, verifyFtDecide, verifyFeedFt, verifyAfGoal, afGoalDecide, afFindFixture, afLeagueForFm, afTeamMatch, afFetch, afFixtures, feedLeagueKey, fmFindMatch, fmClock, goalMin, fmMinStr, fmEventTime, parseScore, fmScorersFrom, tr, pl, teamLookup, playerLookup, guardText, guardImageUrl, translitName, phonOK, resolveNames, isBadScorer, tagify, bigTeam, coachOf, badCoachName, groupedLines, POSRANK, POSGRP_AR, koDtLine, espnStatsFor, fmStatsFrom, verifyFtStats, statsCardUrl, statsScorerLayout, fifaRankingFetch, fifaRankingFetchFifa, fifaRankingFetchWiki, fifaIsoDate, fotmobReferee, refereeLine, fmStartedSet, FM_LG, fmMatchLeagues, fmLgKey, fmLiveRecs, fmFinishedRecs, fmKoEvent, FM_FT_ONLY, rankingCardUrl, rankingCaption, rankingTick, rankingSeed, fifaRowAr, fifaDateStr, kickoffTick, koDecide, koGatePass, koArgPlayoff, PLAYOFF_KO_MAX_AGE_MS, logTickSkips, lineupKoWatch, gateDropReason, koCaption, koFetchDay, t2Day, espnEvents, fotmobDay, fotmobEvents, koKey, koSharedKey, koFmKey, koPublish, fmLineupsFrom, fmLineupsByTeams, lineupRun, mustCoverTick, mcPublish, mcGoalKey, mcRedKey, isRedCard, isSecondYellow, postedGoalMinutes, mcRetractCheck, mcGoalIdxAppend, mcGoalKeyParts, mcGoalScore, mcWrite, mcGet, mcDay, concacafImportantNow, isSauDomestic, sauImportantMatch, isBraDomestic, braImportantMatch, isArgDomestic, argImportantMatch, isEgyDomestic, egyImportantMatch, isNewLeagueCup, isCupFinal, cupFinalRound, isEgyBig, isBraBig, isArgBig, isArgPlayoffRound, isAlgBig7, isSauBig, LG_EN, makeAccept, extractFbPostId, bumpOkDay, foPost, manualFtTick, manualRound, AMPUTEE_WC, NBA_AR, NBA_CARD_SUMMARY, NBA_CARD_MATCH, nbaFetchDay, nbaPhase, nbaSummaryTick, nbaGameTick, nbaCardUrl, nbaParseEvent, nbaSummaryCaption, nbaGameCaption, nbaSeriesLine, cleanTeamAr, LR, feedJob, feedSplitTick, feedSelfUrl, feedCallSelf, feedHasTransport, feedWatchdogStale, feedAuthOk, FEED_SPLIT_STALE_MS, FEED_SPLIT_TIMEOUT_MS };
 export const getCard = () => CARD;
 export const setClaimCrit = (v) => { CLAIM_CRIT = !!v; };
 export const getKvLvl = () => KV_LVL;
