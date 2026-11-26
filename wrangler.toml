@@ -79,7 +79,7 @@ ZERNIO_ON = "true"
 # active ONLY when the DB binding below exists AND this flip is "true". Safe
 # default "false": the PR deploys with the KV/DO path unchanged. Go-live flips
 # this to "true" (settings PATCH or a deploy) AFTER the DB is created + bound.
-D1_PRIMARY = "false"
+D1_PRIMARY = "true"
 
 # Secrets (live secret_text bindings — set via `wrangler secret put <NAME>`, NEVER here):
 #   API_FOOTBALL_KEY
