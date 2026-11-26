@@ -329,7 +329,7 @@ const KO00 = "⚽ KICKOFF — CR Belouizdad 0–0 CS Constantine. Ligue 1";
 console.log("== G. source-level ==");
 {
   const src = readFileSync(new URL("./worker.js", import.meta.url), "utf8");
-  checkBool("G1 TRUTH_DROP_STATES / TRUTH_HOLD_STATES defined + exported", src.includes('const TRUTH_DROP_STATES = ["postponed", "cancelled", "suspended", "abandoned"]') && src.includes('const TRUTH_HOLD_STATES = ["not-started", "absent", "unknown"]') && src.includes("TRUTH_DROP_STATES, TRUTH_HOLD_STATES"));
+  checkBool("G1 TRUTH_DROP_STATES / TRUTH_HOLD_STATES defined + exported (HOLD includes postponed-late — 2026-11-26 false-postponed fix)", src.includes('const TRUTH_DROP_STATES = ["postponed", "cancelled", "suspended", "abandoned"]') && src.includes('const TRUTH_HOLD_STATES = ["not-started", "absent", "unknown", "postponed-late"]') && src.includes("TRUTH_DROP_STATES, TRUTH_HOLD_STATES"));
   checkBool("G2 goal hook calls fixtureTruth before verifyFeedGoal", src.includes("const tG = await fixtureTruth(env, { home: sc0.home, away: sc0.away, league: sc0.league, actor })") && src.includes("truthOutage ? { v: \"confirmed\", why: \"outage-text-only\", mid: tG.fmId }"));
   checkBool("G3 FT hook calls fixtureTruth before verifyFeedFt + F4 hold", src.includes("const tF = await fixtureTruth(env, { home: sc0.home, away: sc0.away, league: sc0.league, actor })") && src.includes('"truth_not_finished_yet"'));
   checkBool("G4 KO hook blocklists + trustDec on contradicted and score-suspect", src.includes('await truthBlockWrite(env, { fmId: v.mid, home: sc0.home, away: sc0.away, day: ymd(new Date(p.indexedAt)), reason: v.why, actor })') && src.includes('"truth_score_mismatch"'));

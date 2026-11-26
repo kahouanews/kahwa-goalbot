@@ -1226,8 +1226,13 @@ async function verifyFeedFt(env, sc, actor) { // {v, why, mid} — FT verificati
 //   specific fact) -> that state
 //   cancelled flag (no reason) -> cancelled
 //   finished -> finished | started -> live
-//   started=false + KO in the past >15 min -> postponed (a match that never
-//   started long after its whistle is not "not started", it is postponed)
+//   started=false + KO in the past >15 min -> postponed-late (INFERRED —
+//   2026-11-26 FIX: a stale pre-KO snapshot looks IDENTICAL to a fixture
+//   that never started, so this is NOT evidence of a postponement. Torreense–
+//   Celtic and Juventus–Omonia were live at 34'/35' while this rule marked
+//   them "postponed" and blocklisted them for 7 days, refusing real goals.
+//   The inferred state HOLDS (retry next tick), never DROPs and never writes
+//   a block. Only FotMob's OWN reason field may mark a fixture postponed.
 //   started=false + KO in the future -> not-started
 //   no match in FotMob -> absent | fetch failure -> unknown
 function fixtureTruthDecide(det, sc, nowMs) {
@@ -1258,7 +1263,7 @@ function fixtureTruthDecide(det, sc, nowMs) {
   if (st.finished) return { state: "finished", score: scoreOf(), clock: null, why: "C3-finished" };
   if (st.started) return { state: "live", score: scoreOf(), clock: fmClock(det), why: "C5-live" };
   const koMs = Date.parse(st.utcTime || "");
-  if (!Number.isNaN(koMs) && (nowMs || Date.now()) - koMs > 15 * 60000) return { state: "postponed", score: null, clock: null, why: "P5-postponed-late" };
+  if (!Number.isNaN(koMs) && (nowMs || Date.now()) - koMs > 15 * 60000) return { state: "postponed-late", score: null, clock: null, why: "P5-postponed-late" };
   return { state: "not-started", score: null, clock: null, why: "U5-not-started" };
 }
 async function fixtureTruth(env, opts) { // {state, fmId, score, clock, source, why, outage} — never throws. Resolves the fixture via fmFindMatch (today+yesterday bundles, league-filtered); a null match is "absent" UNLESS both day bundles failed to load, which is a total FotMob outage ("unknown" + outage:true).
@@ -1285,7 +1290,9 @@ async function fixtureTruth(env, opts) { // {state, fmId, score, clock, source, 
 }
 // KO verdicts from a truth state (shared by verifyKoDecide and verifyFeedKo):
 // live -> confirmed; finished/postponed/cancelled/suspended/abandoned ->
-// contradicted (the KO claim is false); not-started/unknown -> unknown (hold).
+// contradicted (the KO claim is false); not-started/unknown/postponed-late ->
+// unknown (hold). postponed-late is an INFERENCE from a stale snapshot, not
+// a fact — a KO claim against it is unverifiable, never contradicted.
 function koVerdict(state) {
   if (state === "live") return { v: "confirmed", why: "C5-started" };
   if (state === "finished") return { v: "contradicted", why: "P5-finished" };
@@ -1293,6 +1300,7 @@ function koVerdict(state) {
   if (state === "cancelled") return { v: "contradicted", why: "P5-cancelled" };
   if (state === "suspended") return { v: "contradicted", why: "P5-suspended" };
   if (state === "abandoned") return { v: "contradicted", why: "P5-abandoned" };
+  if (state === "postponed-late") return { v: "unknown", why: "U5-postponed-late" };
   if (state === "not-started") return { v: "unknown", why: "U5-not-started" };
   return { v: "unknown", why: "U1-fotmob-down" };
 }
@@ -1304,8 +1312,11 @@ function koVerdict(state) {
 // ended is stale) but a PASS for a goal/FT/HT/red (the event may be real and
 // late — the item's own verification decides). The outage is the only
 // fail-open, and only for goals/FTs (text-only, audit-queued).
+// "postponed-late" is INFERRED (no reason field — a stale pre-KO snapshot
+// cannot prove a postponement): it HOLDS everywhere, at every site, and can
+// never write a block. Only a reason-based postponed drops.
 const TRUTH_DROP_STATES = ["postponed", "cancelled", "suspended", "abandoned"];
-const TRUTH_HOLD_STATES = ["not-started", "absent", "unknown"];
+const TRUTH_HOLD_STATES = ["not-started", "absent", "unknown", "postponed-late"];
 
 // emitted a complete phantom half (KO 1–0, GOAL 32', HT 1–1) for a Ligue 1
 // fixture FotMob marks cancelled/postponed (matchDetails 5989893: cancelled
@@ -1315,7 +1326,7 @@ const TRUTH_HOLD_STATES = ["not-started", "absent", "unknown"];
 // not cover alg.1. FAIL-CLOSED: unknown (FotMob down / no match / fetch
 // error) holds the KO for a re-check on the next tick while fresh — a KO that
 // cannot be verified never posts.
-function verifyKoDecide(det, sc) { // PURE KO decision on fetched details (null = FotMob down): {v: "confirmed"|"contradicted"|"unknown", why}. Routed through fixtureTruthDecide (radical fix, PR A) so the KO verdict and the fixture-truth state can never disagree: the reason is checked FIRST (a reason-postponed fixture is contradicted even when cancelled is false), and a started=false fixture whose KO passed >15 min ago is postponed, not merely "not started".
+function verifyKoDecide(det, sc) { // PURE KO decision on fetched details (null = FotMob down): {v: "confirmed"|"contradicted"|"unknown", why}. Routed through fixtureTruthDecide (radical fix, PR A) so the KO verdict and the fixture-truth state can never disagree: the reason is checked FIRST (a reason-postponed fixture is contradicted even when cancelled is false), and a started=false fixture whose KO passed >15 min ago is postponed-late (unknown — an inferred state, never contradicted), not merely "not started".
   if (!det) return { v: "unknown", why: "U1-fotmob-down" };
   return koVerdict(fixtureTruthDecide(det, sc).state);
 }
@@ -5604,6 +5615,11 @@ const truthBlockKeyFm = (fmId) => `blocked:${fmId}`;
 const truthBlockKeyPair = (day, home, away) => { const ks = [teamKey(home).k, teamKey(away).k].sort(); return `blocked:${day}:${ks[0]}:${ks[1]}`; };
 function truthMemo(env) { if (!env.__truthBlocked) env.__truthBlocked = new Map(); return env.__truthBlocked; }
 async function truthBlockWrite(env, { fmId, home, away, day, reason, actor }) { // returns the block key; never throws. D1 first, KV mirror on failure. Writes BOTH keys when both are known (fmId + pair): the fmId key is checked by the hooks once fixtureTruth resolves the id, the pair key is checked by the top-of-loop gate before any FotMob lookup — writing only one left the other gate blind (PR B fix, found by the F1c/F3c tests: a goal-drop blocklisted by fmId alone was invisible to the pair check).
+  // DEFENSE-IN-DEPTH (2026-11-26 false-postponed fix): an INFERRED postponed
+  // verdict ("postponed-late", no reason field) can NEVER write a block, at
+  // any call site, present or future — the call sites already exclude it, and
+  // this guard makes the invariant hold at the write layer itself.
+  if (reason === "postponed-late") return null;
   const now = Date.now(), exp = now + TRUTH_BLOCK_TTL * 1000;
   const keys = [];
   if (fmId) keys.push(truthBlockKeyFm(fmId));
@@ -5866,6 +5882,10 @@ async function lineupKoWatch(env, dry = false) {
           if (tL && TRUTH_DROP_STATES.includes(tL.state)) {
             if (!dry) { try { await truthBlockWrite(env, { fmId: tL.fmId, home: rec.home, away: rec.away, day: rec.day, reason: tL.state, actor: "watch" }); } catch {} }
             try { await guardLog(env, "lineup_no_ko_postponed", `${rec.home} vs ${rec.away} — ${lgName} :: lineup posted, no KO, fixture ${tL.state} (blocklisted)`, [rec.espnId, "fm" + (tL.fmId || "?")]); } catch {}
+          } else if (tL && tL.state === "postponed-late") {
+            // INFERRED postponed: do NOT blocklist — the no-KO alert above
+            // already fired; record the sampled state for forensics.
+            try { await guardLog(env, "truth_postponed-late", `${rec.home} vs ${rec.away} — ${lgName} :: lineup posted, no KO, fixture truth inferred-postponed (stale snapshot?)`, [rec.espnId, "fm" + (tL.fmId || "?")]); } catch {}
           }
         } catch {}
       }
@@ -6354,6 +6374,7 @@ async function manualFtTick(env, dry = false) {
         try { tM = await fixtureTruth(env, { home: e.home, away: e.away, league: lgEn, actor: "manual", lgKey: "" }); } catch { tM = null; } // lgKey "" = team-only lookup: the manual league string is ambiguous ("Ligue 1" is BOTH the French and the Algerian league — feedLeagueKey resolves it to fra.1), so the teams are the identity, not the label.
         if (tM && TRUTH_DROP_STATES.includes(tM.state)) { out.push({ key: e.key, kind, skip: "truth_" + tM.state }); try { await guardLog(env, "truth_" + tM.state, `${e.home} vs ${e.away} — ${lgEn} :: manual ${kind} refused, fixture ${tM.state}`, ["manual", "fm" + (tM.fmId || "?")]); } catch {} continue; }
         if (tM && tM.state === "live" && kind === "ft") { out.push({ key: e.key, kind, skip: "truth_not_finished_yet" }); continue; }
+        if (tM && tM.state === "postponed-late" && kind === "ft") { out.push({ key: e.key, kind, skip: "truth_not_finished_yet" }); continue; } // inferred postponed: the fixture is not proven finished — hold the FT like a live one. A manual KO/goal proceeds (the human is the verifier, same as absent/unknown).
         if (tM && tM.state === "not-started") { out.push({ key: e.key, kind, skip: "truth_not_started" }); continue; }
         if (tM && tM.state === "finished" && kind === "ko") { out.push({ key: e.key, kind, skip: "truth_finished" }); continue; }
       }
@@ -6551,12 +6572,17 @@ async function mustCoverTick(env, dry = false) {
       const home = teams[0].name, away = teams[1].name;
       const hs = String(teams[0].score ?? 0), as = String(teams[1].score ?? 0);
       const lgEn = LG_EN[rec.lg] || rec.lg || "";
-      // STEP 6 (radical fix, design §8 step 6): one state machine — the FT/HT/live reads below go through fixtureTruthDecide (the same decide function the feed path uses), not three ad-hoc status reads. A drop state (postponed/cancelled/suspended/abandoned) is a proven phantom: blocklist + skip on every path. No trust decrement here — mustCover is a system recovery path, not a feed actor.
+      // STEP 6 (radical fix, design §8 step 6): one state machine — the FT/HT/live reads below go through fixtureTruthDecide (the same decide function the feed path uses), not three ad-hoc status reads. A drop state (postponed/cancelled/suspended/abandoned) is a proven phantom: blocklist + skip on every path. No trust decrement here — mustCover is a system recovery path, not a feed actor. An INFERRED postponed-late is NOT a phantom: hold visibly (guard log + out entry) and skip — the record is re-swept on the next tick, when FotMob's snapshot may be fresh. Never block it.
       const truth = fixtureTruthDecide(det, { home, away, league: lgEn }, Date.now());
       if (TRUTH_DROP_STATES.includes(truth.state)) {
         if (!dry) { try { await truthBlockWrite(env, { fmId: rec.fmId, home, away, day, reason: truth.state, actor: "mustcover" }); } catch {} }
         try { await guardLog(env, "truth_" + truth.state, `${home} vs ${away} — ${lgEn} :: mustCover record refused, fixture ${truth.state}`, ["mustcover", "fm" + rec.fmId]); } catch {}
         out.push({ fmId: rec.fmId, home, away, lg: lgEn, kind: "gate", skip: "truth_" + truth.state });
+        continue;
+      }
+      if (truth.state === "postponed-late") {
+        try { await guardLog(env, "truth_postponed-late", `${home} vs ${away} — ${lgEn} :: mustCover record held, fixture truth inferred-postponed (stale snapshot?)`, ["mustcover", "fm" + rec.fmId]); } catch {}
+        out.push({ fmId: rec.fmId, home, away, lg: lgEn, kind: "gate", skip: "truth_postponed-late" });
         continue;
       }
       const isFinal = isNewLeagueCup(lgEn, "mustcover") && cupFinalRound(det) === "final"; // 2026-11-21 (Egypt wiring, v137 on the FotMob path): the feed path sets isFinal via isCupFinal; must-cover never did, so a 0-big new-league cup final via FotMob was blocked by the both-big gate. det is already fetched — cupFinalRound reads it, no extra call. League matches short-circuit on isNewLeagueCup.
@@ -9341,6 +9367,22 @@ const GOALBOT = {
     if (new URL(req.url).pathname === "/dostats") { // #27: QuotaDO rows written today (self-counted); x-kahwa-key = QUOTA_KEY
       if (!env.QUOTA_KEY || req.headers.get("x-kahwa-key") !== env.QUOTA_KEY.trim()) return new Response("no", { status: 403 });
       try { return Response.json(await quotaDO(env0, { op: "wc" })); } catch (e) { return Response.json({ ok: false, err: String(e).slice(0, 120), writes: null }); }
+    }
+    if (new URL(req.url).pathname === "/unblock") { // 2026-11-26 (false-postponed fix): the manual unblock the radical-fix design §5.6 requires but never built — a human clears a blocklist entry explicitly. QUOTA_KEY auth (header or k= param, same as /kvthr). ONLY keys starting with "blocked:" can be removed (the truth blocklist); anything else is refused. Releases the DO entry + the KV mirror + the D1 row (unclaim), verifies the DO entry is gone, and logs "unblock". GET ?key=<key> (repeatable) &k=<QUOTA_KEY>. The 26 Nov false blocks (fm6112252 / fm6112359, both keys each) are cleared with this after the fix deploys — they live in the DO, not D1 (the live D1 has no blocked_fixtures table) and not raw KV (putBatched flushes to the DO).
+      const q = new URL(req.url).searchParams;
+      if (!env.QUOTA_KEY || (q.get("k") || req.headers.get("x-kahwa-key")) !== env.QUOTA_KEY.trim()) return new Response("no", { status: 403 });
+      const keys = q.getAll("key").filter(Boolean);
+      if (!keys.length) return Response.json({ ok: false, err: "key required" }, { status: 400 });
+      const results = [];
+      for (const key of keys) {
+        if (!key.startsWith("blocked:")) { results.push({ key, ok: false, err: "key must start with blocked:" }); continue; }
+        let was = null; try { was = await env.STATE.get(key); } catch { was = null; }
+        try { await unclaim(env, key); } catch {}
+        let gone = false; try { const after = await quotaDO(env, { op: "kc_mget", keys: [key] }); const e = after && after.m && after.m[key]; gone = !e || !!e.tomb; } catch { try { gone = (await env.STATE.get(key)) == null; } catch { gone = false; } }
+        try { await guardLog(env, "unblock", key + " wasBlocked=" + (was != null) + " gone=" + gone, ["manual"]); } catch {}
+        results.push({ key, ok: gone, wasBlocked: was != null, gone });
+      }
+      return Response.json({ ok: results.every((r) => r.ok), results });
     }
     if (new URL(req.url).pathname === "/kvthr") { // KV guard v2: POST {src, ops:{r,w,d,l,err,limitHit}, lvl?, why?} (x-kahwa-key = QUOTA_KEY)
       if (!env.QUOTA_KEY || (req.headers.get("x-kahwa-key") || new URL(req.url).searchParams.get("k")) !== env.QUOTA_KEY.trim()) return new Response("no", { status: 403 });
