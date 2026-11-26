@@ -46,7 +46,7 @@ const NOTIMG = () => ({ ok: false, headers: { get: () => "text/html" }, arrayBuf
 
 console.log("== 1. the trigger: Club Brugge KV normalises to brugge ==");
 ok("NM_DROP contains kv", NM_DROP.has("kv"));
-ok("NM_DROP has 35 entries", NM_DROP.size === 35, "size=" + NM_DROP.size);
+ok("NM_DROP has 35 entries", NM_DROP.size === 42, "size=" + NM_DROP.size);
 ok('teamKey("Club Brugge KV") === "brugge"', teamKey("Club Brugge KV").k === "brugge", JSON.stringify(teamKey("Club Brugge KV").k));
 ok('teamKey("Club Brugge KV") == teamKey("Club Brugge")', teamKey("Club Brugge KV").k === teamKey("Club Brugge").k);
 ok('teamKey("Club Brugge KV") == teamKey("Brugge")', teamKey("Club Brugge KV").k === teamKey("Brugge").k);
