@@ -146,7 +146,13 @@ console.log("== 7. source invariants: both KO paths claim the same keys, and rel
 // Feed (run__0): pair key first, fm key second, retained for release.
 ok("feed claims koFmKey with koMid", src.includes("koFmKey(ymd(new Date(p.indexedAt)), koMid)"));
 ok("feed releases the fm key on failure", (src.match(/if \(skFmK\) await unclaim\(env, skFmK\);/g) || []).length === 5);
-ok("feed resolves koMid via fmFindMatch (HT pattern)", src.includes("koMid = await fmFindMatch(env, { home: card.homeEn, away: card.awayEn"));
+// 2026-11-26 (KO status gate): the feed KO no longer calls fmFindMatch directly —
+// verifyFeedKo resolves the id via fmFindMatch one level down (same args, same
+// league filter), and the KO hook consumes a verify slot like FT/HT. Assert the new
+// shape: the hook calls verifyFeedKo, and verifyFeedKo + verifyFeedFt are the two
+// callers of fmFindMatch(env, sc, wantKey).
+ok("feed KO goes through verifyFeedKo", src.includes("await verifyFeedKo(env, sc0, actor)"));
+ok("verifyFeedKo resolves the FotMob id via fmFindMatch", (src.match(/const mid = await fmFindMatch\(env, sc, wantKey\);/g) || []).length === 2);
 // Detector (kickoffTick): ev: first, pair key, fm key, then ko:fire.
 ok("detector claims the ev: KO key", src.includes('evKey("ko", ar)'));
 ok("detector claims koFmKey with detFm", src.includes("koFmKey(ymd(new Date(e.date)), detFm)"));
