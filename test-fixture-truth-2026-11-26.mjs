@@ -25,7 +25,7 @@
 //
 // Pure decision tests use canned FotMob matchDetails JSON (no live calls); the async
 // tests stub global fetch (day bundle + details). Run: node test-fixture-truth-2026-11-26.mjs
-import { fixtureTruthDecide, fixtureTruth, koVerdict, mappingHealth, mappingHealthTick, COVERED_LG_PROBES, truthBlockKeyFm, truthBlockKeyPair, truthBlockWrite, isBlocked, trustGet, trustDec, trustBump, trustReset, fmLgKey, guardFlush } from "./worker.js";
+import { fixtureTruthDecide, fixtureTruth, koVerdict, mappingHealth, mappingHealthTick, COVERED_LG_PROBES, truthBlockKeyFm, truthBlockKeyPair, truthBlockWrite, isBlocked, trustGet, trustDec, trustBump, trustReset, fmLgKey, guardFlush, TRUTH_DROP_STATES, TRUTH_HOLD_STATES } from "./worker.js";
 import { readFileSync } from "node:fs";
 
 const ymd = (d) => d.toISOString().slice(0, 10).replace(/-/g, "");
@@ -72,8 +72,10 @@ checkEq("A5b finished, sc swapped -> score swapped", fixtureTruthDecide(FINISHED
 checkEq("A6 live -> live, score 1-1", fixtureTruthDecide(LIVE_DET, SC_URAL).score, { hs: 1, as: 1 });
 checkEq("A6b live -> clock is the true minute (78, a number — fmClock parses FotMob's real marks)", fixtureTruthDecide(LIVE_DET, SC_URAL).clock, 78);
 checkEq("A7 not started, KO in the future -> not-started", fixtureTruthDecide(NOT_STARTED_FUTURE_DET, SC_CRB).state, "not-started");
-checkEq("A8 not started, KO 30 min ago -> postponed (never started long after the whistle)", fixtureTruthDecide(NOT_STARTED_PAST_DET, SC_CRB).state, "postponed");
+checkEq("A8 not started, KO 30 min ago -> postponed-late (INFERRED, never 'postponed': a stale snapshot looks identical to a never-started fixture — 2026-11-26 fix for Torreense–Celtic / Juventus–Omonia, which were LIVE when this rule marked them postponed)", fixtureTruthDecide(NOT_STARTED_PAST_DET, SC_CRB).state, "postponed-late");
 checkEq("A8b postponed-late why", fixtureTruthDecide(NOT_STARTED_PAST_DET, SC_CRB).why, "P5-postponed-late");
+checkEq("A8c postponed-late is a HOLD state, never a DROP state", TRUTH_HOLD_STATES.includes("postponed-late") && !TRUTH_DROP_STATES.includes("postponed-late"), true);
+checkEq("A8d koVerdict(postponed-late) -> unknown U5-postponed-late (a KO claim against it is unverifiable, never contradicted)", koVerdict("postponed-late"), { v: "unknown", why: "U5-postponed-late" });
 checkEq("A9 not started, no utcTime -> not-started (cannot tell KO passed)", fixtureTruthDecide(NOT_STARTED_NO_TIME_DET, SC_CRB).state, "not-started");
 checkEq("A10 null details -> unknown", fixtureTruthDecide(null, SC_CRB).state, "unknown");
 checkEq("A11 malformed details ({}) -> not-started (fail closed, never live)", fixtureTruthDecide({}, SC_CRB).state, "not-started");
