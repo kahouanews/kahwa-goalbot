@@ -117,7 +117,7 @@ function stubFotmob({ bundle = ALG_BUNDLE, details = PHANTOM_DET, detailsOk = tr
 }
 {
   globalThis.fetch = async () => { throw new Error("network down"); };
-  check("B5 FotMob down (fetch throws) -> unknown U1-no-match (HOLD, never post blind)", await verifyFeedKo({}, scKo10, "algeria.goalbot.dev"), { v: "unknown", why: "U1-no-match" });
+  check("B5 FotMob down (fetch throws) -> unknown U1-fotmob-outage (CHANGED in the radical fix, PR A: an outage is not an absence — design §5.3; the KO is still HELD, never posted blind)", await verifyFeedKo({}, scKo10, "algeria.goalbot.dev"), { v: "unknown", why: "U1-fotmob-outage" });
 }
 {
   stubFotmob({ detailsOk: false });
