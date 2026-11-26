@@ -260,6 +260,8 @@ console.log("== B. stoppage minutes ==");
   // B4b (COORDINATOR, 2026-11-25 E3b): claim at the TRUE minute 94 vs ESPN "90'+4'" ->
   // C4-espn-minute-team. hasMatch now strips ALL apostrophes so it compares true minutes
   // (goalMin("90+4") = 94); before E3b the single-strip truncation made it |90-94| = 4 -> U4 hold.
+  // 2026-11-26 (sports audit, Kaiky OG): a plain minute confirm now returns the verified
+  // minute in display form (mmin "90+4"), so run__0 rewrites a "94" caption to "90+4".
   resetRouter();
   espnSb = [{ id: "401915299", competitions: [{ competitors: [
     { homeAway: "home", team: { displayName: "RB Leipzig" } },
@@ -267,7 +269,7 @@ console.log("== B. stoppage minutes ==");
   ] }] }];
   espnSum = [{ scoringPlay: true, clock: { displayValue: "90'+4'" }, team: { displayName: "RB Leipzig" }, participants: [{ athlete: { displayName: "Antonio Nusa" } }] }];
   const d = await verifyEspnGoal(makeEnv(), scNusa, 94, "RB Leipzig");
-  check("B4b ESPN 90'+4' vs claim 94 -> confirmed C4-espn-minute-team (true-minute compare)", d.v === "confirmed" && d.why === "C4-espn-minute-team" && !d.mmin, JSON.stringify(d));
+  check("B4b ESPN 90'+4' vs claim 94 -> confirmed C4-espn-minute-team (true-minute compare)", d.v === "confirmed" && d.why === "C4-espn-minute-team" && d.mmin === "90+4", JSON.stringify(d));
 }
 {
   // B5: fmMinStr units

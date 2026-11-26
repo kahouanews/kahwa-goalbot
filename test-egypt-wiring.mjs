@@ -247,7 +247,7 @@ checkTrue("mustCoverTick Egypt structured guard", src.includes("isEgyDomestic(lg
 checkTrue("kickoffTick has the FotMob loop (src fotmob)", src.includes("ESPN_LG.filter((x) => x.src === \"fotmob\")"));
 checkTrue("kickoffTick loop uses fmKoEvent", src.includes("fmKoEvent(L, e)"));
 checkTrue("ESPN_LG has egy.1 src fotmob", src.includes('{ k: "egy.1", ar: "الدوري المصري", src: "fotmob", dom: 1 }'));
-checkTrue("fmFinishedRecs exported", src.includes("fmFinishedRecs, fmKoEvent, FM_FT_ONLY"));
+checkTrue("fmFinishedRecs exported", src.includes("fmFinishedRecs, fmDetails, fmKoEvent, FM_FT_ONLY")); // 2026-11-26 (sports audit): fmDetails joined the export list between fmFinishedRecs and fmKoEvent
 checkTrue("isEgyBig exported", src.includes("cupFinalRound, isEgyBig,"));
 
 console.log(`\n${pass} passed, ${fail} failed`);
