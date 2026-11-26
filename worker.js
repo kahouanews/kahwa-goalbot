@@ -4889,11 +4889,27 @@ function nbaParseEvent(e) { // ESPN scoreboard event -> flat game record; null w
     const cs = c.competitors || [];
     const h = cs.find((x) => x.homeAway === "home"), a = cs.find((x) => x.homeAway === "away");
     if (!h || !a) return null;
-    const topOf = (comp) => { const L = (comp.leaders || []).find((x) => x.name === "points"); const l = L?.leaders?.[0]; if (!l?.athlete) return null; return { name: l.athlete.displayName || l.athlete.fullName || "", pts: Math.round(Number(l.value ?? l.displayValue) || 0) }; };
+    // 2026-11-26 (NBA scorer team check — HARDENING, not a bug fix): the
+    // 25 Nov night looked crossed to stale eyes (Giannis listed under
+    // Miami, Herro under Milwaukee) but was TRUE — the 22 Jun 2026
+    // Giannis<->Herro blockbuster trade (official 6 Jul 2026) moved both.
+    // The in-payload proof is athlete.team.id: it matched the competitor
+    // on all 18 leaders that night. Trust the leaders shortcut ONLY when
+    // the athlete's team agrees with the competitor it sits under. On a
+    // contradiction the side's leader is dropped (fail-closed: the score
+    // line still posts, the scorer line is omitted) and the game is
+    // flagged (topDropped) for the guard log. A missing team id is
+    // accepted (older payload shape) — only a contradiction drops.
+    const topOf = (comp) => { const L = (comp.leaders || []).find((x) => x.name === "points"); const l = L?.leaders?.[0]; if (!l?.athlete) return null; const nm = l.athlete.displayName || l.athlete.fullName || ""; const pts = Math.round(Number(l.value ?? l.displayValue) || 0); const tid = l.athlete.team?.id; if (tid != null && tid !== "" && String(tid) !== String(comp.team?.id || "")) return { dropped: true, name: nm, pts }; return { name: nm, pts }; };
     const ht = topOf(h), at = topOf(a);
-    const top = (!ht && !at) ? null : (!at || (ht && ht.pts >= at.pts)) ? { ...ht, team: h.team?.displayName || "" } : { ...at, team: a.team?.displayName || "" };
+    const dropped = [ht, at].filter((x) => x && x.dropped).map((x) => ({ name: x.name, pts: x.pts }));
+    const htOk = ht && !ht.dropped ? ht : null, atOk = at && !at.dropped ? at : null;
+    // Fail-closed: ANY dropped leader voids the game's scorer entirely —
+    // naming the #2 scorer as the game-high would itself be wrong (the
+    // dropped side's true leader is unknown — its slot holds a foreign star).
+    const top = dropped.length ? null : ((!htOk && !atOk) ? null : (!atOk || (htOk && htOk.pts >= atOk.pts)) ? { ...htOk, team: h.team?.displayName || "" } : { ...atOk, team: a.team?.displayName || "" });
     const sr = c.series || null;
-    return { id: String(e.id), date: e.date || "", st: e.status?.type?.state || c.status?.type?.state || "", stName: e.status?.type?.name || c.status?.type?.name || "", stDetail: e.status?.type?.detail || c.status?.type?.detail || "", home: h.team?.displayName || "", away: a.team?.displayName || "", homeId: String(h.team?.id || ""), awayId: String(a.team?.id || ""), hs: parseInt(h.score, 10) || 0, as: parseInt(a.score, 10) || 0, ot: /OT/i.test(c.status?.type?.detail || ""), seasonType: e.season?.type ?? null, top, series: sr ? { summary: sr.summary || "", completed: !!sr.completed, total: sr.totalCompetitions || 7, wins: (sr.competitors || []).map((x) => ({ id: String(x.id), wins: Number(x.wins) || 0 })) } : null };
+    return { id: String(e.id), date: e.date || "", st: e.status?.type?.state || c.status?.type?.state || "", stName: e.status?.type?.name || c.status?.type?.name || "", stDetail: e.status?.type?.detail || c.status?.type?.detail || "", home: h.team?.displayName || "", away: a.team?.displayName || "", homeId: String(h.team?.id || ""), awayId: String(a.team?.id || ""), hs: parseInt(h.score, 10) || 0, as: parseInt(a.score, 10) || 0, ot: /OT/i.test(c.status?.type?.detail || ""), seasonType: e.season?.type ?? null, top, topDropped: dropped.length ? dropped : null, series: sr ? { summary: sr.summary || "", completed: !!sr.completed, total: sr.totalCompetitions || 7, wins: (sr.competitors || []).map((x) => ({ id: String(x.id), wins: Number(x.wins) || 0 })) } : null };
   } catch { return null; }
 }
 async function nbaFetchDay(env, day) { // ESPN NBA scoreboard for one US date (YYYYMMDD); 60 s cache under nbasb:; never throws
@@ -5025,6 +5041,7 @@ async function nbaSummaryTick(env, opts = {}) { // 09:00 CET summary (08:00 UTC 
   try { claimedSum = await claimOnce(env, "nba:summary:" + usDay, 2 * 86400, "1"); } catch { claimedSum = false; }
   if (!claimedSum) { out.push({ day: usDay, phase, skip: "dup_summary" }); return out; }
   if (!(await dayCap(env, false))) { await unclaim(env, "nba:summary:" + usDay).catch(() => {}); out.push({ day: usDay, phase, skip: "cap" }); return out; }
+  for (const g of known) if (g.topDropped) { try { await guardLog(env, "nba_scorer_team_mismatch", `${g.home} vs ${g.away}: dropped scorer ${g.topDropped.map((x) => `${x.name} ${x.pts}`).join(", ")} (athlete team != game team)`, [usDay]); } catch {} } // 2026-11-26: one line per dropped scorer, post-time only
   const r = await nbaPost(env, caption, "summary", { lg: "NBA", games: known.length, day: usDay }, "nba-summary-" + usDay, false);
   if (!r.posted) { await capUndo(env); await unclaim(env, "nba:summary:" + usDay).catch(() => {}); out.push({ day: usDay, phase, skip: r.via || "publish_fail", caption }); return out; }
   out.push({ day: usDay, phase, posted: true, via: r.via, games: known.length, caption, image: r.image });
@@ -5059,6 +5076,7 @@ async function nbaGameTick(env, opts = {}) { // per-game FT trigger (Cup knockou
       try { claimed = await claimOnce(env, "nba:ft:" + g.id, 5 * 86400, "1"); } catch { claimed = false; }
       if (!claimed) { out.push({ ...base, skip: "dup" }); continue; }
       if (!(await dayCap(env, false))) { await unclaim(env, "nba:ft:" + g.id).catch(() => {}); out.push({ ...base, skip: "cap" }); continue; }
+      if (g.topDropped) { try { await guardLog(env, "nba_scorer_team_mismatch", `${g.home} vs ${g.away}: dropped scorer ${g.topDropped.map((x) => `${x.name} ${x.pts}`).join(", ")} (athlete team != game team)`, [d]); } catch {} } // 2026-11-26: post-time only
       const r = await nbaPost(env, caption, "match", { lg: NBA_PHASE_AR[phase] || "NBA", home: g.home, away: g.away, hs: g.hs, as: g.as }, g.id, false);
       if (!r.posted) { await capUndo(env); await unclaim(env, "nba:ft:" + g.id).catch(() => {}); out.push({ ...base, skip: r.via || "publish_fail", caption }); continue; }
       if (!g.series) { try { await nbaSeriesRecord(env, g); } catch {} } // KV-counted fallback only when ESPN gave no series
