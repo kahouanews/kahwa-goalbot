@@ -8,8 +8,8 @@
 // post showed 33'. Root cause: the mustCover HT branch (and FT branch,
 // and the feed path's scorersBlock) built the scorers list straight from
 // feed data and never consulted what was posted. Fix: postedGoalMinutes
-// reads the bot's own mcgoal: markers back from STATE and the HT/FT
-// composers (fmScorersFrom, scorersBlock, espnScorersFallback,
+// reads the bot's own per-match index (mcgoalidx:<fmId>) back from STATE
+// and the HT/FT composers (fmScorersFrom, scorersBlock, espnScorersFallback,
 // fotmobScorersByTeams) override feed minutes with posted minutes. The
 // lookup is deliberately EXACT (initial+surname): a surname-only rendering
 // ("Esposito" -> "eesposito") does NOT match the full-name marker
@@ -21,7 +21,7 @@
 // Item 4 — the duplicate "Brazilian Serie A" key in leagueAr is removed
 // (the second copy in the LG_EN-forms block); the mapping is unchanged.
 // Run: node test-ht-posted-minutes-2026-11-23.mjs
-import { fmScorersFrom, scorersBlock, postedGoalMinutes, guardText, leagueAr, mustCoverTick, mcGoalKey } from "./worker.js";
+import { fmScorersFrom, scorersBlock, postedGoalMinutes, mcGoalIdxAppend, guardText, leagueAr, mustCoverTick, mcGoalKey } from "./worker.js";
 
 let pass = 0, fail = 0;
 const check = (name, cond, extra = "") => { console.log((cond ? "PASS" : "FAIL") + " — " + name + (cond ? "" : " " + extra)); cond ? pass++ : fail++; };
@@ -38,21 +38,24 @@ function makeEnv(vars = {}) {
   return { KV_BUDGET: "false", ...vars, STATE, _store: store };
 }
 
-// ---------- (a) postedGoalMinutes: markers -> minutes ----------
+// ---------- (a) postedGoalMinutes: index entries -> minutes ----------
+// KV LIST FIX (2026-11-26): goals are seeded via mcGoalIdxAppend (the
+// per-match index), not via raw mcgoal: markers — the raw.list()
+// enumeration is gone.
 {
   const env = makeEnv();
-  await env.STATE.put("mcgoal:5749751:32:inter:fesposito", "1");
-  await env.STATE.put("mcgoal:5749751:35:atalanta:eelmas", "1");
-  await env.STATE.put("mcgoal:5749751:16:inter:fesposito", "1");
+  await mcGoalIdxAppend(env, "mcgoal:5749751:32:inter:fesposito", 86400);
+  await mcGoalIdxAppend(env, "mcgoal:5749751:35:atalanta:eelmas", 86400);
+  await mcGoalIdxAppend(env, "mcgoal:5749751:16:inter:fesposito", 86400);
   await env.STATE.put("mcft:5749751", "1"); // not a goal marker — must be ignored
   await env.STATE.put("ev:ft:fm5749751", "1"); // not a goal marker — must be ignored
   const pm = await postedGoalMinutes(env, "5749751");
-  check("postedGoalMinutes parses the goal markers", pm.size === 2, JSON.stringify([...pm]));
+  check("postedGoalMinutes parses the index entries", pm.size === 2, JSON.stringify([...pm]));
   check("postedGoalMinutes keeps a brace as a list (16' + 32')", [...(pm.get("inter:fesposito") || [])].sort().join(",") === "16,32", JSON.stringify(pm.get("inter:fesposito")));
   check("postedGoalMinutes maps atalanta:eelmas -> [35]", JSON.stringify(pm.get("atalanta:eelmas")) === JSON.stringify(["35"]), JSON.stringify(pm.get("atalanta:eelmas")));
   check("postedGoalMinutes ignores mcft:/ev: keys", !pm.has("mcft:5749751") && ![...pm.keys()].some((k) => k.includes("ev:")), JSON.stringify([...pm.keys()]));
   const empty = await postedGoalMinutes(makeEnv(), "5749751");
-  check("postedGoalMinutes is empty with no markers", empty.size === 0, JSON.stringify([...empty]));
+  check("postedGoalMinutes is empty with no index", empty.size === 0, JSON.stringify([...empty]));
   const noList = await postedGoalMinutes({ STATE: { get: async () => null, put: async () => {} } }, "5749751");
   check("postedGoalMinutes fails open when STATE has no list()", noList.size === 0, JSON.stringify([...noList]));
 }

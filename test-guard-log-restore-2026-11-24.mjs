@@ -117,6 +117,16 @@ function makeDo() {
       }
       return { ok: true, results };
     }
+    if (b.op === "kc_idxappend") { // KV LIST FIX (2026-11-26): mirror of worker.js kcHandle kc_idxappend (mock DOs must model the op, or appends silently vanish)
+      const k = K(b.k), e = st.get(k); let arr = [];
+      try { const p = e && !e.tomb && e.v ? JSON.parse(e.v) : []; if (Array.isArray(p)) arr = p; } catch {}
+      const rec = b.rec || {};
+      if (typeof rec.m !== "string" || typeof rec.t !== "string" || typeof rec.p !== "string") return { ok: false };
+      const key = rec.m + "|" + rec.t + "|" + rec.p;
+      if (!arr.some((r) => Array.isArray(r) && r.length >= 3 && (r[0] + "|" + r[1] + "|" + r[2]) === key)) arr.push([rec.m, rec.t, rec.p]);
+      st.set(k, { v: JSON.stringify(arr), e: now() + (b.ttl || 86400) * 1000 });
+      return { ok: true, n: arr.length };
+    }
     if (b.op === "kc_del") { st.set(K(b.k), { tomb: 1, e: now() + 30 * 864e5 }); return { ok: true }; }
     if (b.op === "kc_stats") {
       return { ok: true, day: new Date().toISOString().slice(0, 10), r: 0, w: 0, d: 0, err: 0, q: 0, lvl: 0, tot: { r: 0, w: 0, d: 0, l: 0 }, pct: { r: 0, w: 0, d: 0, l: 0, q: 0 }, reserve: { r: 0, w: 0, d: 0, l: 0 } };
@@ -341,10 +351,11 @@ let case1 = null;
 // returned [] and the retraction never fired, however many phases ran. The
 // sadd test proved the retraction only with a RAW env (direct mustCoverTick
 // call, no wrapper), where the marker and the list live in the same store.
-// FIX: mcPublish + feedGoalMark dual-write the marker to raw KV via rawMark
-// (same key + TTL; the DO copy stays the truth), so the list finds it.
-// postedGoalMinutes (L4654) has the same raw.list() shape and is fixed by
-// the same dual-write.
+// FIX (KV LIST FIX 2026-11-26): mcPublish + feedGoalMark append the goal to
+// the per-match index mcgoalidx:<fmId> via the DO (kc_idxappend, atomic),
+// and mcRetractCheck/postedGoalMinutes read it with one GET — the
+// raw.list() enumeration is gone. The DO copy of the marker stays the
+// truth (exactly-once is DO-guarded by kc_claim).
 const AFC = "afc.goalbot.dev";
 const ymdOf = (d) => d.toISOString().slice(0, 10).replace(/-/g, "");
 const iso = (minsAgo) => new Date(Date.now() - minsAgo * 60000).toISOString();
@@ -451,7 +462,7 @@ const CASE5_VARS = { ...TICK_VARS, KV_BUDGET: "false", BUFFER_ON: "true", BUFFER
     await driveTick(t.env, 16);
     const whats = doGuardWhats(t._st);
     const lines = doGuardLines(t._st);
-    console.log("5D: posted this scenario:", posted5.length - mark0, "| DO guard whats:", JSON.stringify(whats), "| raw mcgoal: keys:", JSON.stringify([...t.store.keys()].filter((k) => k.startsWith("mcgoal:"))));
+    console.log("5D: posted this scenario:", posted5.length - mark0, "| DO guard whats:", JSON.stringify(whats), "| DO index:", JSON.stringify([...t._st.keys()].filter((k) => k.startsWith("kc:mcgoalidx:"))));
     check("5d: late_goal_recovery lands via the scheduled tick (Benzema 22' recovery)", whats.includes("late_goal_recovery"), JSON.stringify(whats));
     check("5e: goal_retracted lands via the scheduled tick (35' correction)", whats.includes("goal_retracted"), JSON.stringify(whats) + " | retracted lines: " + JSON.stringify(lines.filter((e) => e.what === "goal_retracted")));
   }
