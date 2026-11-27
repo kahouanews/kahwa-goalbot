@@ -310,7 +310,7 @@ console.log("== F. source-level ==");
   check("F7 tick lock claimed (tick:lock, 180s)", src.includes('claimOnce(env, "tick:lock", 180, "tick")'));
   check("F8 tick_overlap logged", src.includes('"tick_overlap"'));
   check("F9 tick lock released in finally", src.includes('.finally(() => unclaim(env, "tick:lock")'));
-  check("F10 claimMinKeys takes a ttl param", src.includes("async function claimMinKeys(env, kind, ar, actor, ttl = 30 * 60)"));
+  check("F10 claimMinKeys takes a ttl param", src.includes("async function claimMinKeys(env, kind, ar, actor, ttl = 30 * 60, score = \"\")")); // 2026-11-27 (audit E1): + optional score param (score-aware scorer keys)
   check("F11 run__0 goal ev: uses 6h TTL via evClaimTtl", src.includes('claimOnce(env, evK, evClaimTtl(kind)'));
   check("F12 mcPublish goal evK2 uses 6h TTL via evClaimTtl", src.includes('claimOnce(env, evK2, evClaimTtl(kind)'));
   check("F13 mcPublish releases claimKey when evK2 fails", src.includes('if (!(await claimOnce(env, evK2, evClaimTtl(kind), "mustcover"))) { await capUndo(env); await unclaim(env, claimKey); return false; }'));
