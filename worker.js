@@ -76,7 +76,7 @@ const TEAMS_EXTRA = {"1. FC Heidenheim":"هايدنهايم","1. FC Köln":"كو
 // Order: exact dict -> normalized alias index (accents, punctuation, FC/CF/AFC..., St/Saint, Women/U21) -> KV verified cache (t3:/p3:)
 // -> English Wikipedia Arabic langlink -> Wikidata Arabic label -> Arabic Wikipedia search (phonetic check) -> Gemini press spelling (phonetic check)
 // -> careful phonetic transliteration (last resort, not cached, logged to KV rev:names). Google-translate meanings are never used for names.
-const NM_DROP = new Set(["fc", "cf", "afc", "sfc", "sc", "ac", "as", "ssc", "cd", "ud", "club", "de", "del", "calcio", "football", "futbol", "foot", "the", "and", "fk", "sk", "bk", "ec", "se", "cr", "1907", "estac", "fa", "kv", "vfb", "tsv", "fsv", "vfl", "spvgg", "sv", "1899", "hnk", "nk", "kaa", "tsg", "tc", "aif"]); // 2026-11-26 (pre-flight, Thu 26 Nov UEL/UECL): seven more suffix tokens of the same Sabah/KV class, each fixing a predicted 26 Nov crest miss — "1899" (feed "1899 Hoffenheim" == ESPN "TSG Hoffenheim" == FotMob "Hoffenheim"), "hnk" (feed "HNK Hajduk Split" == "Hajduk Split"), "nk" (FotMob/ESPN "NK Celje" == feed "Celje"), "kaa" (ESPN "KAA Gent" == FotMob "Gent"), "tsg" (ESPN "TSG Hoffenheim"), "tc" (feed "Ferencvarosi TC" == FotMob "Ferencváros", then alias), "aif" (feed/ESPN "Mjällby AIF" == FotMob "Mjällby"). No-collision proof over the 1,084-name known list (TEAMS + TEAMS_EXTRA): each token adds ZERO new key collisions (test-preflight-crests-2026-11-26.mjs §2). // 2026-11-20 RADICAL (Troyes FT): "ESTAC Troyes" == "Troyes" — the feed and FotMob spell the same club differently, and every teamKey comparison (dedupe, verify, crest) must agree // "and" 2026-11-15: "Bosnia and Herzegovina" == "Bosnia-Herzegovina" — one team; filler word, like "the" + "foot" (2026-11-14) // "fa" 2026-11-25 (Sabah FA/FK double KO): the Bluesky actor spells the club "Sabah FA", ESPN/FotMob spell it "Sabah FK" — "fa" was the one suffix NM_DROP missed, so the shared KO key split ("sabah fa" vs "sabah") and both paths posted. "FA" is the same class as "FK"/"FC": an organisation suffix, never identity. // "kv" 2026-11-25 (Club Brugge KV crestless, Liverpool 0-3 Brugge): the feed spells it "Club Brugge KV" but ESPN/FotMob spell it "Club Brugge" — same Sabah class, "kv" was the missing suffix, so teamKey was "brugge kv" and every crest arm missed (ESPN key + Arabic arm + FotMob bundle). // "vfb"/"tsv"/"fsv"/"vfl"/"spvgg"/"sv" 2026-11-25 (same class, German legal forms): FotMob/ESPN spell "VfB Stuttgart", "VfL Wolfsburg", "FSV Mainz 05", "TSV 1860 Munich", "SpVgg Greuther Fürth", "SV Werder Bremen", "Hamburger SV" — without these the FotMob bundle scan misses exactly like Stuttgart did. No-collision proof over the 1,084-name known list (TEAMS + TEAMS_EXTRA): each token adds ZERO new key collisions (the single "temouchent" collision is pre-existing, unrelated — "CR Témouchent" vs "Témouchent", two Arabic spellings of one town). "nv" evaluated and NOT added: no club in the known list or in FotMob/ESPN spellings uses it as a legal-form token (Dutch company suffix, not a club suffix in these feeds) — no proven need, so it stays out.
+const NM_DROP = new Set(["fc", "cf", "afc", "sfc", "sc", "ac", "as", "ssc", "cd", "ud", "club", "de", "del", "calcio", "football", "futbol", "foot", "the", "and", "fk", "sk", "bk", "ec", "se", "cr", "1907", "estac", "fa", "kv", "vfb", "tsv", "fsv", "vfl", "spvgg", "sv", "1899", "hnk", "nk", "kaa", "tsg", "tc", "aif", "cp"]); // 2026-11-27 (P2-8): "cp" added — ESPN "Sporting CP" == FotMob "Sporting" (t2EspnDone corroboration was silently disabled for that pair). No-collision proof over the 1,174-name known list (TEAMS + TEAMS_EXTRA, test-preflight-crests §2 pattern): exactly the 1 pre-existing collision ("temouchent"), ZERO new; "sporting" maps to exactly one Arabic value ("سبورتينغ لشبونة"); the only pool names carrying a "cp" token are "Sporting CP" itself. // 2026-11-26 (pre-flight, Thu 26 Nov UEL/UECL): seven more suffix tokens of the same Sabah/KV class, each fixing a predicted 26 Nov crest miss — "1899" (feed "1899 Hoffenheim" == ESPN "TSG Hoffenheim" == FotMob "Hoffenheim"), "hnk" (feed "HNK Hajduk Split" == "Hajduk Split"), "nk" (FotMob/ESPN "NK Celje" == feed "Celje"), "kaa" (ESPN "KAA Gent" == FotMob "Gent"), "tsg" (ESPN "TSG Hoffenheim"), "tc" (feed "Ferencvarosi TC" == FotMob "Ferencváros", then alias), "aif" (feed/ESPN "Mjällby AIF" == FotMob "Mjällby"). No-collision proof over the 1,084-name known list (TEAMS + TEAMS_EXTRA): each token adds ZERO new key collisions (test-preflight-crests-2026-11-26.mjs §2). // 2026-11-20 RADICAL (Troyes FT): "ESTAC Troyes" == "Troyes" — the feed and FotMob spell the same club differently, and every teamKey comparison (dedupe, verify, crest) must agree // "and" 2026-11-15: "Bosnia and Herzegovina" == "Bosnia-Herzegovina" — one team; filler word, like "the" + "foot" (2026-11-14) // "fa" 2026-11-25 (Sabah FA/FK double KO): the Bluesky actor spells the club "Sabah FA", ESPN/FotMob spell it "Sabah FK" — "fa" was the one suffix NM_DROP missed, so the shared KO key split ("sabah fa" vs "sabah") and both paths posted. "FA" is the same class as "FK"/"FC": an organisation suffix, never identity. // "kv" 2026-11-25 (Club Brugge KV crestless, Liverpool 0-3 Brugge): the feed spells it "Club Brugge KV" but ESPN/FotMob spell it "Club Brugge" — same Sabah class, "kv" was the missing suffix, so teamKey was "brugge kv" and every crest arm missed (ESPN key + Arabic arm + FotMob bundle). // "vfb"/"tsv"/"fsv"/"vfl"/"spvgg"/"sv" 2026-11-25 (same class, German legal forms): FotMob/ESPN spell "VfB Stuttgart", "VfL Wolfsburg", "FSV Mainz 05", "TSV 1860 Munich", "SpVgg Greuther Fürth", "SV Werder Bremen", "Hamburger SV" — without these the FotMob bundle scan misses exactly like Stuttgart did. No-collision proof over the 1,084-name known list (TEAMS + TEAMS_EXTRA): each token adds ZERO new key collisions (the single "temouchent" collision is pre-existing, unrelated — "CR Témouchent" vs "Témouchent", two Arabic spellings of one town). "nv" evaluated and NOT added: no club in the known list or in FotMob/ESPN spellings uses it as a legal-form token (Dutch company suffix, not a club suffix in these feeds) — no proven need, so it stays out.
 const NM_W = new Set(["women", "woman", "w", "wfc", "femenino", "feminin", "feminine", "femminile", "frauen", "ladies", "fem"]);
 const nmBase = (s) => String(s || "").replace(/ø/g, "o").replace(/Ø/g, "O").replace(/æ/g, "ae").replace(/Æ/g, "Ae").replace(/ß/g, "ss").replace(/[łŁ]/g, "l").replace(/[đĐ]/g, "d").replace(/ı/g, "i").replace(/œ/g, "oe")
   .normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
@@ -1714,6 +1714,7 @@ const COVERED_LG_PROBES = [
   ["uefa.nations", "UEFA Nations League", "INT"],
   ["caf.champions", "CAF Champions League", "INT"],
   ["caf.confed", "CAF Confederation Cup", "INT"],
+  ["caf.confed", "CAF Confed Cup", "INT"], // P1-4 (2026-11-27): FotMob's LIVE bundle spelling ("CAF Confed Cup - B", group split) — the Confederation probe above covers the long form; this one locks the live short form.
   ["caf.nations", "Africa Cup of Nations", "INT"],
   ["caf.nations_qual", "Africa Cup of Nations Qualification", "INT"],
   ["afc.champions", "AFC Champions League Elite", "INT"],
@@ -2200,7 +2201,7 @@ const CARD_COMP_F = 0.9; // 2026-11-21 item 56a (§9 comp-line fix, Momo's order
 // seeded (FM_BADGE_SEED, 84 clubs) + harvested from day bundles into KV (fmid:<teamKey>, 30 d).
 const CREST_LG = { "epl.goalbot.dev": ["eng.1", "eng.2"], "laliga.goalbot.dev": ["esp.1", "esp.2"], "seriea.goalbot.dev": ["ita.1", "ita.2"], "bundesliga.goalbot.dev": ["ger.1", "ger.2"], "ligue1.goalbot.dev": ["fra.1", "fra.2"], // 2nd divisions 2026-11-14: cup matches bring 2nd-tier clubs (Clermont Foot, Ligue 2 — crest-miss 2026-11-14)
   "ucl.goalbot.dev": ["uefa.champions", "uefa.europa", "uefa.europa.conf"], "caf.goalbot.dev": ["caf.champions", "caf.confed"], "brasil.goalbot.dev": ["bra.1"] };
-const CREST_ALL = ["uefa.champions", "eng.1", "esp.1", "ita.1", "ger.1", "fra.1", "uefa.europa", "arg.1", "bra.1", "caf.champions", "caf.confed", "afc.champions", "uefa.europa.conf"]; // 2026-11-26 (pre-flight): uefa.europa.conf added — restores the UECL ESPN arm on kickoffTick (actor espn, own lists EMPTY), so all 8 MEDIUM UECL KO spellings resolve instead of posting crestless; koGatePass still "small" for every UECL pairing (test §7), so no new posts // 2026-11-24: afc.champions added (AFC CL Elite) // 2026-11-20 (universal crests): bra.1 + CAF added — ESPN works for them (probed 200) but the old slice(0,2) never reached them
+const CREST_ALL = ["uefa.champions", "eng.1", "esp.1", "ita.1", "ger.1", "fra.1", "uefa.europa", "arg.1", "bra.1", "caf.champions", "caf.confed", "afc.champions", "uefa.europa.conf"]; // 2026-11-26 (pre-flight): uefa.europa.conf added — crest prefetch ONLY for UECL (this list feeds crest arms, never kickoffTick/lineupRun, which iterate ESPN_LG — the old comment's claim of a kickoffTick arm was wrong; the real arm is the 2026-11-27 P1-3 ESPN_LG entry). koGatePass still "small" for every UECL pairing (test §7), so no new posts from crests alone // 2026-11-24: afc.champions added (AFC CL Elite) // 2026-11-20 (universal crests): bra.1 + CAF added — ESPN works for them (probed 200) but the old slice(0,2) never reached them
 // FotMob badge seed map — 84 clubs (Algeria Ligue 1, Saudi Pro League, Brazil Serie A, Argentina Liga Profesional)
 // Harvested 2026-11-20 from FotMob day bundles (17 days) + the Algeria league table.
 // Keys are teamKey() output; values are FotMob team ids for https://images.fotmob.com/image_resources/logo/teamlogo/{id}.png
@@ -5717,7 +5718,7 @@ const ESPN_LG = [
   { k: "alg", ar: "الرابطة المحترفة الأولى", src: "tsdb", dom: 1 }, { k: "caf.champions", ar: "دوري أبطال إفريقيا" }, { k: "caf.confed", ar: "كأس الكونفدرالية الإفريقية" }, { k: "caf.nations_qual", ar: "تصفيات كأس أمم إفريقيا" }, // owner 2026-11-14: lineups for the detailed AFCON-qualifier matches (Algeria-Togo etc.)
   { k: "eng.1", ar: "الدوري الإنجليزي", dom: 1 }, { k: "esp.1", ar: "الدوري الإسباني", dom: 1 }, { k: "ita.1", ar: "الدوري الإيطالي", dom: 1 },
   { k: "ger.1", ar: "الدوري الألماني", dom: 1 }, { k: "fra.1", ar: "الدوري الفرنسي", dom: 1 },
-  { k: "uefa.champions", ar: "دوري أبطال أوروبا" }, { k: "uefa.europa", ar: "الدوري الأوروبي" }, { k: "afc.champions", ar: "دوري أبطال آسيا للنخبة" },   { k: "uefa.nations", ar: "دوري الأمم الأوروبية" },
+  { k: "uefa.champions", ar: "دوري أبطال أوروبا" }, { k: "uefa.europa", ar: "الدوري الأوروبي" }, { k: "uefa.europa.conf", ar: "دوري المؤتمر الأوروبي" }, { k: "afc.champions", ar: "دوري أبطال آسيا للنخبة" },   { k: "uefa.nations", ar: "دوري الأمم الأوروبية" }, // P1-3 (2026-11-27): uefa.europa.conf added — NEWLY ENABLES UECL detector KOs + lineups on the big-team bar (same bar as UEL; koGatePass still "small" for every no-big-team UECL pairing). UECL goals/FTs/tables were already covered (fmLiveRecs/fmFinishedRecs via fmLgKey, T2_COMPS).
   { k: "sau.1", ar: "الدوري السعودي", src: "fotmob", dom: 1 },
   { k: "egy.1", ar: "الدوري المصري", src: "fotmob", dom: 1 }, // 2026-11-21 (Egypt wiring, Momo: both-big only): FotMob-only, ESPN dead, no actor — goals/FTs via fmLiveRecs + fmFinishedRecs, KOs via the FotMob loop in kickoffTick
   { k: "bra.1", ar: "الدوري البرازيلي", dom: 1 },
@@ -6542,7 +6543,8 @@ async function koPublish(env, ar, image, top, ev, kind = "ko", via = "detector")
 }
 function fmKoEvent(L, e) { // 2026-11-21 (Egypt wiring): map a fotmobDay event to the kickoffTick event shape (date ISO + lgName). Pure; null when the event has no teams or no KO time.
   if (!e || !e.home || !e.away || !e.ko) return null;
-  return { id: e.id, date: new Date(e.ko).toISOString(), st: e.st, stName: "", stDetail: "", home: e.home, away: e.away, lgName: LG_EN[L.k] || L.k };
+  // P2-7 (2026-11-27): a merely-old fixture (done only by fotmobDay's KO+3h heuristic) maps to a distinct "stale" state, not "post" — koDecide holds it (next: prev, unknown_state) so a >3h-delayed match can still fire its KO when it actually starts, instead of being terminal-parked.
+  return { id: e.id, date: new Date(e.ko).toISOString(), st: e.stale ? "stale" : e.st, stName: "", stDetail: "", home: e.home, away: e.away, lgName: LG_EN[L.k] || L.k };
 }
 async function kickoffTick(env, dry = false) { // poll today's popular matches, fire ONE kickoff post per match on the pre -> in flip; returns [{lg, id, home, away, ko, prev, state, why, ...}]
   const out = [];
@@ -8096,7 +8098,7 @@ async function lineupRun(env, dry = false) { // 2026-11-27 (P2-6): serialize vs 
 }
 async function lineupRun__0(env, dry = false) {
   const out = [], day = ymd(new Date());
-  for (const L of ESPN_LG.filter((x) => !x.src)) {
+  for (const L of ESPN_LG) { // P1-11 (2026-11-27): src leagues included (sau.1/egy.1 fotmob, alg tsdb) — they got KOs, goals and FTs but NEVER a lineup post (the old !x.src filter), with no trace. The both-big koGatePass below still gates them (saudi/egypt/algeria branches), so only big ties post.
     const ev = await espnEvents(env, L.k, day);
     for (const e of ev) {
       const mins = (Date.parse(e.date) - Date.now()) / 60000;
@@ -8107,18 +8109,34 @@ async function lineupRun__0(env, dry = false) {
       if (luGate === "argentina") { try { const evW = { home: e.home || "", away: e.away || "", lgName: luLg, stage: e.stage || "" }; if (await koArgPlayoff(env, evW)) luGate = koGatePass({ ...evW, isPlayoff: true }, luLg); } catch {} }
       if (luGate) { out.push({ kind: "lineup_skip", home: e.home, away: e.away, lg: luLg, fmId: e.id, skip: "gated" }); continue; } // 2026-11-26 (lineup radical fix): was a silent continue — a gated tie left no trace
       if (!dry && (await env.STATE.get("lu:" + e.id))) { out.push({ kind: "lineup_skip", home: e.home, away: e.away, lg: luLg, fmId: e.id, skip: "dup" }); continue; } // P2-16: the already-posted dup guard was silent — label it a dup, not a miss
-      const eid = String(e.id).startsWith("fm") ? await espnIdFor(env, L.k, day, e.home, e.away) : e.id; // FotMob-first (2026-11-16): lineups come from the ESPN summary FIRST, FotMob lineups if ESPN has no XI (2026-11-16 fallback) — resolve the ESPN event id on demand
-      if (!eid) { out.push({ kind: "lineup_skip", home: e.home, away: e.away, lg: luLg, fmId: e.id, skip: "no_eid" }); continue; } // 2026-11-26 (lineup radical fix): was a silent continue
-      let j; try { j = await (await fetch(`https://site.api.espn.com/apis/site/v2/sports/soccer/${L.k}/summary?event=${eid}`, EH)).json(); } catch { out.push({ kind: "lineup_skip", home: e.home, away: e.away, lg: luLg, fmId: e.id, skip: "espn_fetch" }); continue; } // 2026-11-26 (lineup radical fix): was a silent continue
-      let ro = (j.rosters || []).map((r) => ({ team: r.team?.displayName, home: r.homeAway === "home", f: r.formation, xi: (r.roster || []).filter((p) => p.starter).map((p) => ({ n: p.athlete?.displayName, j: p.jersey, pos: (p.athlete?.position || {}).abbreviation || "" })) }));
-      let fromEspn = ro.length === 2 && ro.every((r) => r.xi.length === 11);
-      if (!fromEspn) { // 2026-11-16 (radical, Somalia-Ghana + Sudan-Senegal): ESPN's summary carries NO XI in the pre-match window for CAF qualifiers — the lineup was skipped entirely. FotMob HAS the full XI (11 starters + formation + coach). Fall back to it instead of skipping.
-        ro = [];
+      // P1-11 (2026-11-27): the FotMob XI path, shared by the src leagues and by any fm-sourced event whose ESPN id cannot be resolved. fmLineupsFrom accepts ONLY lineupType "standard" (the cross-check the ESPN path needs is built into it), and fmLineupsByTeams resolves by teams+date when the fm id is absent (alg/tsdb events carry a "t…" id, never an fm id).
+      const fmId0 = String(e.id).startsWith("fm") ? String(e.id).slice(2) : "";
+      const fmXi = async () => {
+        let r = [];
         try {
-          const fmId = String(e.id).startsWith("fm") ? String(e.id).slice(2) : "";
-          if (fmId) { const det = await fmDetails(env, fmId); ro = fmLineupsFrom(det); }
-          if (ro.length !== 2 || ro.some((r) => r.xi.length !== 11)) ro = await fmLineupsByTeams(env, e.home, e.away, ymd(new Date(e.date))); // 2026-11-17 v85 (Niger-Morocco): the fm-id fallback above NEVER fires for ESPN-sourced leagues (caf.nations_qual etc. — e.id is an ESPN id), so the line-up was skipped even though FotMob had the XI. Resolve the FotMob match by teams + date instead.
+          if (fmId0) { const det = await fmDetails(env, fmId0); r = fmLineupsFrom(det); }
+          if (r.length !== 2 || r.some((x) => x.xi.length !== 11)) r = await fmLineupsByTeams(env, e.home, e.away, ymd(new Date(e.date)));
         } catch {}
+        return r;
+      };
+      let eid = null, fromEspn = false, ro = [];
+      if (L.src) {
+        ro = await fmXi(); // src league (sau.1/egy.1 fotmob, alg tsdb): no ESPN summary exists for these — FotMob XI directly, never the no_eid skip
+        eid = String(e.id);
+      } else {
+        eid = fmId0 ? await espnIdFor(env, L.k, day, e.home, e.away) : e.id; // FotMob-first (2026-11-16): lineups come from the ESPN summary FIRST, FotMob lineups if ESPN has no XI (2026-11-16 fallback) — resolve the ESPN event id on demand
+        if (!eid) {
+          if (!fmId0) { out.push({ kind: "lineup_skip", home: e.home, away: e.away, lg: luLg, fmId: e.id, skip: "no_eid" }); continue; } // 2026-11-26 (lineup radical fix): was a silent continue
+          ro = await fmXi(); // fm-sourced event, ESPN id unresolvable (no ESPN scoreboard for the league) — FotMob XI instead of failing on no_eid
+          eid = String(e.id);
+        } else {
+          let j; try { j = await (await fetch(`https://site.api.espn.com/apis/site/v2/sports/soccer/${L.k}/summary?event=${eid}`, EH)).json(); } catch { out.push({ kind: "lineup_skip", home: e.home, away: e.away, lg: luLg, fmId: e.id, skip: "espn_fetch" }); continue; } // 2026-11-26 (lineup radical fix): was a silent continue
+          ro = (j.rosters || []).map((r) => ({ team: r.team?.displayName, home: r.homeAway === "home", f: r.formation, xi: (r.roster || []).filter((p) => p.starter).map((p) => ({ n: p.athlete?.displayName, j: p.jersey, pos: (p.athlete?.position || {}).abbreviation || "" })) }));
+          fromEspn = ro.length === 2 && ro.every((r) => r.xi.length === 11);
+          if (!fromEspn) { // 2026-11-16 (radical, Somalia-Ghana + Sudan-Senegal): ESPN's summary carries NO XI in the pre-match window for CAF qualifiers — the lineup was skipped entirely. FotMob HAS the full XI (11 starters + formation + coach). Fall back to it instead of skipping.
+            ro = await fmXi();
+          }
+        }
       }
       if (ro.length !== 2 || ro.some((r) => r.xi.length !== 11)) { out.push({ kind: "lineup_skip", home: e.home, away: e.away, lg: luLg, fmId: e.id, skip: "no_xi" }); continue; } // 2026-11-26 (lineup radical fix): was a silent continue — the 26 Nov UEL miss left zero trace anywhere
       // 2026-11-26 (lineup radical fix): ESPN-path FotMob cross-check. ESPN carries no predicted flag, so a full ESPN XI before the official announcement may be predicted/stale — hold while FotMob positively says the XI is not official ("predicted" / "laststarting11"); post when FotMob says "standard" (confirmed) or cannot be resolved / has no XI ("unavailable", null — fail-open: the unavailable-names check below is the second net, and a FotMob outage must not kill lineups). FotMob-sourced XIs skip this — fmLineupsFrom already enforces standard-only.
@@ -8185,7 +8203,7 @@ async function lineupRun__0(env, dry = false) {
       if (!dry && topLu && out.length > n0) await env.STATE.put(luKey(ro[0].team, ro[1].team), "1", { expirationTtl: 6 * 3600 }); // -> its kickoff card is skipped
       if (!dry && topLu && out.length > n0 && env.ENABLED2 === "true") { try { await postStory(env, { kind: "lineup", big: true, until: Date.parse(e.date) + 10 * 60000 }, msg.split("\n")[0], out[out.length - 1].image); } catch {} }
       if (!dry && out.length > n0) await env.STATE.put("lu:" + e.id, "1", { expirationTtl: 172800 }); // 2026-11-16: only mark done when the post actually went out — a failed send2 must not block the retry (Greece-Serbia + Switzerland-Scotland lineups)
-      if (!dry && out.length > n0) await mcWrite(env, { day, espnId: String(eid), fmId: String(e.id).startsWith("fm") ? String(e.id).slice(2) : "", home: e.home, away: e.away, lg: L.k, lgAr: L.ar, ko: e.date }); // lineup posted = coverage promised (kickoff + goals + FT), even if the live list misses the match
+      if (!dry && out.length > n0) { let fmIdMc = fmId0; if (!fmIdMc && L.src) { try { const f = await fmFindMatch(env, { home: e.home, away: e.away }, L.k); if (f) fmIdMc = String(f); } catch {} } await mcWrite(env, { day, espnId: String(eid), fmId: fmIdMc, home: e.home, away: e.away, lg: L.k, lgAr: L.ar, ko: e.date }); } // lineup posted = coverage promised (kickoff + goals + FT), even if the live list misses the match — P1-11 (2026-11-27): an alg (tsdb) lineup carries no fm id in e.id, so resolve it for the record (mustCoverTick skips records with no fmId)
       if (!dry && out.length === n0) out.push({ kind: "lineup_skip", home: e.home, away: e.away, lg: luLg, fmId: e.id, skip: "cap" }); // 2026-11-26 (lineup radical fix): send2 dropped the post (daily cap) with no trace — after the marker logic on purpose, so this entry can never fake a post
       if (dry) continue; // P2-15 (audit 2026-11-27): a dry run previews EVERY lineup, not just the first — return only at the end of the loop
     }
@@ -8671,8 +8689,9 @@ const FM_LG = {
   "uefa.nations": ["UEFA Nations League", "INT"],
   "caf.nations_qual": ["Africa Cup of Nations Qualification", "INT"],
   "caf.nations": ["Africa Cup of Nations", "INT", "Africa Cup of Nations Qualification"],
-  "caf.champions": ["CAF Champions League", "INT"], "caf.confed": ["CAF Confed Cup", "INT"],
+  "caf.champions": ["CAF Champions League", "INT"], "caf.confed": ["CAF Confed Cup", "INT"], // P1-4 (2026-11-27): kept "CAF Confed Cup" — the audit's prescribed "CAF Confederation Cup" is NOT FotMob's live name (live bundle 26–27 Nov 2026: "CAF Confed Cup - B", group-stage split; the current entry already matches it via fmNameOk's " -" qualifier, verified 1 match 27 Nov). Renaming to "CAF Confederation Cup" would BREAK the working path. The real live gap was fmLgKey (no "CAF Confed Cup" branch) — fixed there.
   "afc.champions": ["AFC Champions League Elite", "INT"],
+  "bra.1": ["Série A", "BRA"], // P1-4 (2026-11-27): added — FotMob's live bundle names Brazil "Série A" (ccode BRA, verified live 26–27 Nov 2026, 1 match/day); the missing entry left fotmobEvents + fmKoCheck blind for Brazil. Accent + ccode keep it distinct from Italy's "Serie A"/ITA.
   "afc.asian.cup": ["AFC Asian Cup", "INT"], "fifa.worldq.caf": ["World Cup Qualification CAF", "INT"],
   "eng.fa": ["FA Cup", "ENG"], "eng.league_cup": ["EFL Cup", "ENG"], "esp.copa_del_rey": ["Copa del Rey", "ESP"],
   "ita.coppa_italia": ["Coppa Italia", "ITA"], "ger.dfb_pokal": ["DFB Pokal", "GER"],
@@ -8732,6 +8751,7 @@ function fmLgKey(name, ccode) { // v90: FotMob league name -> bot lg key ("" = n
   if (/Conference League/i.test(n) && ccode === "INT") return "uefa.europa.conf";
   if (/CAF Champions League/i.test(n)) return "caf.champions";
   if (/CAF Confederation Cup/i.test(n)) return "caf.confed";
+  if (/CAF Confed Cup/i.test(n)) return "caf.confed"; // P1-4 (2026-11-27): FotMob's LIVE bundle name is "CAF Confed Cup - B" (group-stage split, verified 26–27 Nov 2026) — the Confederation branch above never matched it, so fmLiveRecs/fmFinishedRecs were blind to every Confed Cup match. Both spellings map to caf.confed.
   if (/FIFA World Cup Qualification/i.test(n)) return "fifa.worldq";
   // 2026-11-20 (Egypt guard): FotMob's Egypt league is named bare "Premier League" (ccode EGY)
   // and its cup bare "Cup" — both MUST be caught before the eng.1 line, or round 9 (Mon 23 Nov)
@@ -8843,8 +8863,15 @@ async function fotmobDay(env, lg, ymd) { // -> t2Day-shaped events; [] when the 
     for (const mt of fmMatchLeagues(j, lg)) {
       const st = mt.status || {}, ko = Date.parse(st.utcTime || "");
       if (!ko || t2ymdDZ(ko) !== ymd || seen.has(mt.id)) continue; seen.add(mt.id);
-      const done = !!st.finished || (ko && Date.now() - ko > 3 * 3600000); // 2026-11-17: FotMob's day bundle serves a STALE pre-match status to Cloudflare Workers (finished:false 12h after FT) — a kickoff >3h ago is done regardless of the bundle's status field
-      out.push({ id: "fm" + mt.id, ko, st: done ? "post" : st.started ? "in" : "pre", done, name: st.reason?.long || "", teams: [], home: mt.home?.name || "", away: mt.away?.name || "" }); // home/away names: table2Tick stale check resolves them to ESPN ids (FotMob has no ESPN ids)
+      const reason = st.reason?.long || "";
+      // P1-1/P2-10 (2026-11-27): a postponed/cancelled/abandoned/suspended fixture is terminal but NOT done — the old KO+3h heuristic marked it done, which poisoned t2Stale (its teams never play, so the round sealed "espn-not-updated" forever). A match still live past 3h (extra time / penalties: started, not finished, ongoing) is not done either.
+      const cancelled = !!st.cancelled || /postpon|cancel|abandon|suspend/i.test(reason);
+      const liveNow = !!st.started && !st.finished && !!st.ongoing;
+      const oldKo = !!(ko && Date.now() - ko > 3 * 3600000);
+      const done = !cancelled && !liveNow && (!!st.finished || oldKo);
+      // P2-7 (2026-11-27): "done" is the TABLE signal (the stale-bundle heuristic: FotMob serves finished:false 12h after FT). The KICKOFF path must not terminal-park a merely-old, not-started fixture (a >3h-delayed FotMob-only match) — `stale` marks heuristic-only done-ness; fmKoEvent maps it to a distinct "stale" state that koDecide holds (next: prev) instead of parking.
+      const stale = done && !st.finished && oldKo;
+      out.push({ id: "fm" + mt.id, ko, st: cancelled ? "post" : done ? "post" : st.started ? "in" : "pre", done, stale, name: reason, teams: [], home: mt.home?.name || "", away: mt.away?.name || "" }); // home/away names: table2Tick stale check resolves them to ESPN ids (FotMob has no ESPN ids)
     }
   }
   return loaded ? out : null;
@@ -8856,7 +8883,10 @@ async function fotmobEvents(env, lg, dates) { // -> espnEvents-shaped events; []
     for (const mt of fmMatchLeagues(j, lg)) {
       const st = mt.status || {}, ko = Date.parse(st.utcTime || "");
       if (!ko || seen.has(mt.id)) continue; seen.add(mt.id);
-      out.push({ id: "fm" + mt.id, date: new Date(ko).toISOString(), st: st.finished ? "post" : st.started ? "in" : "pre", home: mt.home?.name || "", away: mt.away?.name || "", stage: mt.tournamentStage || "" }); // 2026-11-26: stage rides along so koGatePass can tell a league playoff (knockout) tie from the regular season
+      // P2-9 (2026-11-27): a cancelled/postponed fixture is terminal ("post"), not "pre" — the old mapping checked finished/started only, so a postponed tie entered the lineup window as pre-match (lineup report §9, still open). Mirrors fotmobCupDay's reason check.
+      const reason = st.reason?.long || "";
+      const cancelled = !!st.cancelled || /postpon|cancel|abandon|suspend/i.test(reason);
+      out.push({ id: "fm" + mt.id, date: new Date(ko).toISOString(), st: cancelled ? "post" : st.finished ? "post" : st.started ? "in" : "pre", home: mt.home?.name || "", away: mt.away?.name || "", stage: mt.tournamentStage || "" }); // 2026-11-26: stage rides along so koGatePass can tell a league playoff (knockout) tie from the regular season
     }
   }
   return loaded ? out : null;
@@ -9070,12 +9100,28 @@ const t2Terminal = (e) => e.done || /POSTPONED|CANCELED|CANCELLED|ABANDONED|SUSP
 // Standings-staleness check (was inline in table2Tick): true when ESPN's table has not yet
 // reflected today's finished games. Works with ESPN team ids (e.teams) OR, for FotMob-first
 // events (teams: []), with team names resolved through the table rows (T.rows carry r.en).
+// P2-12 (2026-11-27): a done match whose teams cannot be resolved to table rows
+// contributes NOTHING to the stale decision (a single unresolvable name must not veto
+// a round whose table demonstrably updated — the UECL C2a fixture proves it: Crystal
+// Palace–Real Sociedad finishes while the 12-row table has no such rows, and the round
+// still posts on the Salzburg movement). The names are surfaced instead: t2StaleUnresolved
+// for the tick out (bad=) and a guard log on the posting path. FAIL-CLOSED only where
+// there is zero verification signal at all: done matches exist but NONE resolved.
+function t2StaleUnresolved(doneT, T, snap) {
+  if (!snap) return [];
+  const byName = Object.fromEntries(T.rows.map((r) => [teamKey(r.en || "").k, r.id]));
+  const idsOf = (e) => (e.teams && e.teams.length ? e.teams : [byName[teamKey(e.home || "").k], byName[teamKey(e.away || "").k]].filter(Boolean));
+  return (doneT || []).filter((e) => !idsOf(e).length).map((e) => `${e.home || "?"}-${e.away || "?"}`);
+}
 function t2Stale(doneT, T, snap) {
   if (!snap) return false;
   const byId = Object.fromEntries(T.rows.map((r) => [r.id, r.P]));
   const byName = Object.fromEntries(T.rows.map((r) => [teamKey(r.en || "").k, r.id]));
   const idsOf = (e) => (e.teams && e.teams.length ? e.teams : [byName[teamKey(e.home || "").k], byName[teamKey(e.away || "").k]].filter(Boolean));
-  return doneT.some((e) => idsOf(e).some((id) => id && snap[id] != null && !(byId[id] > snap[id])));
+  let resolved = 0;
+  const stale = (doneT || []).some((e) => { const ids = idsOf(e); if (!ids.length) return false; resolved++; return ids.some((id) => id && snap[id] != null && !(byId[id] > snap[id])); });
+  if ((doneT || []).length && !resolved) return true; // zero verification signal — fail closed
+  return stale;
 }
 
 async function t2Standings(env, C) { // -> {rows, sig, psig, n} with clean Arabic names, or {err}
@@ -9092,7 +9138,14 @@ async function t2Standings(env, C) { // -> {rows, sig, psig, n} with clean Arabi
   for (const r of rows) { r.ar = T2_NAMES[r.id] || tr(r.en); if (/\{\{|[A-Za-z]/.test(r.ar)) need.push(r); }
   if (need.length) { // network chain (wiki/wikidata/Gemini) but never a bare transliteration on a table
     const { got, how } = await resolveNames(need.map((r) => "T" + r.en), env);
-    for (const r of need) { const a = got["T" + r.en]; if (!a || /[A-Za-z]/.test(a) || /translit/i.test(how?.["T" + r.en] || "")) return { err: "unverified name " + r.en }; r.ar = a; }
+    const bad = [];
+    for (const r of need) { const a = got["T" + r.en]; if (!a || /[A-Za-z]/.test(a) || /translit/i.test(how?.["T" + r.en] || "")) { bad.push(r); continue; } r.ar = a; }
+    // P2-11 (2026-11-27): degrade PER ROW instead of failing the whole 36-row table over the shared 5-name NM_BUDGET — the unresolvable row is dropped with a loud guard line naming it (and the budget left, so a budget exhaustion is distinguishable from a genuinely unresolvable name). Only a table left with <10 rows still fails wholesale.
+    if (bad.length) {
+      for (const r of bad) { try { await guardLog(env, "t2_unverified_name", `${r.en} — dropped from the ${C.lg} table (name unverified; NM_BUDGET left ${NM_BUDGET})`, [C.lg]); } catch {} }
+      rows = rows.filter((r) => !bad.includes(r));
+      if (rows.length < 10) return { err: "unverified name " + bad[0].en };
+    }
   }
   for (const r of rows) { const g = guardText(r.ar, true); if (g.block) return { err: "guard " + r.en }; r.ar = g.text; }
   const cnt = {}; rows.forEach((r) => (cnt[r.P] = (cnt[r.P] || 0) + 1));
@@ -9285,11 +9338,16 @@ async function t2EspnDone(env, lg, ymd) {
 // says it is completed. doneT keeps the OLD meaning (actually finished: e.done
 // or ESPN-completed) — a postponed/cancelled match is terminal but NOT done,
 // so the "at least one real result" gate (doneT.length) is unchanged.
+// P1-1 second net (2026-11-27): doneT also excludes a terminal-but-not-played
+// match BY NAME (postponed/cancelled/…) even if some producer set e.done —
+// unless ESPN corroborates it as completed (then it was played after all).
+const t2EspnKey = (e) => teamKey(e.home || "").k + "|" + teamKey(e.away || "").k;
+const t2NotPlayed = (e) => /POSTPONED|CANCELED|CANCELLED|ABANDONED|SUSPENDED/i.test(e.name || "");
 function t2RoundOver(evT, espnDone) {
-  const espnOk = (e) => !!(espnDone && espnDone.has(teamKey(e.home || "").k + "|" + teamKey(e.away || "").k));
+  const espnOk = (e) => !!(espnDone && espnDone.has(t2EspnKey(e)));
   const isTerm = (e) => t2Terminal(e) || espnOk(e);
   const list = evT || [];
-  return { allT: !!list.length && list.every(isTerm), doneT: list.filter((e) => e.done || espnOk(e)), live: list.filter((e) => !isTerm(e)) };
+  return { allT: !!list.length && list.every(isTerm), doneT: list.filter((e) => espnOk(e) || (e.done && !t2NotPlayed(e))), live: list.filter((e) => !isTerm(e)) };
 }
 
 // Pure: one guard-log line for a table2Tick outcome (the scheduled slot used
@@ -9301,7 +9359,7 @@ function t2TickSummary(out) {
   return out.map((e) => {
     const k = e.lg || e.id || e.key || "?";
     const r = e.skip || e.wait || (e.posted ? "posted" : "") || (e.kind ? e.kind : "") || (e.albumDrain ? "albumDrain" : "") || (e.formMismatch ? "formMismatch" : "");
-    return k + ":" + (r || "?") + (e.live ? " live=" + e.live : "") + (e.bad ? " bad=" + e.bad.join(",") : "");
+    return k + ":" + (r || "?") + (e.live ? " live=" + e.live : "") + (e.bad ? " bad=" + e.bad.join(",") : "") + (e.corr ? " corr=" + e.corr : ""); // P2-8 (2026-11-27): corr= carries the ESPN corroboration hit/miss for the tick
   }).join(" | ").slice(0, 800);
 }
 
@@ -9322,8 +9380,10 @@ async function table2Tick(env, o = {}) {
       if (evT.some((e) => e.ko <= now && !t2Terminal(e))) { try { espnDone = await t2EspnDone(env, C.lg, today); } catch { espnDone = null; } }
       const hist = JSON.parse((await env.STATE.get(`t2hist:${C.lg}`)) || "[]"), last = hist[0];
       const { allT, doneT, live } = t2RoundOver(evT, espnDone);
+      // P2-8 (2026-11-27): log the ESPN corroboration hit/miss for this tick — a silent name-mismatch (FotMob/ESPN spelling drift) used to disable the PR #55 fix with no trace. "corr=h/t" + the missed pairs, rendered by t2TickSummary.
+      if (espnDone) { const pend = evT.filter((e) => e.ko <= now && !t2Terminal(e)); const miss = pend.filter((e) => !espnDone.has(t2EspnKey(e))); out.push({ lg: C.lg, kind: "espn-corr", corr: `${pend.length - miss.length}/${pend.length}` + (miss.length ? " miss=" + miss.map((e) => `${e.home || "?"}-${e.away || "?"}`).join(",") : "") }); }
       if (evT.length && allT && doneT.length) { // today's matches are over
-        const dayKey = `t2day:${C.lg}:${today}`; if (await env.STATE.get(dayKey)) continue;
+        const dayKey = `t2day:${C.lg}:${today}`; if (await env.STATE.get(dayKey)) { out.push({ lg: C.lg, skip: "day-sealed" }); continue; } // P2-14 (2026-11-27): the sealed-day skip leaves a trace (was a silent continue — the tick log could not tell "sealed, correct" from "never evaluated")
         const evN = await t2Day(env, C.lg, tom, 10800); if (!evN) { out.push({ lg: C.lg, skip: "t2day null (tomorrow)" }); continue; }
         const lastKO = Math.max(...doneT.map((e) => e.ko));
         if (now - lastKO > 14 * 3600000) { if (!dry || o.sim) await env.STATE.put(dayKey, "stale", { expirationTtl: 172800 }); out.push({ lg: C.lg, skip: "stale (>14h after last kickoff), not posted" }); continue; }
@@ -9339,13 +9399,16 @@ async function table2Tick(env, o = {}) {
         if (!roundEnds && (C.uefa || env.TABLE_MIDROUND === "false" || doneT.length < 4)) { if (!dry || o.sim) await env.STATE.put(dayKey, "midround-skip", { expirationTtl: 172800 }); out.push({ lg: C.lg, skip: "midround-skip" }); continue; }
         const T = await t2Standings(env, C); if (T.err) { out.push({ lg: C.lg, skip: T.err }); continue; } // P0-6 (2026-11-27): NEVER seal on a transient standings error ("standings fetch" / "no table" / "unverified name" are all retryable) — the next tick retries, same as the t2day-null branch above; sealing here killed the round table for 48h on one failed ESPN fetch
         if (snap) { const stale = t2Stale(doneT, T, snap); // snap read above (settle decision) — reused, not re-read
-          if (stale) { if (now - seen > 3 * 3600000) { if (!dry || o.sim) await env.STATE.put(dayKey, "espn-not-updated", { expirationTtl: 172800 }); out.push({ lg: C.lg, skip: "ESPN table never reflected today's games" }); } else out.push({ lg: C.lg, wait: "espn-table-stale" }); continue; } }
+          // P2-12 (2026-11-27): name unresolvable done-matches in the wait/skip entry (bad=) so the gap is visible and fixable (T2_NAMES / alias), not a silent 3h wait; on the posting path guard-log them once per round (the stale path already surfaces them in the out entry the slot logs).
+          const unres = t2StaleUnresolved(doneT, T, snap);
+          if (!stale && unres.length) { try { await guardLog(env, "t2_unresolved_done", `${unres.join("; ")} — done match(es) not in the ${C.lg} table (name unresolvable; the table's movement was verified on the other done matches)`, [C.lg]); } catch {} }
+          if (stale) { if (now - seen > 3 * 3600000) { if (!dry || o.sim) await env.STATE.put(dayKey, "espn-not-updated", { expirationTtl: 172800 }); out.push({ lg: C.lg, skip: "ESPN table never reflected today's games", ...(unres.length ? { bad: unres } : {}) }); } else out.push({ lg: C.lg, wait: "espn-table-stale", ...(unres.length ? { bad: unres } : {}) }); continue; } }
         if (hist.some((h) => h.sig === T.sig)) { if (!dry || o.sim) await env.STATE.put(dayKey, "same-sig", { expirationTtl: 172800 }); out.push({ lg: C.lg, skip: "same-sig" }); continue; } // never an identical repost
         let kind = roundEnds ? "round" : "prov";
         if (kind === "prov" && hist.some((h) => h.n === T.n && (h.kind === "prov" || h.kind === "round"))) { if (!dry || o.sim) await env.STATE.put(dayKey, "prov-done", { expirationTtl: 172800 }); out.push({ lg: C.lg, skip: "prov-done" }); continue; }
         if (kind === "round" && hist.some((h) => h.n === T.n && h.kind === "round")) kind = "update"; // rearranged match after that round was already posted
         let F = { fetched: 0, bad: [] };
-        if (!C.uefa && !o.sim) { F = await t2Form(env, C, T, { max: 8 }); if (F.bad.length && now - seen < 2 * 3600000) { out.push({ lg: C.lg, wait: "form not complete yet", bad: F.bad }); break; } } // next tick fetches the rest
+        if (!C.uefa && !o.sim) { F = await t2Form(env, C, T, { max: 8 }); if (F.bad.length && now - seen < 2 * 3600000) { out.push({ lg: C.lg, wait: "form not complete yet", bad: F.bad }); continue; } } // P1-9 (2026-11-27): CONTINUE, not break — the old break aborted the whole league loop, so one league's slow form data delayed EVERY later league's table by up to 2h (UECL is last in T2_COMPS). Only the form-blocked league waits.
         if (kind === "round" && env.ROUND_ALBUM !== "false" && !o.sim) { // table + scorers = ONE album post (daily calendar v1)
           // P0-7 (2026-11-27): seal ONLY on confirmed publish — t2RoundAlbum returns false on a banned caption, render error or send2 refusal (day cap); sealing before the call lost the round table for 48h on any of those
           if (await t2RoundAlbum(env, C, T, kind, dry, out, `${doneT.length} match(es) finished ${today}`, F, now)) {
@@ -9362,14 +9425,19 @@ async function table2Tick(env, o = {}) {
       }
       // no match today (or not started): data-only changes (deduction, ESPN correction) at most every 6 h
       if (evT.length && !allT) { out.push({ lg: C.lg, wait: "round-not-over", live: live.map((e) => `${e.home || "?"}-${e.away || "?"}`).join(", ") }); continue; }
-      if (!last || (await env.STATE.get(`t2chk:${C.lg}`))) continue;
+      // P2-14 (2026-11-27): every data-only-branch decision leaves an out entry, exactly as the main branch does (PR #55) — a banned-team table error here used to vanish with zero trace.
+      if (!last) { out.push({ lg: C.lg, skip: "data-no-history" }); continue; }
+      if (await env.STATE.get(`t2chk:${C.lg}`)) { out.push({ lg: C.lg, skip: "data-checked" }); continue; }
       if (!dry || o.sim) await env.STATE.put(`t2chk:${C.lg}`, "1", { expirationTtl: 6 * 3600 });
-      const T = await t2Standings(env, C); if (T.err || T.psig === last.psig || hist.some((h) => h.psig === T.psig)) continue;
+      const T = await t2Standings(env, C);
+      if (T.err) { out.push({ lg: C.lg, skip: T.err }); continue; }
+      if (T.psig === last.psig || hist.some((h) => h.psig === T.psig)) { out.push({ lg: C.lg, skip: "data-psig-unchanged" }); continue; }
       { const snap = JSON.parse((await env.STATE.get(`t2snap:${C.lg}`)) || "null"); // a change caused by games (played count moved) is never a "data" post: those belong to a match day (14 h rule)
-        if (!snap || T.rows.some((r) => snap[r.id] !== r.P)) continue; }
+        if (!snap) { out.push({ lg: C.lg, skip: "data-no-snap" }); continue; }
+        if (T.rows.some((r) => snap[r.id] !== r.P)) { out.push({ lg: C.lg, skip: "data-game-change" }); continue; } }
       const pend = JSON.parse((await env.STATE.get(`t2pend:${C.lg}`)) || "null");
-      if (!pend || pend.psig !== T.psig) { if (!dry || o.sim) await env.STATE.put(`t2pend:${C.lg}`, JSON.stringify({ psig: T.psig, t: now }), { expirationTtl: 86400 }); continue; } // must be seen twice
-      if (now - last.t < 12 * 3600000 && now - last.t > 8 * 3600000) continue; // cooldown window
+      if (!pend || pend.psig !== T.psig) { if (!dry || o.sim) await env.STATE.put(`t2pend:${C.lg}`, JSON.stringify({ psig: T.psig, t: now }), { expirationTtl: 86400 }); out.push({ lg: C.lg, wait: "data-pend" }); continue; } // must be seen twice
+      if (now - last.t < 12 * 3600000 && now - last.t > 8 * 3600000) { out.push({ lg: C.lg, wait: "data-cooldown" }); continue; } // cooldown window
       if (!C.uefa && !o.sim) await t2Form(env, C, T, { max: 8 });
       await t2Publish(env, C, T, now - last.t <= 8 * 3600000 ? "corr" : "data", dry, out, "table changed without a new match day", o.sim, now);
       if (!dry || o.sim) await env.STATE.delete(`t2pend:${C.lg}`);
@@ -10973,7 +11041,7 @@ async function fpReport(env) {
 
 export const setReach = (v) => { REACH_ON = !!v; };
 export const setAfViaRelay = (v) => { AF_VIA_RELAY = !!v; }; // test hook for the AF relay flip (2026-11-21) — live flip is the AF_VIA_RELAY const (flipped true 2026-11-23)
-export { tgNorm, tgChoose, tgRetag, tgSplit, tgIndex, tagsValidate, tagsSelftest, tagsLoad, tagsRoute, tagsState, tagsReset, tagsSet, TAGS_SEED, TG_LATIN_ALLOW, kvbReset, subReset, subCount, hasBait, reachClean, kvFlush, guardFlush, guardLog, foRecord, foEvaluate, kvCacheClear, KV_LIMITS, KV_GW_RESERVE, CAF_LG, CAF_LG_NAMES, CAF_LOGO_KEYS, CAF_OFFICIAL, cafEmbL, cafMarkL, cafLayerId, cxLogoL, xl, xurlBig, csz, CARD_AR_F, CARD_COMP_F, isTopTeam, isTopMatch, isPopTeam, topLine, popular, leagueAr, capUndo, fpPlan, fpMegaFrom, fpFlush, fpNote, fpDaily, fpReport, fpQuiet, fpAlign, fpIsNU, FP, TOP_RE, send2, publishAlbum, albDrain, albQueue, holdUntil, capAllowed, dayCap, threeClockOk, luKey, t2Publish, t2RoundAlbum, scorersCapture, dzHM, asList, crestFor, crestMatch, crestList, crestFotmob, fmBadgeId, FM_BADGE_SEED, FM_BADGE_ALIAS, cardCrests, nmReview, crestLayers, NAT_ISO, sha16, claimOnce, claimMany, unclaim, unclaimIf, unclaimAll, evKey, evClaimTtl, evGoalMinKey, evMinKey, minScorerKey, claimMinKeys, zernioFind, ytRun, fixturesRun, onThisDayRun, spHandle, spDecide, spFresh, postStory, storyDrain, ftStar, playerPk, ppLayers, portraitFor, getLastSc, SP, spDO, isBanned, uaeOk, uaeLive, wrapState, kcHandle, kvUsage, KV_ONLY, _setBanUae, run, bufferPost, bufferPost0, zernioPost, woopPost, shapelessPost, hermosoPost, classifyFbErr, pubHealth, cxSetBudget, cxFmCrest, cupsTick, cxCupJob, cxActive, cxGroupTick, cxRoundTick, cxFinalTick, cxFinalPost, cxRoundTies, cxMatchCard, cxMatchLayers, cxStandings, cxCards, cxGroupLayers, cxChain, cxNames, cxWikiBoxes, cxClinched, cxCrestPrep, cxPrep, cxComps, CX_GROUPS, CX_ROUNDS, CX_FINALS, CUPS_WIN, bracketRun, cupDay, cupRun, cupNote, cupSide, roundAr, table2Tick, standingsRun, stRoundGate, stTableSig, stPlayoffStage, stPlayoffKey, stPlayoffParseLeague, stZoneKey, t2Form, t2Standings, t2Layers, t2Render, t2Caption, t2EspnDone, t2RoundOver, t2TickSummary, T2_COMPS, TEAMS, TEAMS_EXTRA, NM_DROP, teamKey, playerKey, toArabic, HT_RESUME_LINE, resolve, resolveCheap, EMERALD_ON, emeraldCardUrl, VAR_CARD, varCardUrl, emeraldStatsCardUrl, emeraldFixtureCard, emeraldLineupLayers, emeraldLineupsUrl, emeraldEndroundCard, endroundZonesFromNotes, endroundPayload, endroundPayloadFromT2, endroundArNames, endroundForm, endroundCrest, t2LeagueGames, ENDROUND_RENDER_URL, ENDROUND_ZONES, ENDROUND_BASE, cardImageFor, xurlSplit, cardUrl, firstGoodImage, scorersBlock, goalInfo, espnScorersFallback, espnFinalCheck, fotmobScorersByTeams, verifyFeedGoal, verifyEspnGoal, espnPressMinute, feedGoalMark, verifyGoalDecide, goalScorerRewrite, verifyFtDecide, verifyFeedFt, verifyHtDecide, verifyFeedHt, verifyRedDecide, verifyPenDecide, verifyVarDecide, verifyFeedRed, verifyFeedPen, verifyFeedVar, redInfo, penInfo, varInfo, fmPlayerMatch, verifyFeedKo, verifyKoDecide, koDropKey, koDropMark, koDroppedFor, fixtureTruthDecide, fixtureTruth, koVerdict, mappingHealth, mappingHealthTick, COVERED_LG_PROBES, postFixtureRecord, phantomAudit, verifyAfGoal, afGoalDecide, afFindFixture, afLeagueForFm, afTeamMatch, afFetch, afFixtures, feedLeagueKey, fmFindMatch, fmClock, goalMin, fmMinStr, fmEventTime, parseScore, fmScorersFrom, tr, pl, teamLookup, playerLookup, guardText, guardImageUrl, translitName, phonOK, resolveNames, goodAr, NON_ARABIC_LETTERS, PLAYERS_AR, isBadScorer, tagify, bigTeam, coachOf, badCoachName, groupedLines, POSRANK, POSGRP_AR, koDtLine, espnStatsFor, fmStatsFrom, verifyFtStats, statsCardUrl, statsScorerLayout, fifaRankingFetch, fifaRankingFetchFifa, fifaRankingFetchWiki, fifaIsoDate, fotmobReferee, refereeLine, fmStartedSet, FM_LG, fmMatchLeagues, fmLgKey, fmLiveRecs, fmFinishedRecs, fmDetails, fmKoEvent, FM_FT_ONLY, fmBundleFinished, rankingCardUrl, rankingCaption, rankingTick, rankingSeed, uefaPotwParse, uefaPotwFetch, fmTotwSlot, fmTotwPick, fmTotwFromDetails, awardsRound, potwCaption, totwCaption, potwCardUrl, totwCardUrl, awardsTick, AWARDS_AR, fifaRowAr, fifaDateStr, kickoffTick, koDecide, koGatePass, koArgPlayoff, PLAYOFF_KO_MAX_AGE_MS, logTickSkips, lineupKoWatch, gateDropReason, koCaption, koFetchDay, t2Day, espnEvents, fotmobDay, fotmobEvents, koKey, koSharedKey, koFmKey, koPublish, fmLineupsFrom, fmLineupType, fmLineupsByTeams, fmUnavailableNames, lineupRun, mustCoverTick, mcPublish, mcGoalKey, mcRedKey, isRedCard, isSecondYellow, postedGoalMinutes, applyPostedMinutes, postedGoalKey, mcRetractCheck, mcGoalIdxAppend, mcGoalKeyParts, mcGoalScore, mcWrite, mcGet, mcDay, truthBlockKeyFm, truthBlockKeyPair, truthBlockWrite, isBlocked, trustGet, trustDec, trustBump, trustReset, TRUTH_BLOCK_TTL, TRUTH_TRUST_START, TRUTH_DROP_STATES, TRUTH_HOLD_STATES, concacafImportantNow, isSauDomestic, sauImportantMatch, isBraDomestic, braImportantMatch, isArgDomestic, argImportantMatch, isEgyDomestic, egyImportantMatch, isNewLeagueCup, isCupFinal, cupFinalRound, isEgyBig, isBraBig, isArgBig, isArgPlayoffRound, isAlgBig7, isSauBig, LG_EN, makeAccept, extractFbPostId, bumpOkDay, foPost, manualFtTick, manualRound, AMPUTEE_WC, NBA_AR, NBA_CARD_SUMMARY, NBA_CARD_MATCH, nbaFetchDay, nbaPhase, nbaSummaryTick, nbaGameTick, nbaCardUrl, nbaParseEvent, nbaSummaryCaption, nbaGameCaption, nbaSeriesLine, cleanTeamAr, LR, feedJob, feedSplitTick, feedSelfUrl, feedCallSelf, feedHasTransport, feedWatchdogStale, feedAuthOk, FEED_SPLIT_STALE_MS, FEED_SPLIT_TIMEOUT_MS, d1On, d1ClaimOne, d1ClaimMany, d1MarkGoal, d1MarkClaim, d1Unclaim, d1BlockDelete, d1BlockHas, d1ClaimGet, d1PostedTriples, d1PostedTriplesAll, d1ClaimGetAny, d1RoundGet, d1RoundPut, d1RoundPutSafe, d1RoundPosted, d1SnapGet, d1GuardInsert, d1GuardRead, d1Cleanup, d1Reconcile, d1Backfill, d1NoteFallback, d1FbAdd, d1FbList, d1FbClear, D1_FB_KEY, guardLogRows, GUARD_LOG_KEEP_ROWS, stNextRoundCheck, stWikiRowsFromText, ftSkippedMark, bannedDropLog, FEED_KO_MAX_AGE_MS };
+export { tgNorm, tgChoose, tgRetag, tgSplit, tgIndex, tagsValidate, tagsSelftest, tagsLoad, tagsRoute, tagsState, tagsReset, tagsSet, TAGS_SEED, TG_LATIN_ALLOW, kvbReset, subReset, subCount, hasBait, reachClean, kvFlush, guardFlush, guardLog, foRecord, foEvaluate, kvCacheClear, KV_LIMITS, KV_GW_RESERVE, CAF_LG, CAF_LG_NAMES, CAF_LOGO_KEYS, CAF_OFFICIAL, cafEmbL, cafMarkL, cafLayerId, cxLogoL, xl, xurlBig, csz, CARD_AR_F, CARD_COMP_F, isTopTeam, isTopMatch, isPopTeam, topLine, popular, leagueAr, capUndo, fpPlan, fpMegaFrom, fpFlush, fpNote, fpDaily, fpReport, fpQuiet, fpAlign, fpIsNU, FP, TOP_RE, send2, publishAlbum, albDrain, albQueue, holdUntil, capAllowed, dayCap, threeClockOk, luKey, t2Publish, t2RoundAlbum, scorersCapture, dzHM, asList, crestFor, crestMatch, crestList, crestFotmob, fmBadgeId, FM_BADGE_SEED, FM_BADGE_ALIAS, cardCrests, nmReview, crestLayers, NAT_ISO, sha16, claimOnce, claimMany, unclaim, unclaimIf, unclaimAll, evKey, evClaimTtl, evGoalMinKey, evMinKey, minScorerKey, claimMinKeys, zernioFind, ytRun, fixturesRun, onThisDayRun, spHandle, spDecide, spFresh, postStory, storyDrain, ftStar, playerPk, ppLayers, portraitFor, getLastSc, SP, spDO, isBanned, uaeOk, uaeLive, wrapState, kcHandle, kvUsage, KV_ONLY, _setBanUae, run, bufferPost, bufferPost0, zernioPost, woopPost, shapelessPost, hermosoPost, classifyFbErr, pubHealth, cxSetBudget, cxFmCrest, cupsTick, cxCupJob, cxActive, cxGroupTick, cxRoundTick, cxFinalTick, cxFinalPost, cxRoundTies, cxMatchCard, cxMatchLayers, cxStandings, cxCards, cxGroupLayers, cxChain, cxNames, cxWikiBoxes, cxClinched, cxCrestPrep, cxPrep, cxComps, CX_GROUPS, CX_ROUNDS, CX_FINALS, CUPS_WIN, bracketRun, cupDay, cupRun, cupNote, cupSide, roundAr, table2Tick, standingsRun, stRoundGate, stTableSig, stPlayoffStage, stPlayoffKey, stPlayoffParseLeague, stZoneKey, t2Form, t2Standings, t2Layers, t2Render, t2Caption, t2EspnDone, t2RoundOver, t2TickSummary, t2Stale, t2StaleUnresolved, T2_COMPS, TEAMS, TEAMS_EXTRA, NM_DROP, teamKey, playerKey, toArabic, HT_RESUME_LINE, resolve, resolveCheap, EMERALD_ON, emeraldCardUrl, VAR_CARD, varCardUrl, emeraldStatsCardUrl, emeraldFixtureCard, emeraldLineupLayers, emeraldLineupsUrl, emeraldEndroundCard, endroundZonesFromNotes, endroundPayload, endroundPayloadFromT2, endroundArNames, endroundForm, endroundCrest, t2LeagueGames, ENDROUND_RENDER_URL, ENDROUND_ZONES, ENDROUND_BASE, cardImageFor, xurlSplit, cardUrl, firstGoodImage, scorersBlock, goalInfo, espnScorersFallback, espnFinalCheck, fotmobScorersByTeams, verifyFeedGoal, verifyEspnGoal, espnPressMinute, feedGoalMark, verifyGoalDecide, goalScorerRewrite, verifyFtDecide, verifyFeedFt, verifyHtDecide, verifyFeedHt, verifyRedDecide, verifyPenDecide, verifyVarDecide, verifyFeedRed, verifyFeedPen, verifyFeedVar, redInfo, penInfo, varInfo, fmPlayerMatch, verifyFeedKo, verifyKoDecide, koDropKey, koDropMark, koDroppedFor, fixtureTruthDecide, fixtureTruth, koVerdict, mappingHealth, mappingHealthTick, COVERED_LG_PROBES, postFixtureRecord, phantomAudit, verifyAfGoal, afGoalDecide, afFindFixture, afLeagueForFm, afTeamMatch, afFetch, afFixtures, feedLeagueKey, fmFindMatch, fmClock, goalMin, fmMinStr, fmEventTime, parseScore, fmScorersFrom, tr, pl, teamLookup, playerLookup, guardText, guardImageUrl, translitName, phonOK, resolveNames, goodAr, NON_ARABIC_LETTERS, PLAYERS_AR, isBadScorer, tagify, bigTeam, coachOf, badCoachName, groupedLines, POSRANK, POSGRP_AR, koDtLine, espnStatsFor, fmStatsFrom, verifyFtStats, statsCardUrl, statsScorerLayout, fifaRankingFetch, fifaRankingFetchFifa, fifaRankingFetchWiki, fifaIsoDate, fotmobReferee, refereeLine, fmStartedSet, FM_LG, fmMatchLeagues, fmLgKey, fmLiveRecs, fmFinishedRecs, fmDetails, fmKoEvent, FM_FT_ONLY, fmBundleFinished, rankingCardUrl, rankingCaption, rankingTick, rankingSeed, uefaPotwParse, uefaPotwFetch, fmTotwSlot, fmTotwPick, fmTotwFromDetails, awardsRound, potwCaption, totwCaption, potwCardUrl, totwCardUrl, awardsTick, AWARDS_AR, fifaRowAr, fifaDateStr, kickoffTick, koDecide, koGatePass, koArgPlayoff, PLAYOFF_KO_MAX_AGE_MS, logTickSkips, lineupKoWatch, gateDropReason, koCaption, koFetchDay, t2Day, espnEvents, fotmobDay, fotmobEvents, koKey, koSharedKey, koFmKey, koPublish, fmLineupsFrom, fmLineupType, fmLineupsByTeams, fmUnavailableNames, lineupRun, mustCoverTick, mcPublish, mcGoalKey, mcRedKey, isRedCard, isSecondYellow, postedGoalMinutes, applyPostedMinutes, postedGoalKey, mcRetractCheck, mcGoalIdxAppend, mcGoalKeyParts, mcGoalScore, mcWrite, mcGet, mcDay, truthBlockKeyFm, truthBlockKeyPair, truthBlockWrite, isBlocked, trustGet, trustDec, trustBump, trustReset, TRUTH_BLOCK_TTL, TRUTH_TRUST_START, TRUTH_DROP_STATES, TRUTH_HOLD_STATES, concacafImportantNow, isSauDomestic, sauImportantMatch, isBraDomestic, braImportantMatch, isArgDomestic, argImportantMatch, isEgyDomestic, egyImportantMatch, isNewLeagueCup, isCupFinal, cupFinalRound, isEgyBig, isBraBig, isArgBig, isArgPlayoffRound, isAlgBig7, isSauBig, LG_EN, ESPN_LG, makeAccept, extractFbPostId, bumpOkDay, foPost, manualFtTick, manualRound, AMPUTEE_WC, NBA_AR, NBA_CARD_SUMMARY, NBA_CARD_MATCH, nbaFetchDay, nbaPhase, nbaSummaryTick, nbaGameTick, nbaCardUrl, nbaParseEvent, nbaSummaryCaption, nbaGameCaption, nbaSeriesLine, cleanTeamAr, LR, feedJob, feedSplitTick, feedSelfUrl, feedCallSelf, feedHasTransport, feedWatchdogStale, feedAuthOk, FEED_SPLIT_STALE_MS, FEED_SPLIT_TIMEOUT_MS, d1On, d1ClaimOne, d1ClaimMany, d1MarkGoal, d1MarkClaim, d1Unclaim, d1BlockDelete, d1BlockHas, d1ClaimGet, d1PostedTriples, d1PostedTriplesAll, d1ClaimGetAny, d1RoundGet, d1RoundPut, d1RoundPutSafe, d1RoundPosted, d1SnapGet, d1GuardInsert, d1GuardRead, d1Cleanup, d1Reconcile, d1Backfill, d1NoteFallback, d1FbAdd, d1FbList, d1FbClear, D1_FB_KEY, guardLogRows, GUARD_LOG_KEEP_ROWS, stNextRoundCheck, stWikiRowsFromText, ftSkippedMark, bannedDropLog, FEED_KO_MAX_AGE_MS };
 export const getCard = () => CARD;
 export const setClaimCrit = (v) => { CLAIM_CRIT = !!v; };
 export const getKvLvl = () => KV_LVL;

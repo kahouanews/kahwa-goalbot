@@ -10,8 +10,10 @@
 //  M1  firstGoodImage: 1 fetch for a valid card.
 //  M2  fmLiveRecs: 9 live UCL matches -> 9 records, 1 bundle fetch.
 //  M3  fmFinishedRecs: 6 finished matches -> 6 records, 1 bundle fetch.
-//  M4  kickoffTick cold (empty caches): 28 ESPN scoreboards + 2 FotMob
-//      bundles (the FotMob loop memo-hits) = 30 fetches.
+//  M4  kickoffTick cold (empty caches): 30 ESPN scoreboards + 2 FotMob
+//      bundles (the FotMob loop memo-hits) = 32 fetches.
+//      30 = 15 leagues x 2 days (was 14 x 2 = 28; P1-3 2026-11-27 added
+//      uefa.europa.conf to ESPN_LG, newly enabling the UECL ESPN arm).
 //  M5  kickoffTick warm (same env, 2nd call): 0 fetches (all memo hits).
 //  M6  zernioPost fast success: 1 fetch (POST, published immediately).
 //  M7  zernioPost slow (pending -> published on poll 2): 3 fetches.
@@ -251,9 +253,9 @@ const GOAL_URL = "https://res.cloudinary.com/l7scqr2u/image/upload/l_text:Cairo@
   const env = makeEnv();
   const out = await kickoffTick(env);
   check("M4 kickoffTick cold: no KO posts on empty boards", out.length === 0, JSON.stringify(out).slice(0, 200));
-  check("M4 kickoffTick cold: 28 ESPN scoreboard fetches (14 leagues x 2 days)", counts["espn-scoreboard"] === 28, JSON.stringify(counts));
+  check("M4 kickoffTick cold: 30 ESPN scoreboard fetches (15 leagues x 2 days)", counts["espn-scoreboard"] === 30, JSON.stringify(counts));
   check("M4 kickoffTick cold: 2 FotMob bundle fetches (fmStartedSet; fotmob loop memo-hits)", counts["fotmob-bundle"] === 2, JSON.stringify(counts));
-  check("M4 kickoffTick cold: 30 fetches total", totalFetches() === 30, JSON.stringify(counts));
+  check("M4 kickoffTick cold: 32 fetches total", totalFetches() === 32, JSON.stringify(counts));
   resetCounts();
   const out2 = await kickoffTick(env);
   check("M5 kickoffTick warm (same env, 2nd call): no KO posts", out2.length === 0, JSON.stringify(out2).slice(0, 200));
