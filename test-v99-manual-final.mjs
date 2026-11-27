@@ -227,7 +227,7 @@ check("no 'ko/goal not built yet' string remains in worker.js", !src.includes("k
 check("manualFtTick builds the KO raw (mustCover format)", src.includes('`⚽ KICKOFF. ${e.home} 0–0 ${e.away}. ${lgEn}`'));
 check("manualFtTick builds the goal raw (mustCover format)", src.includes("scores for ${credited}"));
 check("manualFtTick builds the own-goal raw", src.includes("Own goal, for ${credited}"));
-check("manualFtTick routes all kinds through mcPublish (with the captured card)", src.includes("mcPublish(env, ar, kind, top, ev, key, dry, mcard)")); // 2026-11-24 (sports audit, JSK–MCA FT card): mcPublish takes the card captured with the caption
+check("manualFtTick routes all kinds through mcPublish (with the captured card)", src.includes("mcPublish(env, ar, kind, top, ev, key, dry, mcard, kind === \"goal\" ? (e.hs + \"-\" + e.as) : \"\", kind === \"goal\" ? String(e.min ?? e.minute ?? \"\") : \"\")")); // 2026-11-24 (sports audit, JSK–MCA FT card): mcPublish takes the card captured with the caption; 2026-11-27 (P1-20 + E1): manual goals also pass the post-goal score and minute (canonical key)
 check("manualRound exported", src.includes("manualRound, AMPUTEE_WC"));
 check("/manual endpoint comment documents ko+goal+ft", src.includes("Final: ko+goal+ft"));
 

@@ -188,7 +188,7 @@ const SADD_GT_WAAD = { min: "22", p: "Mohammed Waad", team: "Al-Sadd" };
   posted.length = 0;
   const out = await runFeed(env);
   check("F3 C1 feed goal posts via Buffer (Waad 22')", posted.some((t) => t.includes("محمد وعد")) && out.some((e) => e.message && e.message.includes("محمد وعد")), JSON.stringify(out.map((e) => (e.message || "").slice(0, 60))) + " | posted: " + JSON.stringify(posted.map((t) => t.slice(0, 40))));
-  check("F3 marker mcgoal:6050103:22:al sadd:mwaad is written", (await env.STATE.get("mcgoal:6050103:22:al sadd:mwaad")) === "1", [...env._store.keys()].filter((k) => k.startsWith("mcgoal:")).join(","));
+  check("F3 marker mcgoal:6050103:22:السد:mwaad is written", (await env.STATE.get("mcgoal:6050103:22:السد:mwaad")) === "1", [...env._store.keys()].filter((k) => k.startsWith("mcgoal:")).join(",")); // 2026-11-27 (P2-29): the marker's team component is teamCanon (Arabic) now
   const lines = await readGuardLog();
   check("F3 feed_goal_marked is logged", whats(lines).includes("feed_goal_marked"), whats(lines).join(","));
 }
@@ -285,7 +285,7 @@ const SADD_GT_WAAD = { min: "22", p: "Mohammed Waad", team: "Al-Sadd" };
   const env = makeEnv(BASE_ENV);
   await seedMcDay(env, 6050103, "afc.champions");
   const key = await feedGoalMark(env, 6050103, SADD_SC, SADD_GT_WAAD);
-  check("F9 feedGoalMark returns the exact marker key", key === "mcgoal:6050103:22:al sadd:mwaad", key);
+  check("F9 feedGoalMark returns the exact marker key", key === "mcgoal:6050103:22:السد:mwaad", key); // 2026-11-27 (P2-29): Arabic team component
   posted.length = 0;
   const mark0 = posted.length;
   const out = await mustCoverTick(env);
@@ -304,7 +304,8 @@ const SADD_GT_WAAD = { min: "22", p: "Mohammed Waad", team: "Al-Sadd" };
   check("F10 null mid/sc/gt (or empty min) -> \"\"", nulls.every((k) => k === ""), JSON.stringify(nulls));
   const ogKey = await feedGoalMark(env, 6050103, SADD_SC, { min: "35", p: "Cristiano Ronaldo", team: "Al-Nassr", og: true });
   const stopKey = await feedGoalMark(env, 6050103, SADD_SC, { min: "45+2", p: "Mohammed Waad", team: "Al-Sadd" });
-  check("F10 own-goal keys to the credited team, stoppage keeps 45+2", ogKey === "mcgoal:6050103:35:al nassr:cronaldo" && stopKey === "mcgoal:6050103:45+2:al sadd:mwaad" && (await env.STATE.get(ogKey)) === "1" && (await env.STATE.get(stopKey)) === "1", ogKey + " / " + stopKey);
+  // 2026-11-27 (P2-29): the expected keys carry Arabic team components now.
+  check("F10 own-goal keys to the credited team, stoppage keeps 45+2", ogKey === "mcgoal:6050103:35:النصر:cronaldo" && stopKey === "mcgoal:6050103:45+2:السد:mwaad" && (await env.STATE.get(ogKey)) === "1" && (await env.STATE.get(stopKey)) === "1", ogKey + " / " + stopKey);
   // NOTE (spec §1f F10 said "falls back to put"): the worker's feedGoalMark
   // has no putBatched->put fallback — a throwing putBatched is caught by its
   // catch-all and the call returns "". What is pinned here is the observable

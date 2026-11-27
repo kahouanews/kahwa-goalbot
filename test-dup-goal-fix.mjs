@@ -40,7 +40,7 @@
 //     test-verify-goal.mjs. A Demiral-class case is proven below (D11).
 //
 // Run: node test-dup-goal-fix.mjs
-import { mustCoverTick, run as runFeed, mcGoalKey, mcGoalScore, fmClock, verifyGoalDecide, parseScore, bufferPost, sha16, evKey, kvFlush, guardFlush, wrapState } from "./worker.js";
+import { mustCoverTick, run as runFeed, mcGoalKey, mcGoalScore, fmClock, verifyGoalDecide, parseScore, bufferPost, sha16, evKey, kvFlush, guardFlush, wrapState, goalEvKey } from "./worker.js";
 import { readFileSync } from "node:fs";
 
 let pass = 0, fail = 0;
@@ -177,8 +177,10 @@ console.log("== A. incident replay (mustCoverTick, FotMob path) ==");
   check("A3 phase-1 text is NOT 1-1", !t1.includes("🔸 الأهلي: 1"), t1.slice(0, 120));
   // The cross-path dedupe: the feed path's ev: key + minute keys for this
   // goal must be claimed in STATE with the 6h TTL (they are what blocks a
-  // feed-path replay of the same goal — see section C).
-  const evK = "ev:" + (await sha16(evKey("goal", t1)));
+  // feed-path replay of the same goal — see section C). 2026-11-27 (P1-18):
+  // the shared ev: key is the CANONICAL goalEvKey(fmId, minute) now, not the
+  // caption hash — Ronaldo 14' on fm 5970153.
+  const evK = goalEvKey(FM_ID, "14");
   check("A4 feed ev: key claimed in STATE after phase 1", (await env.STATE.get(evK)) != null, evK);
   const goalPuts = env._puts.filter(([k, o]) => o && o.expirationTtl === 21600 && (k.startsWith("ev:") || k.startsWith("goalmin|")));
   check("A5 goal ev:/minute claims written with 6h TTL (21600)", goalPuts.length >= 2, JSON.stringify(goalPuts.map(([k]) => k).slice(0, 6)));
@@ -310,7 +312,7 @@ console.log("== F. source-level ==");
   check("F7 tick lock claimed (tick:lock, 180s)", src.includes('claimOnce(env, "tick:lock", 180, "tick")'));
   check("F8 tick_overlap logged", src.includes('"tick_overlap"'));
   check("F9 tick lock released in finally", src.includes('.finally(() => unclaim(env, "tick:lock")'));
-  check("F10 claimMinKeys takes a ttl param", src.includes("async function claimMinKeys(env, kind, ar, actor, ttl = 30 * 60)"));
+  check("F10 claimMinKeys takes a ttl param", src.includes("async function claimMinKeys(env, kind, ar, actor, ttl = 30 * 60, score = \"\")")); // 2026-11-27 (audit E1): + optional score param (score-aware scorer keys)
   check("F11 run__0 goal ev: uses 6h TTL via evClaimTtl", src.includes('claimOnce(env, evK, evClaimTtl(kind)'));
   check("F12 mcPublish goal evK2 uses 6h TTL via evClaimTtl", src.includes('claimOnce(env, evK2, evClaimTtl(kind)'));
   check("F13 mcPublish releases claimKey when evK2 fails", src.includes('if (!(await claimOnce(env, evK2, evClaimTtl(kind), "mustcover"))) { await capUndo(env); await unclaim(env, claimKey); return false; }'));
