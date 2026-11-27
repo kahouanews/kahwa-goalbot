@@ -6718,7 +6718,7 @@ async function feedGoalMark(env, mid, sc, gt) { // 2026-11-24 (feed retraction):
     return key;
   } catch { return ""; }
 }
-function postedGoalKey(team, name) { // the "teamKey:pk" tail of an mcgoal: marker, where pk is initial+surname (mcGoalKey: ini = first token's initial, sur = last token). Same canonicalisation on both sides, so a lookup matches only the exact same player — a surname-only rendering ("Esposito" -> "eesposito") does NOT match the full-name marker ("fesposito") and fails open to feed minutes. Deliberately exact: a wrong-minute override is worse than no override.
+function postedGoalKey(team, name) { // the "teamKey:pk" tail of an mcgoal: marker, where pk is initial+surname (mcGoalKey: ini = first token's initial, sur = last token). The exact key is the PRIMARY lookup in applyPostedMinutes; 2026-11-27 (sports audit E3, Gouiri 29'/28') the join there is now tolerant — when the exact pk misses, a same-team surname match is tried (a surname-only rendering "Esposito" -> "eesposito" joins the full-name marker "fesposito" within ±2'). The old deliberate exactness let the FT silently diverge from the posted minute.
   const toks = playerKey(name || "").split(" ").filter(Boolean);
   const sur = toks[toks.length - 1] || "", ini = toks[0] ? toks[0][0] : "";
   return teamKey(team).k + ":" + (((ini + sur).replace(/[^a-z0-9]/g, "")) || "?");
@@ -6736,7 +6736,11 @@ async function postedGoalMinutes(env, fmId) { // 2026-11-23 (sports audit, item 
   return map;
 }
 
-function applyPostedMinutes(goals, posted) { // override each goal's display minute with the POSTED minute of the SAME goal: the posted minute nearest the feed minute, within ±2' (the same goal re-reported at most 2' off — live-vs-official deltas observed 22 Nov: Cissé 62' vs 60'). One-to-one: each posted minute is consumed by at most one feed goal (closest match wins; ties by order). Before this fix the loop was greedy — the 50' Fernandes goal was overwritten to 48' because 48' was the only posted minute and the nearest within ±2' (2026-11-26 sports audit: the 50' goal post never existed, so the FT list read "48'، 48'"). A brace is safe: each feed minute matches its own nearest posted minute. No posted minute within ±2' -> feed minute kept (fail open). The raw posted string is kept, so stoppage time still renders "90+1'", never "91'".
+function postedSurname(name) { // canonicalised surname (last playerKey token) of a scorer name, or "" — the tolerant-join key for audit E3 (2026-11-27)
+  const toks = playerKey(name || "").split(" ").filter(Boolean);
+  return toks[toks.length - 1] || "";
+}
+function applyPostedMinutes(goals, posted) { // override each goal's display minute with the POSTED minute of the SAME goal: the posted minute nearest the feed minute, within ±2' (the same goal re-reported at most 2' off — live-vs-official deltas observed 22 Nov: Cissé 62' vs 60'). One-to-one: each posted minute is consumed by at most one feed goal (closest match wins; ties by order). Before this fix the loop was greedy — the 50' Fernandes goal was overwritten to 48' because 48' was the only posted minute and the nearest within ±2' (2026-11-26 sports audit: the 50' goal post never existed, so the FT list read "48'، 48'"). A brace is safe: each feed minute matches its own nearest posted minute. No posted minute within ±2' -> feed minute kept (fail open). The raw posted string is kept, so stoppage time still renders "90+1'", never "91'". 2026-11-27 (sports audit E3, Gouiri 29'/28'): TOLERANT pk join — the exact pk (initial+surname) is tried first; when it misses, a surname match on the SAME team is tried (a stored pk whose surname — pk minus its 1-char initial — equals this goal's surname). The feed actor may render a surname-only name ("Gouiri" -> "ggouiri") while FotMob gives the full name ("Amine Gouiri" -> "agouiri"), or vice versa — the exact pk then missed and the FT silently diverged from the posted minute. The surname fallback stays guarded by the same-team key + the ±2' window + one-to-one consumption, so a different same-surname player outside the window can never steal the minute; unnamed scorers (pk "?") and unnamed-marker pks (u<score>/u<idx>) never match.
   if (!posted || !posted.size) return goals;
   const cands = [];
   for (let i = 0; i < goals.length; i++) {
@@ -6744,12 +6748,27 @@ function applyPostedMinutes(goals, posted) { // override each goal's display min
     try {
       const k = postedGoalKey(g.team, g.p);
       if (k.endsWith(":?")) continue; // unnamed scorer: no reliable key
-      const mins = posted.get(k);
-      if (!mins || !mins.length) continue;
       const feed = goalMin(g.min);
-      let best = null, bestD = 3;
-      for (const m of mins) { const d = Math.abs(goalMin(m) - feed); if (d < bestD) { bestD = d; best = m; } }
-      if (best != null) cands.push({ i, key: k + "|" + best, best, d: bestD });
+      // candidate sources: [storedKey, mins] — the exact pk first; when it
+      // misses, every same-team stored pk sharing this goal's surname (E3).
+      let sources = [];
+      const exact = posted.get(k);
+      if (exact && exact.length) sources = [[k, exact]];
+      else {
+        const sur = postedSurname(g.p);
+        if (sur.length >= 2) {
+          const tk = teamKey(g.team).k + ":";
+          for (const [sk, ms] of posted) {
+            if (!sk.startsWith(tk) || !ms || !ms.length) continue;
+            const pk = sk.slice(tk.length);
+            if (!/^[a-z][a-z]+$/.test(pk)) continue; // name pk only, never u<score>/u<idx>/?
+            if (pk.slice(1) === sur) sources.push([sk, ms]);
+          }
+        }
+      }
+      let best = null, bestKey = null, bestD = 3;
+      for (const [sk, mins] of sources) for (const m of mins) { const d = Math.abs(goalMin(m) - feed); if (d < bestD) { bestD = d; best = m; bestKey = sk; } }
+      if (best != null) cands.push({ i, key: bestKey + "|" + best, best, d: bestD });
     } catch {}
   }
   cands.sort((a, b) => a.d - b.d || a.i - b.i); // closest match first, so the true owner of a posted minute takes it

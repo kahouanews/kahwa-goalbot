@@ -11,10 +11,11 @@
 // reads the bot's own per-match index (mcgoalidx:<fmId>) back from STATE
 // and the HT/FT composers (fmScorersFrom, scorersBlock, espnScorersFallback,
 // fotmobScorersByTeams) override feed minutes with posted minutes. The
-// lookup is deliberately EXACT (initial+surname): a surname-only rendering
-// ("Esposito" -> "eesposito") does NOT match the full-name marker
-// ("fesposito") and fails open to feed minutes — a wrong-minute override
-// is worse than no override. Unnamed scorers never match either.
+// lookup is EXACT first (initial+surname), with a same-team surname fallback
+// (audit E3, 27 Nov 2026): a surname-only rendering ("Esposito" ->
+// "eesposito") now JOINS the full-name marker ("fesposito") within ±2' —
+// the old deliberate exactness let the FT silently diverge from the posted
+// minute (Gouiri 29'/28'). Unnamed scorers never match either.
 // Item 2 — typo guard (goalbot side): hasArabicTypo inside guardText — a
 // denied token blocks the post (guard_block + guard:log) instead of
 // publishing a typo. The worker side lives in checkArabicTypos.
@@ -87,12 +88,14 @@ const scHT = { home: "Atalanta", away: "Inter", hs: 1, as: 2 };
   check("a far posted minute does not override (33' kept)", fbFar && fbFar.blk.includes("33'"), String(fbFar && fbFar.blk));
   const fbEmpty = fmScorersFrom(detHT, scHT, new Map());
   check("an empty posted map changes nothing", fbEmpty && fbEmpty.blk.includes("33'"), String(fbEmpty && fbEmpty.blk));
-  // A surname-only lookup must NOT match the full-name marker (exactness).
+  // Audit E3 (27 Nov 2026): a surname-only lookup now JOINS the full-name
+  // marker on the same team within ±2' — the 33' feed minute takes the
+  // posted 32', like the full-name rendering above.
   const detShort = { content: { matchFacts: { events: { events: [
     { type: "Goal", time: 33, timeStr: 33, player: { name: "Esposito" }, isHome: false, overloadTime: 33 },
   ] } } } };
   const fbShort = fmScorersFrom(detShort, { home: "Atalanta", away: "Inter", hs: 0, as: 1 }, pm);
-  check("surname-only name fails open (no wrong override)", fbShort && fbShort.blk.includes("33'"), String(fbShort && fbShort.blk));
+  check("surname-only name joins the full-name posting (33'->32')", fbShort && fbShort.blk.includes("32'") && !fbShort.blk.includes("33'"), String(fbShort && fbShort.blk));
 }
 
 // ---------- (c) scorersBlock: same override on the feed path ----------
