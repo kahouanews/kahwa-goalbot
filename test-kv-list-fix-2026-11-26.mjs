@@ -175,7 +175,7 @@ const detFor = (events, clockShort, hs, as, home = "Al Nassr FC", away = "Al-Sad
   check("ZERO raw.list() calls across all retraction cases", listCalls() === 0, "listCalls=" + listCalls());
 }
 
-// ---------- (f) surname-only rendering still fails open (chain end-to-end) ----------
+// ---------- (f) surname-only rendering joins via the tolerant pk join (audit E3, 27 Nov 2026) ----------
 {
   const { env } = makeRawEnv();
   await mcGoalIdxAppend(env, "mcgoal:5749751:32:inter:fesposito", 86400);
@@ -195,7 +195,7 @@ const detFor = (events, clockShort, hs, as, home = "Al Nassr FC", away = "Al-Sad
     { type: "Goal", time: 35, timeStr: 35, player: { name: "Eljif Elmas" }, isHome: true, overloadTime: 35 },
   ] } } } };
   const fbSur = fmScorersFrom(detSur, scHT, pm);
-  check("surname-only rendering fails open to the feed minute (33')", fbSur && fbSur.blk.includes("33'"), String(fbSur && fbSur.blk));
+  check("surname-only rendering takes the posted minutes (32' + 16', no 33')", fbSur && fbSur.blk.includes("32'") && fbSur.blk.includes("16'") && !fbSur.blk.includes("33'"), String(fbSur && fbSur.blk));
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);
