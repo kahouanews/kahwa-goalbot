@@ -79,8 +79,9 @@ class MockD1 {
       const before = this.guard.length; this.guard = this.guard.filter((g) => g.ts >= p[0]); return res(before - this.guard.length);
     }
     if (/^DELETE FROM (posted_fixtures|phantom_flags|blocked_fixtures) WHERE created_at < \?/.test(sql)) return res(0); // PR D: new tables, no mock store
-    if (/^DELETE FROM guard_log WHERE id NOT IN/.test(sql)) {
-      const keep = new Set([...this.guard].sort((a, b) => b.ts - a.ts || b.id - a.id).slice(0, 500).map((g) => g.id));
+    if (/^DELETE FROM guard_log WHERE id NOT IN/.test(sql)) { // P1-23 (audit 2026-11-27): the cap is now GUARD_LOG_KEEP_ROWS (20000), interpolated into the SQL — parse the LIMIT instead of hardcoding 500
+      const keepN = +((sql.match(/LIMIT (\d+)/) || [])[1] || 500);
+      const keep = new Set([...this.guard].sort((a, b) => b.ts - a.ts || b.id - a.id).slice(0, keepN).map((g) => g.id));
       const before = this.guard.length; this.guard = this.guard.filter((g) => keep.has(g.id)); return res(before - this.guard.length);
     }
     throw new Error("mock: unsupported exec: " + sql);
@@ -415,12 +416,13 @@ ok("d1On: binding, no flip -> false", d1On({ DB: new MockD1() }) === false);
   db.claims.set("ev:old", { value: "1", created_at: now - 7200e3, expires_at: now - 1000 });
   db.claims.set("ev:live", { value: "1", created_at: now, expires_at: now + 3600e3 });
   db.posted.set("1|1|t|p", { fm_id: "1", min_raw: "1", min_true: 1, team_key: "t", pk: "p", posted_at: now - 7200e3, expires_at: now - 1000 });
-  for (let i = 0; i < 505; i++) db.guard.push({ id: ++db.guardSeq, ts: now - i * 1000, what: "old", text: "x", issues: "[]" });
+  for (let i = 0; i < 20005; i++) db.guard.push({ id: ++db.guardSeq, ts: now - i * 1000, what: "old", text: "x", issues: "[]" });
   db.guard.push({ id: ++db.guardSeq, ts: now - 31 * 86400000, what: "ancient", text: "x", issues: "[]" }); // 31 days old — the PR D 30-day retention deletes it
   await d1Cleanup(env);
   ok("cleanup: expired claim deleted, live kept", !db.claims.has("ev:old") && db.claims.has("ev:live"));
   ok("cleanup: expired goal deleted", !db.posted.has("1|1|t|p"));
-  ok("cleanup: guard_log trimmed to newest 500", db.guard.length === 500, `n=${db.guard.length}`);
+  // P1-23 (audit 2026-11-27): the old newest-500 cap held ~4–5h of guard lines on a UCL night, so the 30-day retention was a fiction — the cap is now the newest 20,000 rows (≈ ~7 days at peak rates). 20,005 rows trim to exactly 20,000; a 505-row night (the old trim point) keeps all 505 — asserted in test-p1p2-audit-obs-2026-11-27.mjs, which runs d1Cleanup in a fresh process (the 1h throttle allows one call per process).
+  ok("cleanup: guard_log trimmed to newest 20000 (not 500)", db.guard.length === 20000, `n=${db.guard.length}`);
   ok("cleanup: 31-day-old guard row deleted by the 30-day retention", !db.guard.some((g) => g.what === "ancient"));
 }
 
