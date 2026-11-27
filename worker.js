@@ -1617,7 +1617,13 @@ async function fixtureTruth(env, opts) { // {state, fmId, score, clock, source, 
     }
     const det = await fmDetails(env, mid); // cached per invocation — the decide below costs no extra fetch
     const d = fixtureTruthDecide(det, sc);
-    return { ...d, fmId: mid, source: "fotmob" };
+    // 2026-11-27 (P1-5): the fixture's SCHEDULED day (FotMob utcTime) rides
+    // along so blocklist callers can check the day-scoped fmId key — a
+    // replayed fixture's utcTime is its new day, so a block written for the
+    // original day no longer matches. Null when FotMob carries no utcTime.
+    let fday = null;
+    try { const utc = det?.header?.status?.utcTime; if (utc && !Number.isNaN(Date.parse(utc))) fday = ymd(new Date(utc)); } catch {}
+    return { ...d, fmId: mid, source: "fotmob", day: fday };
   } catch { return { state: "unknown", fmId: null, score: null, clock: null, source: "fotmob", why: "U1-error" }; }
 }
 // KO verdicts from a truth state (shared by verifyKoDecide and verifyFeedKo):
@@ -1667,7 +1673,7 @@ async function verifyFeedKo(env, sc, actor) { // {v, why, mid, outage?} — mirr
     const t = await fixtureTruth(env, { home: sc.home, away: sc.away, league: sc.league, actor });
     if (t.state === "absent") return { v: "unknown", why: "U1-no-match", mid: null };
     if (t.state === "unknown") return { v: "unknown", why: t.why || "U1-fotmob-down", mid: null, outage: !!t.outage };
-    return { ...koVerdict(t.state), mid: t.fmId };
+    return { ...koVerdict(t.state), mid: t.fmId, day: t.day || null };
   } catch { return { v: "unknown", why: "U1-error", mid: null }; }
 }
 function koDropKey(day, home, away) { // marker claimed when a KO is DROPPED as phantom (contradicted status or score-suspect): its follow-up goal/HT is held by gate #2. Sorted pair, day-scoped, 6h TTL like the KO claims.
@@ -3980,9 +3986,19 @@ async function run__0(env, dry = false) {
       // item (blockedAny) until a human resets it. The pair-key block is
       // checked here (no FotMob id yet); the fmId block is checked again in
       // each hook once fixtureTruth resolves the id.
+      // 2026-11-27 (P2-21): the pair check is DAY-TOLERANT like koDroppedFor
+      // — the item's day AND the previous day. A phantom KO dropped at 23:49
+      // UTC writes the block under its day; the HT follow-up at 00:04 UTC
+      // carries the next day, and a single-day lookup missed it — the HT
+      // fell to gate #2 (ko_missing hold, mark frozen) instead of dropping
+      // via truth_blocked (E6c/E6d failed exactly this way near midnight).
+      // Settled E6 contract (2026-11-27): a proven phantom is DROPPED via
+      // the blocklist, not held — gate #2 holds only when the blocklist
+      // misses (marker present, block absent), covered by E8.
       try {
         const scB = parseScore((p.record?.text || "").split("\n")[0].replace(/\s\((?!agg)[^)]*\)/g, ""));
-        if (scB && (await isBlocked(env, { home: scB.home, away: scB.away, day: ymd(new Date(p.indexedAt)) }))) { await guardLog(env, "truth_blocked", ar, [actor, scB.home + " vs " + scB.away]); continue; }
+        const itemDayB = ymd(new Date(p.indexedAt));
+        if (scB && ((await isBlocked(env, { home: scB.home, away: scB.away, day: itemDayB })) || (await isBlocked(env, { home: scB.home, away: scB.away, day: ymdShift(itemDayB, -1) })))) { await guardLog(env, "truth_blocked", ar, [actor, scB.home + " vs " + scB.away]); continue; }
         const trB = await trustGet(env, actor);
         if (trB.score <= TRUTH_TRUST_KILL) {
           const qk = actor + ":" + ymd(new Date());
@@ -4057,7 +4073,7 @@ async function run__0(env, dry = false) {
         if (!dry) { await truthBlockWrite(env, { fmId: tG.fmId, home: sc0.home, away: sc0.away, day: ymd(new Date(p.indexedAt)), reason: tG.state, actor }); await trustDec(env, actor, TRUTH_TRUST_DEC_TRUTH, "truth_" + tG.state); }
         continue;
       }
-      if (tG.fmId && (await isBlocked(env, { fmId: tG.fmId }))) { await guardLog(env, "truth_blocked", ar, [actor, "fm" + tG.fmId]); continue; }
+      if (tG.fmId && (await isBlocked(env, { fmId: tG.fmId, day: tG.day || ymd(new Date(p.indexedAt)) }))) { await guardLog(env, "truth_blocked", ar, [actor, "fm" + tG.fmId]); continue; } // 2026-11-27 (P1-5): day-scoped fmId key — the fixture's scheduled day (tG.day), so a replay under the same id is not refused for the original day's block
       if (tG.state === "unknown" && tG.outage) { truthOutage = true; }
       else if (TRUTH_HOLD_STATES.includes(tG.state)) { await guardLog(env, "truth_" + tG.state, ar, [actor, tG.why]); blockedAny = true; continue; }
       const v = truthOutage ? { v: "confirmed", why: "outage-text-only", mid: tG.fmId } : await verifyFeedGoal(env, sc0, goalMin(gt.min), gt.team, actor); goalMid = v.mid || null; if (v.v === "confirmed" && v.mmin) goalVMin = v.mmin; if (v.v === "confirmed" && v.mscorer) goalVScorer = v.mscorer; if (v.v === "confirmed" && v.og) goalVOg = true; if (v.v === "confirmed" && v.score) goalScore = v.score; // 2026-11-21 (class 14): true minute ("90+4" -> 94), not parseInt's 90; 2026-11-27 (sports audit E1): + the verified post-goal score for the score-aware scorer keys
@@ -4072,7 +4088,7 @@ async function run__0(env, dry = false) {
         blockedAny = true; continue;
       }
       if (v.v === "confirmed" && !truthOutage) { try { await trustBump(env, actor); } catch {} } // 2026-11-26 (radical fix, PR B): a truth-confirmed goal feeds the actor's trust streak
-    }
+    } else if (ageMin < 30 && !(sc0 && gt)) { await guardLog(env, "verify_hold_goal", ar, [actor, "U6-goal-unparsed"]); blockedAny = true; continue; } // 2026-11-27 (P2-26): a failed parse in a verify branch is a HOLD, never a pass-through — an unparseable goal line posts nothing blind (unreachable via feed in practice: toArabic requires the same parse — belt-and-braces, same shape as the KO hook's U1-unparseable hold)
   } else if (ar.startsWith("⚽")) { try { await guardLog(env, "verify_cap_hold", ar, [actor, "verified=" + verified]); } catch {} blockedAny = true; continue; } // 2026-11-25 (Leipzig Nusa posted UNVERIFIED — the shared 8/tick cap silently skipped verification on a busy UCL night): a goal the cap skipped must HOLD for the next tick, never post unverified. The 30-min freshness filter bounds the hold.
   // 2026-11-25 (Leipzig Nusa "90" vs FotMob/ESPN "90+4"): when verification confirms the goal with a verified minute, render the VERIFIED minute, not the actor's minute — the stoppage alias AND the press-minute arbitration (2026-11-27) both rewrite (mmin present and different); a plain C1/C4 confirm keeps the actor minute.
   if (goalVMin) {
@@ -4150,7 +4166,7 @@ async function run__0(env, dry = false) {
         continue;
       }
       if (tF.state === "live") { await guardLog(env, "truth_not_finished_yet", ar, [actor, tF.why]); blockedAny = true; continue; }
-      if (tF.fmId && (await isBlocked(env, { fmId: tF.fmId }))) { await guardLog(env, "truth_blocked", ar, [actor, "fm" + tF.fmId]); continue; }
+      if (tF.fmId && (await isBlocked(env, { fmId: tF.fmId, day: tF.day || ymd(new Date(p.indexedAt)) }))) { await guardLog(env, "truth_blocked", ar, [actor, "fm" + tF.fmId]); continue; } // 2026-11-27 (P1-5): day-scoped fmId key — the fixture's scheduled day (tF.day)
       if (tF.state === "unknown" && tF.outage) { truthOutage = true; }
       else if (TRUTH_HOLD_STATES.includes(tF.state)) { await guardLog(env, "truth_" + tF.state, ar, [actor, tF.why]); blockedAny = true; continue; }
       const v = truthOutage ? { v: "confirmed", why: "outage-text-only", mid: tF.fmId } : await verifyFeedFt(env, sc0, actor);
@@ -4158,7 +4174,7 @@ async function run__0(env, dry = false) {
       if (v.v === "unknown") { await guardLog(env, "verify_unknown_ft", ar, [actor, v.why]); blockedAny = true; continue; }
       if (v.v === "confirmed" && !truthOutage) { try { await trustBump(env, actor); } catch {} } // 2026-11-26 (radical fix, PR B): a truth-confirmed FT feeds the actor's trust streak
       ftMid = v.mid || null;
-    }
+    } else if (ageMin < 30 && !sc0) { await guardLog(env, "verify_hold_ft", ar, [actor, "U6-ft-unparsed"]); blockedAny = true; continue; } // 2026-11-27 (P2-26): a failed parse in a verify branch is a HOLD, never a pass-through (unreachable via feed in practice: toArabic requires the same parse — belt-and-braces, same shape as the goal hold above)
   } else if (ar.startsWith("🏁")) { try { await guardLog(env, "verify_cap_hold", ar, [actor, "ft", "verified=" + verified]); } catch {} blockedAny = true; continue; } // 2026-11-25 (Leipzig verify-cap hole): an FT the cap skipped must HOLD for the next tick, never post unverified.
   // 2026-11-21 (duplicate Nice-PSG HT — stable HT identity, v138/FT
   // pattern): HT gets the same canonical fixture-id dedupe as FT.
@@ -4196,11 +4212,19 @@ async function run__0(env, dry = false) {
       if (v.v === "contradicted") { await guardLog(env, "ko_status_drop", ar, [actor, v.why]); if (!dry) { await koDropMark(env, sc0.home, sc0.away, ymd(new Date(p.indexedAt))); await truthBlockWrite(env, { fmId: v.mid, home: sc0.home, away: sc0.away, day: ymd(new Date(p.indexedAt)), reason: v.why, actor }); await trustDec(env, actor, TRUTH_TRUST_DEC_TRUTH, v.why); } continue; }
       if (v.v === "unknown") { await guardLog(env, "ko_status_fail", ar, [actor, v.why]); blockedAny = true; continue; }
       koMid = v.mid || null;
+      // 2026-11-27 (P1-5): the KO branch consults the fmId block too, so
+      // enforcement is uniform across goal/FT/HT/red/KO — a block written by
+      // another path (audit, mustCover, HT/red gate) for this fixture-day
+      // refuses the KO as well. Day-scoped (v.day = the fixture's scheduled
+      // day), so a replay under the same id is NOT refused for the original
+      // day's block. A contradicted KO never reaches here (it dropped above
+      // with its own block); this catches blocks from the other paths.
+      if (koMid && (await isBlocked(env, { fmId: koMid, day: v.day || ymd(new Date(p.indexedAt)) }))) { await guardLog(env, "truth_blocked", ar, [actor, "fm" + koMid]); continue; }
       if (!dry) { try { await trustBump(env, actor); } catch {} } // 2026-11-26 (radical fix, PR B): a truth-confirmed KO feeds the actor's trust streak
       if ((+sc0.hs || 0) + (+sc0.as || 0) > 0) { // non-0–0 KO: only a goal the bot itself posted explains it
         let nPosted = 0;
         try { if (koMid) { const pm = await postedGoalMinutes(env, koMid); nPosted = [...(pm || new Map()).values()].reduce((n, ms) => n + (ms || []).length, 0); } } catch {}
-        if (!nPosted) { await guardLog(env, "ko_score_suspect", ar, [actor, "fm" + koMid, `ko=${sc0.hs}-${sc0.as}`]); await guardLog(env, "truth_score_mismatch", ar, [actor, "fm" + koMid, `ko=${sc0.hs}-${sc0.as}`]); if (!dry) { await koDropMark(env, sc0.home, sc0.away, ymd(new Date(p.indexedAt))); await truthBlockWrite(env, { fmId: koMid, home: sc0.home, away: sc0.away, day: ymd(new Date(p.indexedAt)), reason: "truth_score_mismatch", actor }); await trustDec(env, actor, TRUTH_TRUST_DEC_SCORE, "truth_score_mismatch"); } continue; }
+        if (!nPosted) { await guardLog(env, "ko_score_suspect", ar, [actor, "fm" + koMid, `ko=${sc0.hs}-${sc0.as}`]); await guardLog(env, "truth_score_mismatch", ar, [actor, "fm" + koMid, `ko=${sc0.hs}-${sc0.as}`]); if (!dry) { await koDropMark(env, sc0.home, sc0.away, ymd(new Date(p.indexedAt))); await trustDec(env, actor, TRUTH_TRUST_DEC_SCORE, "truth_score_mismatch"); } continue; } // 2026-11-27 (P2-19): drop + marker, but NO 7-day block on unproven suspicion — a non-0–0 KO with no bot-posted goal may equally be a goal lost to the day cap or a failed publish leg, and a 7-day feed block blinded the fixture on suspicion alone. The block is written ONLY when fixture truth ALSO contradicts — which the ko_status_drop branch above already does (a contradicted KO drops + blocklists there, so this branch is by construction the live-truth case). The 6h ko:drop marker still holds follow-ups via gate #2, and mustCover (which never consults the blocklist) still posts the fixture's goals/FTs.
       }
     } else if (!sc0 && ageMin < FEED_KO_MAX_AGE_MS / 60000) { await guardLog(env, "ko_status_fail", ar, [actor, "U1-unparseable"]); blockedAny = true; continue; } // unparseable KO line (unreachable in practice: toArabic already parsed it) — hold, never post blind (P1-16: same 90-min window as the KO verify above)
   } else if (ar.startsWith("🔔")) { try { await guardLog(env, "verify_cap_hold", ar, [actor, "ko", "verified=" + verified]); } catch {} blockedAny = true; continue; } // 2026-11-26 (Leipzig verify-cap hole, KO edition): a KO the cap skipped must HOLD for the next tick, never post unverified.
@@ -4250,7 +4274,19 @@ async function run__0(env, dry = false) {
         } catch {}
       }
       ar = tagify(await resolve(ar, env));
-      if (isBanned(ar)) { await bannedDropLog(env, actor, p, "banned"); continue; } // P2-20: the ban drop was silent — one throttled banned_drop line per match/day
+      // 2026-11-27 (P1-2): the ban check runs over the LATIN team names too
+      // (card.homeEn/card.awayEn), alongside the Arabic caption. The Arabic
+      // check alone missed UAE clubs whose Arabic names are shared with
+      // allowed Saudi clubs (العين, الشارقة, …) — and bare Arabic club words
+      // must NEVER be added to BANNED: النصر is both banned Al Nasr Dubai
+      // and allowed Al Nassr (Saudi), الوحدة both Al Wahda (UAE) and Al
+      // Wehda (Saudi). The Latin identity is the key, mirroring koGatePass.
+      // Whitespace is normalised first (/\s+/ -> " "): an actor writing
+      // "Al\u00A0Ain" (non-breaking space) or "Al  Ain" (double space) slips
+      // past BANNED's single-space `al[- ]ain` in the raw text, but the
+      // parsed Latin identity is still Al Ain — verified live 27 Nov 2026
+      // (NBSP variant renders through toArabic with isBanned(raw) false).
+      if (isBanned(ar) || (card && card.homeEn && card.awayEn && isBanned((card.homeEn + " " + card.awayEn).replace(/\s+/g, " ")))) { await bannedDropLog(env, actor, p, "banned"); continue; } // P2-20: the ban drop was silent — one throttled banned_drop line per match/day
       const kind = ar.startsWith("⚽") ? "goal" : ar.startsWith("🏁") ? "ft" : ar.startsWith("🔔") ? "ko" : ar.startsWith("⏸️") ? "ht" : ar.startsWith("🟥") ? "red" : (ar.includes("VAR") || ar.includes("إلغاء الهدف") || ar.includes("تقنية الفيديو")) ? "var" : "pen";
       const goalSc = kind === "goal" ? parseScore((p.record?.text || "").split("\n")[0].replace(/\s\((?!agg)[^)]*\)/g, "")) : null;
       const goalGt = kind === "goal" ? goalInfo((p.record?.text || "").split("\n")[0]) : null; // English actor text (goalInfo parses English) — NOT the Arabic caption ar
@@ -4284,13 +4320,15 @@ async function run__0(env, dry = false) {
       if (kind === "ht" || kind === "red" || kind === "var" || kind === "pen") {
       // 2026-11-26 (CRB–CSC radical fix, PR B): HT/red/VAR/pen have no
       // verify hook of their own, so the fixture-truth gate runs HERE,
-      // after gate #2 (ko_missing) and before the day-cap — gate #2 must
-      // fire first, or the phantom half's HT would drop (mark advances)
-      // instead of holding (the E6 contract: a held HT does not advance
-      // the high-water mark). A postponed/cancelled/suspended/abandoned
-      // fixture DROPs the item + blocklist + trust −25. Not-started/absent/
-      // unknown HOLD (blockedAny); an outage HOLDS these kinds too — the
-      // outage fail-open covers goals/FTs ONLY, never a red/VAR/pen.
+      // after gate #2 (ko_missing) and before the day-cap. Settled E6
+      // contract (2026-11-27, P2-21): the top-of-loop blocklist fires
+      // FIRST and DROPS a proven phantom's follow-up (truth_blocked, mark
+      // advances); gate #2 holds only when the blocklist misses (marker
+      // present, block absent — E8). A postponed/cancelled/suspended/
+      // abandoned fixture DROPs the item + blocklist + trust −25.
+      // Not-started/absent/unknown HOLD (blockedAny); an outage HOLDS
+      // these kinds too — the outage fail-open covers goals/FTs ONLY,
+      // never a red/VAR/pen.
       // Live/finished PASS to the item's own verification below (P0-4/P0-5,
       // 2026-11-27): the HT score and the red/VAR/pen event are now checked
       // against FotMob's matchDetails — the truth gate alone only proves the
@@ -4304,7 +4342,7 @@ async function run__0(env, dry = false) {
             if (!dry) { await truthBlockWrite(env, { fmId: tH.fmId, home: scH.home, away: scH.away, day: ymd(new Date(p.indexedAt)), reason: tH.state, actor }); await trustDec(env, actor, TRUTH_TRUST_DEC_TRUTH, "truth_" + tH.state); }
             continue;
           }
-          if (tH.fmId && (await isBlocked(env, { fmId: tH.fmId }))) { await guardLog(env, "truth_blocked", ar, [actor, "fm" + tH.fmId]); continue; }
+          if (tH.fmId && (await isBlocked(env, { fmId: tH.fmId, day: tH.day || ymd(new Date(p.indexedAt)) }))) { await guardLog(env, "truth_blocked", ar, [actor, "fm" + tH.fmId]); continue; } // 2026-11-27 (P1-5): day-scoped fmId key — the fixture's scheduled day (tH.day)
           if (TRUTH_HOLD_STATES.includes(tH.state) || (tH.state === "unknown" && tH.outage)) { await guardLog(env, "truth_" + tH.state, ar, [actor, tH.why]); blockedAny = true; continue; }
           // 2026-11-27 (P0-4 + P0-5): the item's OWN verification — the truth
           // gate above only proves the fixture is live/finished. HT: FotMob's
@@ -4332,7 +4370,7 @@ async function run__0(env, dry = false) {
             if (vE.v === "unknown") { await guardLog(env, "verify_hold_" + kind, ar, [actor, vE.why]); blockedAny = true; continue; }
             try { await trustBump(env, actor); } catch {}
           }
-        }
+        } else { await guardLog(env, "verify_hold_" + kind, ar, [actor, "U6-" + kind + "-unparsed"]); blockedAny = true; continue; } // 2026-11-27 (P2-26): the HT/red/VAR/pen line parsed to no fixture at all (no score line, no card identity) — HOLD, never post blind. Same fail-closed shape as the goal/FT parse holds; the red/VAR/pen sub-branches already hold on unparsed ri/pi/vi.
       }
       }
       CAP_TIER = top && kind === "ft" ? "A" : top && kind === "ko" ? "B" : "C";
@@ -6113,13 +6151,25 @@ async function mcDay(env, day) { // -> array of records for the day (usually 0-3
 // Actor trust: each feed actor starts at 100. −25 per fixture-truth
 // contradiction, −10 per score contradiction, +1 per 100 consecutive
 // truth-confirmed items (cap 100). At ≤0 the actor is kill-switched: its
-// items are held, never posted, until a human re-enables it (trustReset +
-// a guard-log line — an operator action, no endpoint calls it).
+// items are held, never posted, until a human re-enables it (GET /trust-reset
+// + a guard-log line — an operator action, 2026-11-27 P1-8; /trust reads the
+// score first).
 const TRUTH_BLOCK_TTL = 7 * 86400;
 const TRUTH_TRUST_START = 100, TRUTH_TRUST_KILL = 0;
 const TRUTH_TRUST_DEC_TRUTH = 25, TRUTH_TRUST_DEC_SCORE = 10, TRUTH_TRUST_STREAK = 100;
 const TRUTH_TRUST_TTL = 90 * 86400;
-const truthBlockKeyFm = (fmId) => `blocked:${fmId}`;
+// 2026-11-27 (P1-5): the fmId block key is DAY-SCOPED (blocked:<day>:fm<id>).
+// The old day-less shape (blocked:<fmId>) refused a postponed fixture's REAL
+// posts when it replayed within 7 days under the same FotMob id — FotMob
+// keeps the id across a reschedule, so the block outlived the fixture's
+// scheduled day. The pair key was already day-scoped; the fmId key now is
+// too. The day is the fixture's SCHEDULED day (the day passed to
+// truthBlockWrite / the fixture's utcTime day at check time), never the
+// item's arrival day alone. A call with no day keeps the legacy day-less
+// shape (pre-fix blocks + callers that cannot know the day); isBlocked
+// checks the legacy key ONLY when no day is supplied, so a legacy row can
+// never block a replay whose day is known.
+const truthBlockKeyFm = (fmId, day) => (day ? `blocked:${day}:fm${fmId}` : `blocked:${fmId}`);
 const truthBlockKeyPair = (day, home, away) => { const ks = [teamKey(home).k, teamKey(away).k].sort(); return `blocked:${day}:${ks[0]}:${ks[1]}`; };
 function truthMemo(env) { if (!env.__truthBlocked) env.__truthBlocked = new Map(); return env.__truthBlocked; }
 async function truthBlockWrite(env, { fmId, home, away, day, reason, actor }) { // returns the block key; never throws. D1 first, KV mirror on failure. Writes BOTH keys when both are known (fmId + pair): the fmId key is checked by the hooks once fixtureTruth resolves the id, the pair key is checked by the top-of-loop gate before any FotMob lookup — writing only one left the other gate blind (PR B fix, found by the F1c/F3c tests: a goal-drop blocklisted by fmId alone was invisible to the pair check).
@@ -6130,11 +6180,11 @@ async function truthBlockWrite(env, { fmId, home, away, day, reason, actor }) { 
   if (reason === "postponed-late") return null;
   const now = Date.now(), exp = now + TRUTH_BLOCK_TTL * 1000;
   const keys = [];
-  if (fmId) keys.push(truthBlockKeyFm(fmId));
+  if (fmId) keys.push(truthBlockKeyFm(fmId, day || ymd(new Date())));
   if (home && away) keys.push(truthBlockKeyPair(day || ymd(new Date()), home, away));
   if (!keys.length) return null;
   const key = keys[0];
-  const val = JSON.stringify({ reason: reason || "postponed", actor: actor || "", firstSeen: new Date(now).toISOString(), home: home || "", away: away || "", fmId: fmId || "" });
+  const val = JSON.stringify({ reason: reason || "postponed", actor: actor || "", firstSeen: new Date(now).toISOString(), home: home || "", away: away || "", fmId: fmId || "", day: day || ymd(new Date()) }); // 2026-11-27 (P1-5): the blocked day rides in the value too, so ?blocked=1 / forensics can see which scheduled day a block belongs to
   for (const k of keys) {
     if (d1On(env)) { try { await d1Run(env, "INSERT OR REPLACE INTO blocked_fixtures(fixture_key, reason, actor, payload, created_at, expires_at) VALUES(?, ?, ?, ?, ?, ?)", [k, reason || "postponed", actor || "", val, now, exp]); } catch (e) { try { await guardLog(env, "d1_fallback", "block_write " + k, ["d1"]); } catch {} try { await d1NoteFallback(env, "block", k, TRUTH_BLOCK_TTL, val, false, "block"); } catch {} } } // P2-36: a failed block write also queues a reconciler marker so the block is not lost with the D1 outage
     try { if (env.STATE.putBatched) await env.STATE.putBatched(k, val, { expirationTtl: TRUTH_BLOCK_TTL }); else await env.STATE.put(k, val, { expirationTtl: TRUTH_BLOCK_TTL }); } catch {}
@@ -6143,8 +6193,16 @@ async function truthBlockWrite(env, { fmId, home, away, day, reason, actor }) { 
   return key;
 }
 async function isBlocked(env, { fmId, home, away, day }) { // true when a live block entry exists for the fixture. Never throws; a store outage reads as NOT blocked (the truth gate itself is the primary defense — the blocklist only prevents re-polling).
+  // 2026-11-27 (P1-5): the fmId key is day-scoped when a day is supplied
+  // (the fixture's scheduled day — callers pass t.day from fixtureTruth).
+  // With no day only the legacy day-less key is checked, so a legacy row
+  // can never block a replay whose day is known.
+  // 2026-11-27 (P2-38): only POSITIVE hits are memoised. A memoised miss
+  // hid a block written mid-tick by a parallel invocation until the next
+  // tick; a miss is now re-read from the store on every call (one D1/KV
+  // read per key — the same cost the miss already paid).
   const keys = [];
-  if (fmId) keys.push(truthBlockKeyFm(fmId));
+  if (fmId) keys.push(truthBlockKeyFm(fmId, day || null));
   if (home && away) keys.push(truthBlockKeyPair(day || ymd(new Date()), home, away));
   const memo = truthMemo(env);
   for (const k of keys) {
@@ -6152,7 +6210,7 @@ async function isBlocked(env, { fmId, home, away, day }) { // true when a live b
     let hit = false;
     if (d1On(env)) { try { const row = await d1First(env, "SELECT 1 AS one FROM blocked_fixtures WHERE fixture_key = ? AND expires_at > ?", [k, Date.now()]); if (row) hit = true; } catch {} }
     if (!hit) { try { if (await env.STATE.get(k)) hit = true; } catch {} }
-    memo.set(k, hit);
+    if (hit) memo.set(k, true);
     if (hit) return true;
   }
   return false;
@@ -6217,7 +6275,7 @@ async function trustBump(env, actor) { // one truth-confirmed item: streak +1; a
   await trustWrite(env, actor, next);
   return next;
 }
-async function trustReset(env, actor) { // HUMAN re-enable after a kill-switch: score back to 100, streak 0, guard-log line. Exported for the operator; no worker endpoint calls it.
+async function trustReset(env, actor) { // HUMAN re-enable after a kill-switch: score back to 100, streak 0, guard-log line. Exported for the operator; called by GET /trust-reset (QUOTA_KEY-gated, 2026-11-27 P1-8).
   if (!actor) return { score: TRUTH_TRUST_START, streak: 0 };
   const next = { score: TRUTH_TRUST_START, streak: 0 };
   await trustWrite(env, actor, next);
@@ -6548,6 +6606,9 @@ async function kickoffTick(env, dry = false) { // poll today's popular matches, 
           d = { fire: false, next: prev, why: "truth_" + tKo.state };
         } else if (tKo && tKo.state === "finished") {
           d = { fire: false, next: prev, why: "truth_finished" };
+        } else if (tKo && (await isBlocked(env, { fmId: tKo.fmId || undefined, home: e.home, away: e.away, day: tKo.day || ymd(new Date(e.date)) }))) { // 2026-11-27 (P2-22): the blocklist is consulted before firing, not only by the feed path (design §5.6). Truth said live but a block for THIS fixture-day stands (audit flag, another path's drop) — park as dead + visible log, never fire. Day-scoped fmId key (P1-5), so a replay under the same id is not refused for the original day's block. Memoised per tick by isBlocked (positive hits only, P2-38).
+          try { await guardLog(env, "truth_blocked", `${e.home} vs ${e.away} — ${e.lgName || L.k} :: detector KO refused, fixture blocklisted`, ["espn", "fm" + (tKo.fmId || "?")]); } catch {}
+          d = { fire: false, next: "dead", why: "truth_blocked" };
         }
       }
       if (!dry && d.next !== prev) { try { if (env.STATE.putBatched) await env.STATE.putBatched(key, d.next, { expirationTtl: KO_STATE_TTL }); else await env.STATE.put(key, d.next, { expirationTtl: KO_STATE_TTL }); } catch {} } // claim the new state first: exactly-once across ticks (a capped/refused KO is dropped, like a late feed event — never queued); batched via kc_mput, flushed by kvFlush — the shared-KO kc_claim below is the real exactly-once guard
@@ -6937,8 +6998,19 @@ async function manualFtTick(env, dry = false) {
       // STEP 7 (radical fix, design §8 step 7): a manual FT/KO/goal is checked against fixture truth before mcPublish. A blocklisted fixture is refused (truth_blocked — a human must clear the block explicitly, never silently). A drop state (postponed/cancelled/suspended/abandoned) is refused (truth_<state>). A live/not-started fixture is HELD for an FT (not finished yet — retry next tick) but proceeds for a KO/goal; a finished fixture proceeds for FT/goal but refuses a stale KO. An absent/unknown fixture proceeds — the human is the verifier when FotMob cannot adjudicate (e.g. Amputee WC, which FotMob does not cover). The POST /manual handler is intentionally NOT gated (entries are written ahead of the match; this pre-publish check is the guard).
       {
         let tM = null;
-        try { if (await isBlocked(env, { home: e.home, away: e.away, day: (e.date || "").slice(0, 10).replace(/-/g, "") || ymd(new Date()) })) { out.push({ key: e.key, kind, skip: "truth_blocked" }); try { await guardLog(env, "truth_blocked", `${e.home} vs ${e.away} — ${lgEn} :: manual ${kind} refused, fixture blocklisted`, ["manual"]); } catch {} continue; } } catch {}
-        try { tM = await fixtureTruth(env, { home: e.home, away: e.away, league: lgEn, actor: "manual", lgKey: "" }); } catch { tM = null; } // lgKey "" = team-only lookup: the manual league string is ambiguous ("Ligue 1" is BOTH the French and the Algerian league — feedLeagueKey resolves it to fra.1), so the teams are the identity, not the label.
+        // 2026-11-27 (P2-25): the manual entry may carry an explicit league
+        // key (e.lgKey, a canonical key such as "fra.1" / "alg") or a FotMob
+        // id (e.fmId, with or without the "fm" prefix) when the operator
+        // knows it — used when present, team-only lookup otherwise. The
+        // POST /manual handler stores entries verbatim, so no handler change
+        // is needed; the fields are documented on the route comment.
+        const eFmId = (e.fmId != null && String(e.fmId) !== "") ? String(e.fmId).replace(/^fm/i, "") : "";
+        const eLgKey = (e.lgKey || e.leagueKey || "");
+        try { if (await isBlocked(env, { ...(eFmId ? { fmId: eFmId } : {}), home: e.home, away: e.away, day: (e.date || "").slice(0, 10).replace(/-/g, "") || ymd(new Date()) })) { out.push({ key: e.key, kind, skip: "truth_blocked" }); try { await guardLog(env, "truth_blocked", `${e.home} vs ${e.away} — ${lgEn} :: manual ${kind} refused, fixture blocklisted`, ["manual"]); } catch {} continue; } } catch {}
+        try {
+          if (eFmId) { const detM = await fmDetails(env, eFmId); if (detM) tM = { ...fixtureTruthDecide(detM, { home: e.home, away: e.away }), fmId: eFmId, source: "fotmob" }; } // explicit FotMob id: decide straight from its matchDetails (no team-name twin can be resolved instead — the Sabah FA/FK case)
+          if (!tM) tM = await fixtureTruth(env, { home: e.home, away: e.away, league: lgEn, actor: "manual", lgKey: eLgKey }); // lgKey "" = team-only lookup: the manual league string is ambiguous ("Ligue 1" is BOTH the French and the Algerian league — feedLeagueKey resolves it to fra.1), so the teams are the identity, not the label. An explicit e.lgKey overrides it.
+        } catch { tM = null; }
         if (tM && TRUTH_DROP_STATES.includes(tM.state)) { out.push({ key: e.key, kind, skip: "truth_" + tM.state }); try { await guardLog(env, "truth_" + tM.state, `${e.home} vs ${e.away} — ${lgEn} :: manual ${kind} refused, fixture ${tM.state}`, ["manual", "fm" + (tM.fmId || "?")]); } catch {} continue; }
         if (tM && tM.state === "live" && kind === "ft") { out.push({ key: e.key, kind, skip: "truth_not_finished_yet" }); continue; }
         if (tM && tM.state === "postponed-late" && kind === "ft") { out.push({ key: e.key, kind, skip: "truth_not_finished_yet" }); continue; } // inferred postponed: the fixture is not proven finished — hold the FT like a live one. A manual KO/goal proceeds (the human is the verifier, same as absent/unknown).
@@ -7211,6 +7283,18 @@ async function mustCoverTick(env, dry = false) {
           continue;
         }
       }
+      // 2026-11-27 (P2-22): the blocklist is consulted here too, not only by
+      // the feed path (design §5.6: "a blocked fixture can never post through
+      // any path"). The truth gate above re-derives truth from the current
+      // snapshot, which is sufficient while truth and block agree — but the
+      // blocklist exists exactly for when they disagree (audit score-mismatch
+      // flags, a reason field FotMob later clears). Runs AFTER the truth gate
+      // so a live re-check still wins over a stale block for a NEW day (the
+      // fmId key is day-scoped, P1-5); a block for THIS fixture-day refuses
+      // the record with a visible out entry. Read-only in dry mode (the
+      // skip is reported, nothing is written). Memoised per tick by
+      // isBlocked's per-invocation memo (positive hits only, P2-38).
+      try { if (await isBlocked(env, { fmId: rec.fmId, home, away, day })) { try { await guardLog(env, "truth_blocked", `${home} vs ${away} — ${lgEn} :: mustCover record refused, fixture blocklisted`, ["mustcover", "fm" + rec.fmId]); } catch {} out.push({ fmId: rec.fmId, home, away, lg: lgEn, kind: "gate", skip: "truth_blocked" }); continue; } } catch {}
       const isFinal = isNewLeagueCup(lgEn, "mustcover") && cupFinalRound(det) === "final"; // 2026-11-21 (Egypt wiring, v137 on the FotMob path): the feed path sets isFinal via isCupFinal; must-cover never did, so a 0-big new-league cup final via FotMob was blocked by the both-big gate. det is already fetched — cupFinalRound reads it, no extra call. League matches short-circuit on isNewLeagueCup.
       const isPlayoff = isArgDomestic(lgEn, "mustcover") === "l1" && isArgPlayoffRound(cupFinalRound(det)); // 2026-11-26 (Momo: Boca–Rivadavia): Argentina league playoff (knockout) — one big team passes (round from FotMob matchDetails, same source as cupFinalRound)
       if (rec.lg === "alg" && !(isAlgBig7(home) && isAlgBig7(away))) { await ftSkippedMark(env, dry, "algeria", rec.fmId, home, away, lgEn); out.push({ fmId: rec.fmId, home, away, lg: lgEn, kind: "gate", skip: "algeria" }); continue; } // Tier B on the structured key — immune to league-name strings (covers goals + FT). 2026-11-24 (radical fix): was a silent `continue` — the drop left no trace anywhere. P1-7: the ft_skipped_algeria marker is the audit's first net for this deliberately-ungated match.
@@ -8044,6 +8128,24 @@ async function lineupRun__0(env, dry = false) {
         const un = await fmUnavailableNames(env, e.home, e.away, ymd(new Date(e.date)));
         if (un && un.size && ro.some((r) => r.xi.some((p) => un.has((playerKey(p.n || "").split(" ").pop() || ""))))) { await guardLog(env, "lineup_unavailable", `${e.home} vs ${e.away} — a listed starter is unavailable (suspended/injured)`, [e.id]); out.push({ kind: "lineup_skip", home: e.home, away: e.away, lg: luLg, fmId: e.id, skip: "unavailable" }); continue; } // P2-16: the guardLog line exists, but logTickSkips never saw it — the out entry surfaces it in the tick log too
       } catch {}
+      // 2026-11-27 (P2-23): fixture-truth check BEFORE posting the lineup —
+      // FotMob publishes XIs ~1h before KO, and a fixture postponed in that
+      // window still has a lineup. A DROP state (postponed/cancelled/
+      // suspended/abandoned) skips the post (truth_<state> + out entry) and
+      // seeds NO mcday coverage. HOLD states proceed: a pre-KO fixture reads
+      // not-started, which is expected 1h before kickoff — only a proven
+      // DROP refuses. A blocklisted fixture is refused too (truth_blocked).
+      // Runs after the XI/unavailable checks (no wasted truth call on a
+      // tie that would skip anyway) and before the card build / send2.
+      {
+        let tLu = null;
+        try { tLu = await fixtureTruth(env, { home: e.home, away: e.away, league: luLg, actor: "lineup", lgKey: L.k }); } catch { tLu = null; }
+        if (tLu && TRUTH_DROP_STATES.includes(tLu.state)) { out.push({ kind: "lineup_skip", home: e.home, away: e.away, lg: luLg, fmId: e.id, skip: "truth_" + tLu.state }); try { await guardLog(env, "truth_" + tLu.state, `${e.home} vs ${e.away} — ${luLg} :: lineup refused, fixture ${tLu.state}`, ["lineup", "fm" + (tLu.fmId || "?")]); } catch {} continue; }
+        try {
+          const luFmId = String(e.id).startsWith("fm") ? String(e.id).slice(2) : (tLu && tLu.fmId ? String(tLu.fmId) : "");
+          if (await isBlocked(env, { ...(luFmId ? { fmId: luFmId } : {}), home: e.home, away: e.away, day: (tLu && tLu.day) || ymd(new Date(e.date)) })) { out.push({ kind: "lineup_skip", home: e.home, away: e.away, lg: luLg, fmId: e.id, skip: "truth_blocked" }); try { await guardLog(env, "truth_blocked", `${e.home} vs ${e.away} — ${luLg} :: lineup refused, fixture blocklisted`, ["lineup"]); } catch {} continue; }
+        } catch {}
+      }
       const srcXi = new Map(ro.map((r) => [r.team, [...r.xi]])); // source (tactical) order for the emerald card — the kit keeps it within each group; the text caption below keeps the jersey-sorted order
       ro.sort((a, b) => b.home - a.home);
       for (const r of ro) { r.xi.sort((a, b) => (POSRANK[a.pos] ?? 9) - (POSRANK[b.pos] ?? 9) || (a.j || 99) - (b.j || 99)); if (!r.coach || badCoachName(r.coach)) r.coach = await coachOf(env, r.team); if (badCoachName(r.coach)) r.coach = ""; } // FotMob already carries the coach (authoritative, from the match data) — keep it; coachOf fills in only when empty. 2026-11-23: a federation name in the coach field (River–Lanús) is rejected and re-resolved, never posted.
@@ -10173,11 +10275,44 @@ const GOALBOT = {
       if (!env.QUOTA_KEY || req.headers.get("x-kahwa-key") !== env.QUOTA_KEY.trim()) return new Response("no", { status: 403 });
       try { return Response.json(await quotaDO(env0, { op: "wc" })); } catch (e) { return Response.json({ ok: false, err: String(e).slice(0, 120), writes: null }); }
     }
+    if (new URL(req.url).searchParams.get("blocked") === "1") { // 2026-11-27 (P2-38): read-only list of LIVE blocks, so the operator can discover the exact key to clear instead of hand-constructing it (the D4 test itself got the day wrong — the same failure an operator hits at 2 a.m.). QUOTA_KEY-gated (feedAuthOk: k= or header). Reads D1 blocked_fixtures (the primary store when D1 is on); with D1 off the blocks live in the DO/KV mirror, which cannot be enumerated, and the endpoint says so. Keys are the canonical shapes (day-scoped pair + day-scoped fmId, P1-5) — pass any listed key verbatim to /unblock.
+      if (!feedAuthOk(req, env)) return new Response("no", { status: 403 });
+      if (!d1On(env)) return Response.json({ ok: false, err: "d1-off", note: "blocked_fixtures lives in D1; with D1 off, blocks live in the DO/KV mirror and cannot be enumerated — clear by exact key via /unblock" });
+      let rows = [];
+      try { const r = await d1All(env, "SELECT fixture_key, reason, actor, expires_at FROM blocked_fixtures WHERE expires_at > ? ORDER BY expires_at ASC LIMIT 500", [Date.now()]); rows = (r && r.results) || []; } catch (e) { return Response.json({ ok: false, err: String(e).slice(0, 120) }); }
+      return Response.json({ ok: true, source: "d1", count: rows.length, blocked: rows.map((x) => ({ key: x.fixture_key, reason: x.reason, actor: x.actor, expiresAt: new Date(x.expires_at).toISOString() })) });
+    }
     if (new URL(req.url).pathname === "/unblock") { // 2026-11-26 (false-postponed fix): the manual unblock the radical-fix design §5.6 requires but never built — a human clears a blocklist entry explicitly. QUOTA_KEY auth (header or k= param, same as /kvthr). ONLY keys starting with "blocked:" can be removed (the truth blocklist); anything else is refused. Releases the DO entry + the KV mirror + the D1 claims row (unclaim) AND the D1 blocked_fixtures row (d1BlockDelete — P0-2 fix 2026-11-27: unclaim alone only deleted the claims row, so a D1-written block survived and isBlocked kept returning true while the handler reported gone:true). wasBlocked is read from D1 ∪ DO ∪ KV before the delete; gone is verified against the DO AND D1 after it (both reported per key). GET ?key=<key> (repeatable) &k=<QUOTA_KEY>. The 26 Nov false blocks (fm6112252 / fm6112359, both keys each) are cleared with this after the fix deploys — they live in the DO, not D1 (the live D1 has no blocked_fixtures table) and not raw KV (putBatched flushes to the DO).
       const q = new URL(req.url).searchParams;
       if (!env.QUOTA_KEY || (q.get("k") || req.headers.get("x-kahwa-key")) !== env.QUOTA_KEY.trim()) return new Response("no", { status: 403 });
       const keys = q.getAll("key").filter(Boolean);
-      if (!keys.length) return Response.json({ ok: false, err: "key required" }, { status: 400 });
+      // 2026-11-27 (P2-38): /unblock also accepts home/away/day (+ optional
+      // fmId / lgKey / league) and resolves the canonical keys itself, so
+      // the operator never hand-constructs a key (the D4 test got the day
+      // wrong doing exactly that). Resolves the pair key directly and the
+      // fmId key via fixtureTruth (or the given fmId); BOTH fmId shapes are
+      // cleared (day-scoped + legacy day-less) so a pre-fix block is cleared
+      // too. The resolved keys then run the same per-key loop below (which
+      // already deletes the D1 blocked_fixtures row + clears the memo —
+      // PR #60 / P0-2, merged 2026-11-27); this resolution only ADDS keys.
+      let resolvedFrom = null;
+      if (!keys.length) {
+        const home = (q.get("home") || "").trim(), away = (q.get("away") || "").trim();
+        const day = (q.get("day") || "").replace(/-/g, "");
+        const fmIdQ = (q.get("fmId") || q.get("fmid") || "").replace(/^fm/i, "");
+        if (home && away && day) {
+          resolvedFrom = { home, away, day };
+          keys.push(truthBlockKeyPair(day, home, away));
+          let rFmId = fmIdQ, rDay = day;
+          if (!rFmId) { try { const tU = await fixtureTruth(env, { home, away, league: q.get("league") || "", actor: "manual", lgKey: q.get("lgKey") || "" }); if (tU && tU.fmId) { rFmId = String(tU.fmId); if (tU.day) rDay = tU.day; } } catch {} }
+          if (rFmId) { keys.push(truthBlockKeyFm(rFmId, rDay)); keys.push(truthBlockKeyFm(rFmId)); }
+        } else if (fmIdQ) {
+          resolvedFrom = { fmId: fmIdQ };
+          if (day) keys.push(truthBlockKeyFm(fmIdQ, day));
+          keys.push(truthBlockKeyFm(fmIdQ));
+        }
+      }
+      if (!keys.length) return Response.json({ ok: false, err: "key required (or home+away+day)" }, { status: 400 });
       const results = [];
       for (const key of keys) {
         if (!key.startsWith("blocked:")) { results.push({ key, ok: false, err: "key must start with blocked:" }); continue; }
@@ -10193,7 +10328,21 @@ const GOALBOT = {
         try { await guardLog(env, "unblock", key + " wasBlocked=" + wasBlocked + " gone=" + gone + " d1gone=" + goneD1, ["manual"]); } catch {}
         results.push({ key, ok: gone, wasBlocked, wasD1, gone, goneDo, goneD1 });
       }
-      return Response.json({ ok: results.every((r) => r.ok), results });
+      return Response.json({ ok: results.every((r) => r.ok), results, ...(resolvedFrom ? { resolvedFrom } : {}) });
+    }
+    if (new URL(req.url).pathname === "/trust") { // 2026-11-27 (P1-8): trust READ — the operator sees an actor's score/streak (and whether it is kill-switched) before resetting. QUOTA_KEY-gated (feedAuthOk: k= param or header, same as /unblock). GET ?actor=<bluesky handle>&k=<QUOTA_KEY>. Read-only; no state is written.
+      if (!feedAuthOk(req, env)) return new Response("no", { status: 403 });
+      const actor = (new URL(req.url).searchParams.get("actor") || "").trim();
+      if (!actor) return Response.json({ ok: false, err: "actor required" }, { status: 400 });
+      const t = await trustGet(env, actor);
+      return Response.json({ ok: true, actor, score: t.score, streak: t.streak, killSwitched: t.score <= TRUTH_TRUST_KILL });
+    }
+    if (new URL(req.url).pathname === "/trust-reset") { // 2026-11-27 (P1-8): the kill-switch re-enable trustReset NEVER had an operator path (zero callers, no endpoint — a kill-switched actor's league stayed dark until manual D1/KV surgery). QUOTA_KEY-gated (feedAuthOk: k= param or header, same as /unblock). GET ?actor=<bluesky handle>&k=<QUOTA_KEY>. trustReset restores score 100 / streak 0 and guard-logs "trust_reset".
+      if (!feedAuthOk(req, env)) return new Response("no", { status: 403 });
+      const actor = (new URL(req.url).searchParams.get("actor") || "").trim();
+      if (!actor) return Response.json({ ok: false, err: "actor required" }, { status: 400 });
+      const t = await trustReset(env, actor);
+      return Response.json({ ok: true, actor, score: t.score, streak: t.streak, reset: true });
     }
     if (new URL(req.url).pathname === "/kvthr") { // KV guard v2: POST {src, ops:{r,w,d,l,err,limitHit}, lvl?, why?} (x-kahwa-key = QUOTA_KEY)
       if (!env.QUOTA_KEY || (req.headers.get("x-kahwa-key") || new URL(req.url).searchParams.get("k")) !== env.QUOTA_KEY.trim()) return new Response("no", { status: 403 });
@@ -10245,7 +10394,7 @@ const GOALBOT = {
       if (!env.QUOTA_KEY || (q.get("k") || req.headers.get("x-kahwa-key")) !== env.QUOTA_KEY.trim()) return new Response("no", { status: 403 });
       if (q.get("act") === "1") return Response.json(await cxActive(env, Date.now()));
       return Response.json(await cupsTick(env, { dry: q.get("dry") !== "0", only: q.get("id") || null, force: true, now: +q.get("now") || 0 })); }
-    if (new URL(req.url).pathname === "/manual") { // manual FT results for tournaments no source covers (Amputee WC 2026) — X-Kahwa-Key or k=QUOTA_KEY. POST {list:[{key,home,away,hs,as,comp,round,date,kind,status}]} writes KV manual:ft (5d TTL); GET returns it. The minute tick (manualFtTick) publishes entries once via mcPublish — Final: ko+goal+ft (goal entries need player/min/team + hs/as after the goal, each goal its own key); QF/SF: ft only.
+    if (new URL(req.url).pathname === "/manual") { // manual FT results for tournaments no source covers (Amputee WC 2026) — X-Kahwa-Key or k=QUOTA_KEY. POST {list:[{key,home,away,hs,as,comp,round,date,kind,status}]} writes KV manual:ft (5d TTL); entries may also carry lgKey (canonical league key, e.g. "fra.1") and/or fmId (FotMob id, "fm" prefix optional) — manualFtTick uses them for the fixture-truth check when present (P2-25, 2026-11-27), team-only lookup otherwise. GET returns it. The minute tick (manualFtTick) publishes entries once via mcPublish — Final: ko+goal+ft (goal entries need player/min/team + hs/as after the goal, each goal its own key); QF/SF: ft only.
       const q = new URL(req.url).searchParams;
       if (!env.QUOTA_KEY || (q.get("k") || req.headers.get("x-kahwa-key")) !== env.QUOTA_KEY.trim()) return new Response("no", { status: 403 });
       if (req.method === "POST") { const b = await req.json().catch(() => null); if (!b || !Array.isArray(b.list)) return Response.json({ ok: false, err: "list[] required" }, { status: 400 }); await env.STATE.put("manual:ft", JSON.stringify(b.list.slice(0, 32)), { expirationTtl: 86400 * 5 }); return Response.json({ ok: true, n: b.list.length }); }
@@ -10271,6 +10420,39 @@ const GOALBOT = {
       if (await env.STATE.get(key)) return Response.json({ dup: true, via: await env.STATE.get(key) });
       let via = "";
       b.message = tagify(b.message || "", [], "reel"); // video bulletin = reel: <= 3 tags (hashtag method v2)
+      // 2026-11-27 (P2-24): the bulletin's fixture claims run through
+      // fixtureTruth before posting — WHEN the payload carries fixture
+      // identity. The builder (GitHub Actions) may send a single fixture
+      // (fmId, or home+away with optional league/lgKey/day) or a fixtures[]
+      // array of the same shape. A DROP state (postponed/cancelled/
+      // suspended/abandoned) REFUSES the bulletin (409, nothing posted, no
+      // bul: marker claimed). A HOLD state (live/not-started/absent/unknown)
+      // logs bulletin_truth_<state> and proceeds — the bulletin summarises
+      // events that already passed the feed/mustCover gates at post time, so
+      // a hold is not proof of falsity. When the payload carries NO fixture
+      // identity at all, the post is guard-logged with its provenance
+      // (bulletin_no_fixture: date/title/message head) and proceeds under
+      // the token gate — the free-text message itself is NOT parsed for
+      // fixture claims. RESIDUAL (documented): a bulletin whose message
+      // asserts a fixture result without sending fixture identity cannot be
+      // verified from this repo; verification depends on the builder sending
+      // fixtures[] (or fmId/home+away) — or on the summary-only-already-
+      // posted-events discipline in the builder.
+      {
+        const bFix = Array.isArray(b.fixtures) ? b.fixtures : ((b.fmId || (b.home && b.away)) ? [{ fmId: b.fmId, home: b.home, away: b.away, league: b.league, lgKey: b.lgKey, day: b.day }] : []);
+        for (const fx of bFix) {
+          if (!fx || typeof fx !== "object") continue;
+          let tB = null;
+          try {
+            const fxFmId = (fx.fmId != null && String(fx.fmId) !== "") ? String(fx.fmId).replace(/^fm/i, "") : "";
+            if (fxFmId) { const detB = await fmDetails(env, fxFmId); if (detB) tB = { ...fixtureTruthDecide(detB, { home: fx.home || detB?.header?.teams?.[0]?.name || "", away: fx.away || detB?.header?.teams?.[1]?.name || "" }), fmId: fxFmId, source: "fotmob" }; }
+            if (!tB && fx.home && fx.away) tB = await fixtureTruth(env, { home: fx.home, away: fx.away, league: fx.league || "", actor: "bulletin", lgKey: fx.lgKey !== undefined ? fx.lgKey : "" });
+          } catch { tB = null; }
+          if (tB && TRUTH_DROP_STATES.includes(tB.state)) return Response.json({ ok: false, err: "truth_" + tB.state, fmId: tB.fmId || fx.fmId || null }, { status: 409 });
+          if (tB && !b.dry) { try { await guardLog(env, "bulletin_truth_" + tB.state, `${fx.home || ""} vs ${fx.away || ""} — bulletin fixture ${tB.state}`, ["bulletin", "fm" + (tB.fmId || "?")]); } catch {} }
+        }
+        if (!bFix.length && !b.dry) { try { await guardLog(env, "bulletin_no_fixture", `${b.date || ""} ${b.title || ""} :: bulletin carries no fixture identity — claims unverified, token-gated only :: ${(b.message || "").slice(0, 120)}`, ["bulletin"]); } catch {} }
+      }
       if (!b.dry) {
         const bp = await bufferPost(env, b.message, "", b.video);
         if (bp === true) via = "buffer"; // any chain provider published (Buffer/Zernio/WoopSocial/ShapelessAI/Hermoso); exact one in "provider"
@@ -10318,6 +10500,19 @@ const GOALBOT = {
     // pday:<date> is NOT a publish count either: it is the day-cap counter,
     // incremented when an event passes the day-cap check (it counts cap-passing
     // events, incl. guard blocks/dups) — it is a cap input, not a success count.
+    // 2026-11-27 (P1-22): the diagnostic endpoints are QUOTA_KEY-gated, the
+    // same key as ?dostats — ?review=1 (guard log + rev:names), ?ztest=1
+    // (live Zernio account list), ?btest=1 (Buffer account + key length),
+    // ?sstat/?hstat/?bstat/?wstat/?zstat (provider on/off, key presence,
+    // counters, last errors) and ?feedplan (feed-plan shadow report) were
+    // all readable with NO auth while ?ztest=2 / ptest / ?dostats were
+    // gated. NOTE on the check used: ?dostats itself takes the header
+    // ONLY (x-kahwa-key), but the daily reconciler reads
+    // ?review=1&k=QUOTA_KEY — so this gate uses feedAuthOk (k= param OR
+    // header, the /unblock + ?job=feed pattern), NOT the dostats
+    // header-only check, or the reconciler would break. ?tr= (dictionary
+    // view) and /tags stay public read-only, as before.
+    { const dq = new URL(req.url).searchParams; const diag = ["sstat", "hstat", "bstat", "wstat", "zstat", "feedplan", "review"].some((p) => dq.get(p) === "1") || dq.get("ztest") === "1" || dq.get("btest") === "1"; if (diag && !feedAuthOk(req, env)) return new Response("no", { status: 403 }); }
     if (new URL(req.url).searchParams.get("sstat") === "1") return Response.json({ on: env.SHAPELESS_ON, hasKey: !!env.SHAPELESS_KEY, today: await env.STATE.get("sokday:" + new Date().toISOString().slice(0, 10)), attempts: await env.STATE.get("sday:" + new Date().toISOString().slice(0, 10)), cap: env.SHAPELESS_DAILY || "10", lastOk: JSON.parse((await env.STATE.get("sok")) || "null"), lastErr: JSON.parse((await env.STATE.get("serr")) || "null"), skip: await env.STATE.get("sskip") });
     if (new URL(req.url).searchParams.get("hstat") === "1") return Response.json({ on: env.HERMOSO_ON, hasKey: !!env.HERMOSO_KEY, today: await env.STATE.get("hokday:" + new Date().toISOString().slice(0, 10)), attempts: await env.STATE.get("hday:" + new Date().toISOString().slice(0, 10)), lastOk: JSON.parse((await env.STATE.get("hok")) || "null"), lastErr: JSON.parse((await env.STATE.get("herr")) || "null"), skip: await env.STATE.get("hskip") });
     { const pt = new URL(req.url).searchParams.get("ptest"); // publisher key tests (X-Kahwa-Key). ptest=read: read-only probes; ptest=sched: schedule a 2027 post on ShapelessAI + a 2027 DRAFT on Hermoso, read back, cancel (nothing public)

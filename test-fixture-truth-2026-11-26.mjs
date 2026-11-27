@@ -173,21 +173,29 @@ function makeMockD1() {
   const env = makeEnvNoD1();
   checkBool("F1 unblocked fixture -> false", (await isBlocked(env, { fmId: 5989893, home: "CR Belouizdad", away: "CS Constantine", day: "20261125" })) === false);
   const key = await truthBlockWrite(env, { fmId: 5989893, home: "CR Belouizdad", away: "CS Constantine", day: "20261125", reason: "postponed", actor: "algeria.goalbot.dev" });
-  checkEq("F2 block key is blocked:<fmId>", key, "blocked:5989893");
+  checkEq("F2 block key is blocked:<day>:fm<fmId> (day-scoped since P1-5, 2026-11-27 — a rescheduled fixture replays under the same id)", key, "blocked:20261125:fm5989893");
   checkBool("F3 blocked by fmId -> true", (await isBlocked(env, { fmId: 5989893, home: "CR Belouizdad", away: "CS Constantine", day: "20261125" })) === true);
   checkBool("F4 fmId+pair write covers BOTH keys (both-keys write, PR B — the top-of-loop pair gate must see a block written by a hook that knew the fmId; the old 'fmId does NOT cover the pair' premise is superseded)", (await isBlocked(env, { home: "CR Belouizdad", away: "CS Constantine", day: "20261125" })) === true);
   const envB = makeEnvNoD1();
   await truthBlockWrite(envB, { fmId: 5989893, reason: "postponed", actor: "algeria.goalbot.dev" }); // fmId ONLY, no pair given
   checkBool("F4b fmId-only write does NOT cover the pair key (no pair was given to write)", (await isBlocked(envB, { home: "CR Belouizdad", away: "CS Constantine", day: "20261125" })) === false);
-  checkBool("F4c fmId-only write DOES cover the fmId key", (await isBlocked(envB, { fmId: 5989893 })) === true);
+  // P1-5 (2026-11-27): the fmId key is day-scoped, and truthBlockWrite
+  // defaults a missing day to TODAY — so the row it wrote is
+  // blocked:<today>:fm5989893, and isBlocked finds it only when the day
+  // is given. A day-less isBlocked call checks ONLY the legacy
+  // blocked:<fmId> row, by design (a legacy row must never block a
+  // replay whose day is known).
+  checkBool("F4c fmId-only write DOES cover the fmId key (with its day)", (await isBlocked(envB, { fmId: 5989893, day: ymd(new Date()) })) === true);
+  checkBool("F4c2 fmId-only write does NOT cover a day-less isBlocked call (legacy key only)", (await isBlocked(envB, { fmId: 5989893 })) === false);
   const pairKey = await truthBlockWrite(env, { home: "CR Belouizdad", away: "CS Constantine", day: "20261125", reason: "postponed", actor: "algeria.goalbot.dev" });
   checkBool("F5 pair block key is day + sorted teamKeys", pairKey.startsWith("blocked:20261125:") && pairKey === truthBlockKeyPair("20261125", "CS Constantine", "CR Belouizdad"), pairKey);
   checkBool("F6 blocked by pair after pair write -> true", (await isBlocked(env, { home: "CS Constantine", away: "CR Belouizdad", day: "20261125" })) === true);
   checkBool("F7 a different fixture is not blocked", (await isBlocked(env, { fmId: 5989900, home: "MC Alger", away: "JS Kabylie", day: "20261125" })) === false);
   // memo: delete the KV entries — the memo (write-through) still says blocked
-  await env.STATE.delete("blocked:5989893");
+  await env.STATE.delete("blocked:20261125:fm5989893");
   checkBool("F8 memo: a block written mid-tick stays visible after the KV row is gone", (await isBlocked(env, { fmId: 5989893, home: "CR Belouizdad", away: "CS Constantine", day: "20261125" })) === true);
-  checkEq("F9 truthBlockKeyFm shape", truthBlockKeyFm(5989893), "blocked:5989893");
+  checkEq("F9 truthBlockKeyFm shape (day-scoped)", truthBlockKeyFm(5989893, "20261125"), "blocked:20261125:fm5989893");
+  checkEq("F9b truthBlockKeyFm without a day keeps the legacy day-less shape", truthBlockKeyFm(5989893), "blocked:5989893");
 }
 {
   const env = makeEnvNoD1();
@@ -196,11 +204,11 @@ function makeMockD1() {
   const before = Date.now();
   await truthBlockWrite(env, { fmId: 5989893, home: "CR Belouizdad", away: "CS Constantine", day: "20261125", reason: "postponed", actor: "algeria.goalbot.dev" });
   const after = Date.now();
-  const row = rows.blocked_fixtures.get("blocked:5989893");
+  const row = rows.blocked_fixtures.get("blocked:20261125:fm5989893");
   checkBool("F10 D1 row written (blocked_fixtures)", !!row, JSON.stringify([...rows.blocked_fixtures.keys()]));
   checkBool("F11 D1 row expires_at is created_at + 7 days (TTL)", !!row && row.expires_at - row.created_at === 7 * 86400 * 1000, row ? String(row.expires_at - row.created_at) : "no row");
   checkBool("F12 D1 row reason + actor stored", !!row && row.reason === "postponed" && row.actor === "algeria.goalbot.dev", JSON.stringify(row));
-  checkBool("F13 isBlocked reads the D1 row (not just the KV mirror)", (await isBlocked(env, { fmId: 5989893 })) === true);
+  checkBool("F13 isBlocked reads the D1 row (not just the KV mirror)", (await isBlocked(env, { fmId: 5989893, day: "20261125" })) === true);
   checkBool("F14 D1 write used INSERT OR REPLACE (idempotent re-block)", calls.some((c) => /INSERT OR REPLACE INTO blocked_fixtures/.test(c.sql)), JSON.stringify(calls.map((c) => c.sql).slice(0, 3)));
   void before; void after;
 }
