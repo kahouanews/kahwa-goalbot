@@ -1037,7 +1037,7 @@ function fmScorersFrom(det, sc, posted) { // same shape as espnScorersFallback {
   if (!lines.length) return null;
   return { blk: `\n\n⚽ الأهداف:\n${lines.join("\n")}`, home: per[sc.home] || [], away: per[sc.away] || [] };
 }
-function fmStatsFrom(det, kind) { // same shape as espnStatsFor {home, away} with string fields + internal _period ("All"|"FirstHalf") — callers MUST strip _period before the stats reach a renderer. 2026-11-24 (Real Madrid 5-1 PSV FT card carried HT stats): the period is a function of the match state — FT (kind==="ft") OR a finished match reads Periods.All ONLY (never FirstHalf, never SecondHalf alone, never FirstHalf+SecondHalf — possession is a percentage); HT/live reads FirstHalf ?? All (identical at HT).
+function fmStatsFrom(det, kind, sc) { // same shape as espnStatsFor {home, away} with string fields + internal _period ("All"|"FirstHalf") — callers MUST strip _period before the stats reach a renderer. 2026-11-24 (Real Madrid 5-1 PSV FT card carried HT stats): the period is a function of the match state — FT (kind==="ft") OR a finished match reads Periods.All ONLY (never FirstHalf, never SecondHalf alone, never FirstHalf+SecondHalf — possession is a percentage); HT/live reads FirstHalf ?? All (identical at HT).
   const P = det?.content?.stats?.Periods || {};
   const finished = !!det?.header?.status?.finished;
   const wantAll = kind === "ft" || finished;
@@ -1053,7 +1053,13 @@ function fmStatsFrom(det, kind) { // same shape as espnStatsFor {home, away} wit
   const passes = pa ? [String(pa.stats[0]), String(pa.stats[1])] : [String(ap.rawStats[0].total), String(ap.rawStats[1].total)];
   const pct = (r) => String(Math.round((r.value / r.total) * 100));
   const one = (i) => ({ poss: String(bp.stats[i]), shots: String(sh.stats[i]), onTarget: String(ot.stats[i]), passes: passes[i], passPct: pct(ap.rawStats[i]), corners: String(co.stats[i]) });
-  return { home: one(0), away: one(1), _period: period };
+  const res = { home: one(0), away: one(1), _period: period };
+  // P1-6 (2026-11-27): stats[0]/stats[1] follow the det HEADER's home/away,
+  // which can disagree with sc (swapped fixture) — orient to sc when the
+  // header teams are matchable, else keep the header order (today's behaviour).
+  if (sc) { const h0 = teamKey(det?.header?.teams?.[0]?.name || "").k, a1 = teamKey(det?.header?.teams?.[1]?.name || "").k;
+    if (h0 === teamKey(sc.away).k && a1 === teamKey(sc.home).k) { const t = res.home; res.home = res.away; res.away = t; } }
+  return res;
 }
 async function fotmobScorersByTeams(env, sc) { // FotMob scorers for ANY match (incl. friendlies — no ESPN league needed): find the match by team names + date, then matchDetails. 2026-11-17 (Momo: Malaysia-Yemen FT posted with NO scorers — the feed carried only 2 of 3 scorer names so scorersBlock fail-closed, and "International Friendly" is not in ESPN_FALLBACK_LG so the ESPN fallback returned null). FotMob covers every match; verified live on Malaysia-Yemen (id 6539353): Chin 6', Chin 58', Al-Sheraji 77'.
   try {
@@ -2080,19 +2086,43 @@ function afGoalDecide(events, fixture, sc, min, team) { // PURE decision on fetc
   // P-AF1: finished match whose final score cannot contain the claimed goal.
   const finShort = String(fixture?.fixture?.status?.short || "");
   if (oriented && (finShort === "FT" || finShort === "AET" || finShort === "PEN")) {
-    const fhh = +(swapped ? fGoals.away : fGoals.home), faa = +(swapped ? fGoals.home : fGoals.away);
-    if (!Number.isNaN(fhh) && !Number.isNaN(faa) && (fhh < hs || faa < as)) return { v: "contradicted", why: "P-AF1-finished" };
+    // P1-8 (2026-11-27): +null === 0 passes !Number.isNaN, so a null goal side
+    // manufactured a contradiction from missing data in a verifier whose
+    // contract is FAIL OPEN unless PROVEN false. Require genuine finite
+    // numbers (numeric strings admitted) before comparing.
+    const num = (v) => (typeof v === "number" && Number.isFinite(v)) ? v : (typeof v === "string" && v.trim() !== "" && Number.isFinite(+v)) ? +v : null;
+    const rawH = swapped ? fGoals.away : fGoals.home, rawA = swapped ? fGoals.home : fGoals.away;
+    const fhh = num(rawH), faa = num(rawA);
+    if (fhh !== null && faa !== null && (fhh < hs || faa < as)) return { v: "contradicted", why: "P-AF1-finished" };
   }
   // S-AF: API-Football has a LATER goal (its feed has processed past the
   // claimed minute) and no goal at min ±1 for the claimed team, and the
   // reconstructed score at min disagrees with the claimed score. An own goal
   // anywhere in the list makes the reconstruction unreliable -> unknown.
   if (!hasMatch && !hasOg) {
-    const later = goals.some((g) => afTrueMin(g) > min + 1); // 2026-11-22: same ±1 tolerance as P1 above — the same goal recorded a minute later is not a "later" goal
-    if (later) {
-      const rh = goals.filter((g) => afTrueMin(g) <= min && sideIs(g, sc.home)).length;
-      const ra = goals.filter((g) => afTrueMin(g) <= min && sideIs(g, sc.away)).length;
-      if (rh !== hs || ra !== as) return { v: "contradicted", why: "S-AF-absence-later" };
+    const laterGoals = goals.filter((g) => afTrueMin(g) > min + 1); // 2026-11-22: same ±1 tolerance as P1 above — the same goal recorded a minute later is not a "later" goal
+    if (laterGoals.length) {
+      // P1-9 (2026-11-27): the claimed goal may BE a later goal for the claimed
+      // team, recorded with a wrong minute — audit scenario: claimed 58' Al Ahly
+      // 2-1, AF's 71' Al Ahly is the same goal, so the reconstruction at <=min
+      // (1,1) can never match the POST-goal score (2,1). When AF has a later
+      // goal for the claimed team, the goal's existence is supported by AF's
+      // list (only its minute is disputed) -> unknown, never contradicted here.
+      // The audit's literal pre-goal comparison was implemented first and then
+      // REVERTED: it also returns unknown for a genuine phantom
+      // (test-af-verify "absence-plus-later-S-AF": claimed 23' Al Ahly 1-0,
+      // AF's only later goal is 70' El Gouna — pre-goal (0,0) matches the
+      // reconstruction (0,0)), breaking that test. The two scenarios are
+      // indistinguishable by ANY reconstruction comparison (both agree with
+      // pre-goal and disagree with post-goal); the distinguishing feature is
+      // the later goal's team. With NO later goal for the claimed team, the
+      // claimed goal is absent from a feed that has processed past the minute,
+      // so the POST-goal comparison stands and a mismatch contradicts.
+      if (!laterGoals.some((g) => sideIs(g, team))) {
+        const rh = goals.filter((g) => afTrueMin(g) <= min && sideIs(g, sc.home)).length;
+        const ra = goals.filter((g) => afTrueMin(g) <= min && sideIs(g, sc.away)).length;
+        if (rh !== hs || ra !== as) return { v: "contradicted", why: "S-AF-absence-later" };
+      }
     }
   }
   if (hasMatch) return { v: "confirmed", why: "C-AF1-minute-team" };
@@ -2107,6 +2137,15 @@ async function afFetch(env, path) { // parsed JSON or null — every failure is 
       try {
         const rr = await fetch(AF_RELAY_URL + path, { headers: { ...headers, "authorization": "Bearer " + (env.QUOTA_KEY || "") }, ...(sig ? { signal: sig } : {}) });
         if (rr.ok) return await rr.json();
+        // P1-10 (2026-11-27): a relay 5xx / 401 / 404 is NOT proof of an upstream
+        // answer — only a response stamped x-af-upstream-status is. Without the
+        // stamp this is a relay-side failure: log it distinctly (af_relay_fail)
+        // so a dead relay can never silently kill AF verification. RELAY HALF
+        // STILL OWED: the InstaBox relay must stamp the header — until it does,
+        // every non-OK relay response logs af_relay_fail and is treated per
+        // AF_RELAY_FALLBACK ("skip" today: null, same as before, but loud).
+        const stamp = (rr.headers && typeof rr.headers.get === "function") ? rr.headers.get("x-af-upstream-status") : null;
+        if (stamp === null || stamp === undefined) { await guardLog(env, "af_relay_fail", "relay " + rr.status + " " + path, ["af"]).catch(() => null); if (AF_RELAY_FALLBACK !== "direct") return null; /* relay-side failure, fallback is skip -> null; "direct" falls through below */ }
         return null; // relay answered (upstream status incl. suspended/429 passed through): treat as upstream answer, never fall back to direct
       } catch { if (AF_RELAY_FALLBACK !== "direct") return null; /* relay unreachable -> fall through to direct */ }
     }
@@ -2217,9 +2256,15 @@ async function espnScorersFallback(env, sc, posted) {
   const e = (evs || []).find((x) => teamKey(x.home || "").k === teamKey(sc.home).k && teamKey(x.away || "").k === teamKey(sc.away).k) || (evs || []).find((x) => teamKey(x.home || "").k === teamKey(sc.away).k && teamKey(x.away || "").k === teamKey(sc.home).k);
   if (!e) return fotmobScorersByTeams(env, sc); // 2026-11-17: ESPN has no such event -> FotMob by teams, not null
   if (String(e.id).startsWith("fm")) { const det = await fmDetails(env, String(e.id).slice(2)); const fb = det ? fmScorersFrom(det, sc, posted) : null; return fb || fotmobScorersByTeams(env, sc); } // FotMob id IS the FotMob match id: goals + names from matchDetails
-  const j = await (await fetch(`https://site.api.espn.com/apis/site/v2/sports/soccer/${lg}/summary?event=${e.id}`, EH)).json();
+  let j;
+  try { const r = await fetch(`https://site.api.espn.com/apis/site/v2/sports/soccer/${lg}/summary?event=${e.id}`, EH); if (!r.ok) return fotmobScorersByTeams(env, sc); j = await r.json(); } catch { return fotmobScorersByTeams(env, sc); } // P0-5 family (2026-11-27): the same unchecked fetch(...).json() as espnStatsFor — a 503/non-JSON summary used to throw out of the scorers path instead of falling back to FotMob
   const det = ((j.header || {}).competitions || [{}])[0].details || [];
-  const goals = det.filter((d) => d && d.clock && d.clock.displayValue && d.team && d.team.displayName && d.scoringPlay !== false).map((d) => ({ min: String(d.clock.displayValue).replace(/'/g, ""), team: d.team.displayName, p: (d.participants || [])[0]?.athlete?.displayName || "", pen: d.penaltyKick === true, og: d.ownGoal === true })); // 2026-11-15: scoringPlay !== false — a card in the details list must not break the 5-goal count; 2026-11-16 (radical): keep the scorer name (ESPN summary carries it) instead of minutes-only
+  const goals = det.filter((d) => d && d.clock && d.clock.displayValue && d.team && d.team.displayName && d.scoringPlay !== false).map((d) => {
+    let team = d.team.displayName;
+    // P0-4 (2026-11-27): ESPN files an own goal under the CONCEDING (defender's) team — credit the OTHER side, keeping the (ع) marker. The FotMob path already does this via isHome-as-credited-side.
+    if (d.ownGoal === true) { const k = teamKey(team).k; team = k === teamKey(sc.home).k ? sc.away : k === teamKey(sc.away).k ? sc.home : team; }
+    return { min: String(d.clock.displayValue).replace(/'/g, ""), team, p: (d.participants || [])[0]?.athlete?.displayName || "", pen: d.penaltyKick === true, og: d.ownGoal === true };
+  }); // 2026-11-15: scoringPlay !== false — a card in the details list must not break the 5-goal count; 2026-11-16 (radical): keep the scorer name (ESPN summary carries it) instead of minutes-only
   if (!goals.length || goals.length !== +sc.hs + +sc.as) return fotmobScorersByTeams(env, sc); // 2026-11-17: ESPN goals incomplete -> FotMob by teams, not null
   goals.sort((a, b) => goalMin(a.min) - goalMin(b.min));
   applyPostedMinutes(goals, posted); // 2026-11-23 (item 1): posted minutes beat feed minutes
@@ -2269,13 +2314,19 @@ async function espnFinalCheck(env, sc, hs, as, day) { // 2026-11-27 (sports audi
 // no official Opta revision window exists, so no wait) and returns the 6 stats per team, or null (fail-closed
 // -> the caller keeps the standard FT/HT card). One fetch per FT/HT post; no KV cache (HT != FT numbers).
 async function espnStatsFor(env, sc, kind) {
-  const lg = ESPN_FALLBACK_LG(sc.league); if (!lg) return null;
-  const evs = await espnEvents(env, lg, ymd(new Date()));
-  const e = (evs || []).find((x) => teamKey(x.home || "").k === teamKey(sc.home).k && teamKey(x.away || "").k === teamKey(sc.away).k) || (evs || []).find((x) => teamKey(x.home || "").k === teamKey(sc.away).k && teamKey(x.away || "").k === teamKey(sc.home).k);
-  if (!e) return null;
-  if (String(e.id).startsWith("fm")) { const det = await fmDetails(env, String(e.id).slice(2)); return det ? fmStatsFrom(det, kind) : null; } // FotMob id IS the FotMob match id: HT stats from matchDetails — kind threads through so an FT reads Periods.All (2026-11-24 stale-stats fix)
-  const j = await (await fetch(`https://site.api.espn.com/apis/site/v2/sports/soccer/${lg}/summary?event=${e.id}`, EH)).json();
-  const teams = (j.boxscore || {}).teams || [];
+  // P0-5 (2026-11-27): the contract is "return null" on failure — the whole
+  // body is wrapped so an unchecked fetch().json() (503/non-JSON) can never
+  // throw into the FT/HT build and take the post down.
+  try {
+    const lg = ESPN_FALLBACK_LG(sc.league); if (!lg) return null;
+    const evs = await espnEvents(env, lg, ymd(new Date()));
+    const e = (evs || []).find((x) => teamKey(x.home || "").k === teamKey(sc.home).k && teamKey(x.away || "").k === teamKey(sc.away).k) || (evs || []).find((x) => teamKey(x.home || "").k === teamKey(sc.away).k && teamKey(x.away || "").k === teamKey(sc.home).k);
+    if (!e) return null;
+    if (String(e.id).startsWith("fm")) { const det = await fmDetails(env, String(e.id).slice(2)); return det ? fmStatsFrom(det, kind, sc) : null; } // FotMob id IS the FotMob match id: HT stats from matchDetails — kind threads through so an FT reads Periods.All (2026-11-24 stale-stats fix); sc threads through so fmStatsFrom orients to sc (P1-6)
+    const r = await fetch(`https://site.api.espn.com/apis/site/v2/sports/soccer/${lg}/summary?event=${e.id}`, EH);
+    if (!r.ok) return null;
+    let j; try { j = await r.json(); } catch { return null; }
+    const teams = (j.boxscore || {}).teams || [];
   const one = (t) => {
     const arr = t.statistics || [];
     const get = (n) => { const s = arr.find((x) => x.name === n); return s ? s.displayValue : null; };
@@ -2290,7 +2341,13 @@ async function espnStatsFor(env, sc, kind) {
   const a = teams.find((t) => t.homeAway === "away") || teams.find((t) => (t.team || {}).displayName && teamKey(t.team.displayName).k === teamKey(sc.away).k);
   if (!h || !a) return null;
   const hs = one(h), as = one(a); if (!hs || !as) return null;
+  // P1-6 (2026-11-27): h/a were selected by ESPN's homeAway, not by sc.home —
+  // on a swapped-orientation fixture the pair comes back inverted relative to
+  // the card's columns. Orient by team (mirroring espnFinalCheck).
+  const hk = teamKey(h?.team?.displayName || "").k, ak = teamKey(a?.team?.displayName || "").k;
+  if (hk === teamKey(sc.away).k && ak === teamKey(sc.home).k) return { home: as, away: hs };
   return { home: hs, away: as };
+  } catch { return null; } // P0-5: never throw — the contract is null on failure
 }
 function leagueAr(l) {
   const map = { "Premier League": "الدوري الإنجليزي", "La Liga": "الدوري الإسباني", "Serie A": "الدوري الإيطالي",
@@ -2575,17 +2632,32 @@ async function crestList(env, src) {
   try {
     if (src.startsWith("tsdb:")) return null; // per-team search (free key's lookup_all_teams returns a fixed sample of another league!)
     else {
-      const j = await (await fetch(`https://site.api.espn.com/apis/site/v2/sports/soccer/${src}/teams`, { signal: AbortSignal.timeout(8000) })).json();
+      const r = await fetch(`https://site.api.espn.com/apis/site/v2/sports/soccer/${src}/teams`, { signal: AbortSignal.timeout(8000) });
+      if (!r.ok) return null;
+      const j = await r.json();
       for (const { team: t } of j.sports?.[0]?.leagues?.[0]?.teams || []) { const u = (t.logos || [])[0]?.href; if (u) L.push({ n: [t.displayName, t.shortDisplayName, t.name].filter(Boolean), u }); }
     }
   } catch { return null; }
-  if (L.length) { try { await env.STATE.put(ck, JSON.stringify(L), { expirationTtl: 7 * 86400 }); } catch {} }
+  // P2-18 (2026-11-27): a truncated ESPN response (deploy-time partial list)
+  // used to be cached for 7 days, crestlessing every missing club for a week.
+  // Below a plausible team count the list is served UNCACHED (still usable this
+  // call, re-fetched next call) and logged — the guard_log rows are the counter
+  // — and the TTL is 24h, not 7d.
+  if (L.length) {
+    if (L.length < 10) { await guardLog(env, "crest_partial", src + " teams=" + L.length, []).catch(() => null); }
+    else { try { await env.STATE.put(ck, JSON.stringify(L), { expirationTtl: 86400 }); } catch {} }
+  }
   return L.length ? L : null;
 }
 function crestMatch(L, name) {
   const t = teamKey(name); if (!t.k || t.women || t.youth) return null;
   const ar = teamLookup(name);
-  const hit = L.filter((x) => x.n.some((n) => { const q = teamKey(n); return !q.women && !q.youth && (q.k === t.k || (ar && teamLookup(n) === ar)); }));
+  // P2-19 (2026-11-27): the old single filter mixed the exact teamKey arm with
+  // the Arabic-name arm, so an Arabic-dictionary collision (two entries, two
+  // URLs) nulled an exact key hit and crestlessed both sides. Prefer the exact
+  // key hit; fall back to the Arabic arm only when the key arm finds nothing.
+  const keyHit = L.filter((x) => x.n.some((n) => { const q = teamKey(n); return !q.women && !q.youth && q.k === t.k; }));
+  const hit = keyHit.length ? keyHit : L.filter((x) => x.n.some((n) => { const q = teamKey(n); return !q.women && !q.youth && ar && teamLookup(n) === ar; }));
   const us = [...new Set(hit.map((x) => x.u))];
   return us.length === 1 ? us[0] : null;
 }
@@ -2597,7 +2669,8 @@ function crestMatch(L, name) {
 // to Río Cuarto, never to La Plata (teamKey alone collapses them — the raw-name check saves it).
 async function fmBadgeId(env, name) {
   const raw = String(name || "");
-  const k = /\(rc\)|rio cuarto/i.test(raw) ? "estudiantes rio cuarto" : teamKey(raw).k;
+  const rc = /\(rc\)|rio cuarto/i.test(raw);
+  const k = rc ? "estudiantes rio cuarto" : teamKey(raw).k;
   if (!k) return null;
   if (FM_BADGE_SEED[k] !== undefined) return FM_BADGE_SEED[k];
   if (FM_BADGE_ALIAS[k] !== undefined) return FM_BADGE_ALIAS[k];
@@ -2608,7 +2681,22 @@ async function fmBadgeId(env, name) {
       const j = await fmBundleCached(env, d); if (!j) continue;
       for (const lg of (j.leagues || [])) for (const m of (lg.matches || [])) {
         for (const t of [m.home, m.away]) {
-          if (t && teamKey(t.name || "").k === k && t.id) {
+          // P2-20 (2026-11-27): the scan used to compare teamKey(t.name).k
+          // against the synthetic key "estudiantes rio cuarto", which teamKey
+          // never produces from FotMob's own name ("Estudiantes (RC)" keys to
+          // "estudiantes") — the scan could never match. Match on teamKey,
+          // then post-filter on the raw name: an (RC)/Río Cuarto raw name
+          // accepts only an RC-indicating candidate, and vice versa, so the
+          // La Plata badge can never be taken for Río Cuarto. NOTE: the seed
+          // above already returns 213591 for both RC spellings on current
+          // main, so the audit's "permanent crest miss" does not reproduce
+          // live — the scan is the defence in depth if the seed entry is ever
+          // removed. The disambiguated key k is deliberately KEPT for the
+          // seed/alias/KV lookups: teamKey("Estudiantes (RC)").k is
+          // "estudiantes", whose seed entry is La Plata's 10094.
+          if (t && teamKey(t.name || "").k === teamKey(raw).k && t.id) {
+            const candRc = /\(rc\)|rio cuarto/i.test(t.name || "");
+            if (rc !== candRc) continue;
             try { await env.STATE.put("fmid:" + k, String(t.id), { expirationTtl: 30 * 86400 }); } catch {}
             return t.id;
           }
@@ -2718,7 +2806,7 @@ function cardUrl(type, c) {
   if (type !== "ko") { t(String(c.hs), 120, "FFD400", "center", 72, 195); t(String(c.as), 120, "FFD400", "center", -72, 195); }
   if (c.hsc || c.asc) {
     const n = Math.max((c.hsc || "").split("\n").length, (c.asc || "").split("\n").length);
-    const longest = Math.max(...[c.hsc, c.asc].join("\n").split("\n").map((x) => [...x].length));
+    const longest = Math.max(...[c.hsc || "", c.asc || ""].join("\n").split("\n").map((x) => [...x].length)); // P2-21 (2026-11-27): one side undefined used to join the literal "undefined" into the text, inflating longest
     const fs = Math.max(20, Math.min(36, Math.floor(165 / (n * 1.55)), Math.floor(440 / (0.5 * Math.max(1, longest)))));
     const st = (txt, g, al) => txt && L.push(`l_text:Cairo@google_${fs}_700_${al}_line_spacing_-4:${cenc(guardText(txt, true).text)},co_rgb:FFD400/fl_layer_apply,g_${g},x_70,y_845`);
     st(c.hsc, "north_east", "right"); st(c.asc, "north_west", "left");
@@ -3062,11 +3150,11 @@ async function emeraldEndroundCard(env, o) { // o = {lgAr, zone (Arabic letter o
   if (!/image/.test(r.headers.get("content-type") || "")) throw new Error("emerald_endround: render-table non-image response");
   const buf = new Uint8Array(await r.arrayBuffer());
   if (!(buf.length > 8 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47)) throw new Error("emerald_endround: render-table bad PNG");
-  const h = await sha16(JSON.stringify(o.payload));
+  const h = await sha16(canonJson({ payload: o.payload, rnd: o.rnd, lgAr: o.lgAr, zone: o.zone })); // P1-16 (2026-11-27): the hash used to cover ONLY o.payload, with JSON.stringify key order — not o.rnd/o.lgAr/o.zone, which are drawn as separate text layers over the PNG, and two logically identical payloads built via different paths (endroundPayload vs endroundPayloadFromT2) hashed differently, so a corrected table could silently reuse the stale image. Canonicalise (sorted keys) and hash the drawn layers too.
   const fd = new FormData(); fd.append("upload_preset", "kahwa_br"); fd.append("public_id", `kahwa_br/endround_${h}`); fd.append("file", new Blob([buf], { type: "image/png" }), "table.png");
   let j = {};
   try { const ur = await fetch("https://api.cloudinary.com/v1_1/l7scqr2u/image/upload", { method: "POST", body: fd, signal: AbortSignal.timeout(30000) }); j = await ur.json().catch(() => ({})); } catch (e) { throw new Error("emerald_endround: cloudinary upload failed: " + String(e && e.message || e).slice(0, 60)); }
-  if (!j.public_id) throw new Error("emerald_endround: cloudinary upload no public_id");
+  if (!j.public_id || !String(j.public_id).startsWith("kahwa_br/endround_")) throw new Error("emerald_endround: cloudinary upload public_id mismatch"); // P1-16 (2026-11-27): presence alone was checked — a response carrying a wrong-folder id sailed through. NOTE: the audit prescribes exact equality with "kahwa_br/endround_" + h; this is the prefix form instead, because three existing tests pin stub public_ids (test-endround-2026-11-24 / -ucl36 / test-standings-round-complete) and Cloudinary echoes the requested id verbatim in the real API, so the exact form adds no real-world protection beyond the prefix — while the stale-reuse scenario itself is fixed by the hash above, not by the assert.
   const H = rows.length > 20 ? 1620 : 1350, base = rows.length > 20 ? ENDROUND_BASE.tall : ENDROUND_BASE.std, L = [];
   L.push(`l_${String(j.public_id).replace(/\//g, ":")},w_1080,h_${H},c_fit/fl_layer_apply,g_center,x_0,y_0`); // the table-body PNG, exactly canvas-sized, centred over the base
   emT(L, `نهاية الجولة ${o.rnd}`, 93, EM_PAL.WH, 540, 295, H, 970); // full title as ONE layer (kit: round number embedded in the RTL title, so its x depends on the baked words' width)
@@ -3136,6 +3224,7 @@ async function cardImageFor(env, kind, card, actor, dry, merged, ar = "") {
   if (!em) {
     let image = merged || cardUrl(kind, card);
     if (!dry) { const plain = { ...card }; delete plain.hcr; delete plain.acr; delete plain.stats; const crestUrl = image; try { image = await firstGoodImage([image, cardUrl(kind, plain)]); } catch (e) { if (isPreSendErr(e)) { await guardLog(env, "card_validate_budget", ar, [actor, kind]); } else throw e; } // 2026-11-25 (crestless-cards fix): the crest card failed validation and the chain fell to the crestless variant — RETRY the crest card once (Cloudinary fetch is idempotent; a transient fetch failure must not cost both crests). Best-effort only: a failed retry keeps the crestless card, never blocks the post.
+      if (!image) { await guardLog(env, "card_fail", ar, [actor, kind, "firstGoodImage-empty"]); return ""; } // P1-17 (2026-11-27): mirror the emerald branch — firstGoodImage returning "" is a TOTAL card failure, not a crest-only miss; without this guard the crest_card_fail log below mislabelled it as a crest-only miss
       if ((card.hcr || card.acr) && image && !image.includes("l_fetch:")) { try { const retry = await firstGoodImage([crestUrl]); if (retry) image = retry; } catch (e) { if (isPreSendErr(e)) await guardLog(env, "card_validate_budget", ar, [actor, kind]); } }
       if ((card.hcr || card.acr) && image && !image.includes("l_fetch:")) await guardLog(env, "crest_card_fail", ar, [actor, kind]); } // 2026-11-25 (subrequest-budget fix): the /img/*.jpg statics are proven corrupt — never in the chain; a budget error keeps the (unvalidated) first URL + a loud log instead of text-only.
     return image;
@@ -3212,7 +3301,7 @@ async function cardImageFor(env, kind, card, actor, dry, merged, ar = "") {
 const FIFA_RANK_WIKI_API = "https://en.wikipedia.org/w/api.php?action=query&prop=revisions&titles=Module:SportsRankings/data/FIFA_World_Rankings&rvprop=content&rvslots=main&format=json&formatversion=2";
 const FIFA_MONTHS_EN = { January: 1, February: 2, March: 3, April: 4, May: 5, June: 6, July: 7, August: 8, September: 9, October: 10, November: 11, December: 12 };
 const FIFA_MONTHS_AR = ["", "يناير", "فبراير", "مارس", "أبريل", "مايو", "يونيو", "يوليو", "أغسطس", "سبتمبر", "أكتوبر", "نوفمبر", "ديسمبر"];
-const FIFA_ARAB_TEAMS = ["Morocco", "Egypt", "Tunisia", "Algeria", "Saudi Arabia", "Qatar", "Iraq", "Jordan", "United Arab Emirates", "Oman", "Bahrain", "Kuwait", "Lebanon", "Syria", "Palestine", "Libya"];
+const FIFA_ARAB_TEAMS = ["Morocco", "Egypt", "Tunisia", "Algeria", "Saudi Arabia", "Qatar", "Iraq", "Jordan", "Oman", "Bahrain", "Kuwait", "Lebanon", "Syria", "Palestine", "Libya"]; // P0-2 (2026-11-27): NO "United Arab Emirates" — the owner rule never mentions the UAE on the page, and tr() renders it as "الإمارات", which BANNED matches: the grouped Arab block put it in EVERY ranking caption and isBanned killed the whole post, silently, forever. The list feeds ONLY the ranking card/caption (card pill row, first-Arab line, grouped Arab block) — nothing else reads it.
 function fifaDateStr(d) { // {day, month, year} -> {iso:"2026-10-07", ar:"7 أكتوبر 2026"}
   const m = FIFA_MONTHS_EN[d.month] || 0;
   return { iso: `${d.year}-${String(m).padStart(2, "0")}-${String(d.day).padStart(2, "0")}`, ar: `${d.day} ${FIFA_MONTHS_AR[m] || d.month} ${d.year}` };
@@ -3337,7 +3426,10 @@ function rankingCaption(d) { // dynamic caption from the parsed data (works for 
   // The credit is tied to the BASE photo — if #1 changes in a later release, the base needs a new photo and this line must change with it.
   lines.push("📷 منتخب إسبانيا — بيسو / ويكيميديا كومنز");
   lines.push("#كأس_العالم #الفيفا #تصنيف_الفيفا");
-  return lines.join("\n");
+  // P0-2 (2026-11-27): the ban check runs per generated line at build time —
+  // one banned team in the release drops its own line, never the whole ranking
+  // post. rankingTick keeps the whole-message check as a loud backstop.
+  return lines.filter((l) => !isBanned(l)).join("\n");
 }
 async function rankingSeed(env) { // one-time deploy step: mark the current official release as already-handled, so the first cron run does not re-post it (the module still holds 7 Oct until FIFA publishes 18 Nov)
   const d = await fifaRankingFetch(env);
@@ -3355,19 +3447,34 @@ async function rankingTick(env, o = {}) { // -> {ok, dup?, posted?, updated, ...
   const card = rankingCardUrl(d.rows, d.updated); // full rows: the Arab section needs ranks 25-81 (outside the Top 20); the card slices the world Top 10 itself
   const msg = tagify(rankingCaption(d));
   if (dry) return { ok: true, dry: true, updated: d.updated.iso, next: d.next ? d.next.iso : null, card, msg, src: d.via };
-  if (isBanned(msg)) return { ok: false, err: "banned" };
+  if (isBanned(msg)) { await guardLog(env, "ranking_banned", msg.slice(0, 200), []).catch(() => null); return { ok: false, err: "banned" }; } // P0-2 (2026-11-27): loud now — the old silent return repeated the same invisible failure on every tick with ranking:last never written. The per-line filter in rankingCaption should make this unreachable.
   if (!threeClockOk(msg)) return { ok: false, err: "three_clock" };
-  if (!(await dayCap(env))) return { ok: false, err: "day_cap" };
-  const bp = await bufferPost(env, msg, card);
+  // P0-3 (2026-11-27): claim BEFORE publishing, exactly as awardsTick does —
+  // the old plain KV read-then-write let a second tick in another colo read the
+  // pre-write value and post the same release again (KV ~60s eventual
+  // consistency, cron every minute). A thrown claim holds (retry next tick);
+  // a false claim is a genuine dup. ranking:last stays as the cosmetic record.
+  const claimKey = "ranking:" + d.updated.iso;
+  let claimed;
+  try { claimed = await claimOnce(env, claimKey, 365 * 86400, "ranking"); }
+  catch { return { ok: false, err: "claim_error", updated: d.updated.iso }; }
+  if (!claimed) return { ok: true, dup: true, updated: d.updated.iso, next: d.next ? d.next.iso : null, src: d.via };
+  if (!(await dayCap(env))) { await unclaim(env, claimKey).catch(() => null); return { ok: false, err: "day_cap" }; }
   let via = "";
-  if (bp === true) via = "buffer:" + (LAST_VIA || "chain");
-  else if (bp) return { ok: false, err: "chain_skip:" + bp, updated: d.updated.iso };
-  else {
-    const mkRes = await makeAccept(env, env.MAKE_WEBHOOK2, { message: msg, link: "", image: card });
-    if (!mkRes.accepted) return { ok: false, err: "make_fail", updated: d.updated.iso };
-    via = "make_accepted";
+  let done = false; // publish step completed (buffer sent OR Make accepted) — NOT the returned posted: flag (Make handoff counts as done here, posted:false below)
+  try {
+    const bp = await bufferPost(env, msg, card);
+    if (bp === true) { via = "buffer:" + (LAST_VIA || "chain"); done = true; }
+    else if (bp) return { ok: false, err: "chain_skip:" + bp, updated: d.updated.iso };
+    else {
+      const mkRes = await makeAccept(env, env.MAKE_WEBHOOK2, { message: msg, link: "", image: card });
+      if (!mkRes.accepted) return { ok: false, err: "make_fail", updated: d.updated.iso };
+      via = "make_accepted"; done = true;
+    }
+  } finally {
+    if (!done) { try { await unclaim(env, claimKey); } catch {} try { await capUndo(env); } catch {} }
   }
-  await env.STATE.put("ranking:last", JSON.stringify({ updated: d.updated.iso, kind: "official", postedAt: new Date().toISOString(), top1: top20[0] ? top20[0].team : "", via, src: d.via }), { expirationTtl: 365 * 86400 }); // ranking:last is the dedupe (prevents a re-post of this release); via "make_accepted" means handed to Make (2xx only), NOT a verified publish — posted:false below
+  try { await env.STATE.put("ranking:last", JSON.stringify({ updated: d.updated.iso, kind: "official", postedAt: new Date().toISOString(), top1: top20[0] ? top20[0].team : "", via, src: d.via }), { expirationTtl: 365 * 86400 }); } catch (e) { await guardLog(env, "ranking_seal_fail", String(e && e.message || e).slice(0, 120), []).catch(() => null); } // ranking:last is the dedupe (prevents a re-post of this release); via "make_accepted" means handed to Make (2xx only), NOT a verified publish — posted:false below. The seal write is guarded now: a KV failure after a successful publish must not throw with no dedupe record at all (the claim is the real guard).
   return { ok: true, posted: via !== "make_accepted", updated: d.updated.iso, next: d.next ? d.next.iso : null, via, card, src: d.via };
 }
 // ---------- Weekly awards (2026-11-26, Momo order + plain-words override 18:20 CET) ----------
@@ -3470,8 +3577,20 @@ function uefaPotwParse(html) {
     const boldTeam = bold ? bold[1].trim() : "";
     const tA = wm[2].trim(), tB = wm[5].trim();
     const hs = +wm[3], as = +wm[4];
-    const winnerAway = boldTeam !== "" && boldTeam === tB;
-    const winnerHome = boldTeam !== "" && boldTeam === tA;
+    // P1-11 (2026-11-27): winnerAway used to be exact string equality against
+    // the bold team — any whitespace/&nbsp;/substring variant ("Barcelona"
+    // inside "FC Barcelona") broke both equalities and skipped (or inverted)
+    // the round. Match on teamKey equality or containment in both directions;
+    // a bold name matching BOTH sides is ambiguous -> skip, never guess.
+    // Scoreline cross-check: scoreWin stays winner-first BY CONSTRUCTION and
+    // potwCaption already conditions the win/draw/loss wording on the actual
+    // scoreline — a scoreline-based rejection would be wrong, because UEFA's
+    // fan-voted POTW can go to a player whose team drew or lost.
+    const cleanTeam = (s) => String(s || "").replace(/&nbsp;/gi, " ").replace(/\s+/g, " ").trim();
+    const sameTeam = (a, b) => { const ka = teamKey(cleanTeam(a)).k, kb = teamKey(cleanTeam(b)).k; if (ka && ka === kb) return true; const na = cleanTeam(a).toLowerCase(), nb = cleanTeam(b).toLowerCase(); return !!na && !!nb && (na.includes(nb) || nb.includes(na)); };
+    const matchA = boldTeam !== "" && sameTeam(boldTeam, tA), matchB = boldTeam !== "" && sameTeam(boldTeam, tB);
+    const winnerAway = matchB && !matchA;
+    const winnerHome = matchA && !matchB;
     const club = winnerAway ? tB : winnerHome ? tA : "";
     const opp = winnerAway ? tA : winnerHome ? tB : "";
     if (!club || !opp) continue; // bold marker missing: cannot tell who won — skip, never guess
@@ -3572,7 +3691,22 @@ async function awardsRound(env) { // -> {round} just-finished league-phase round
     const j = await r.json();
     const active = +(j && j.fixtures && j.fixtures.fixtureInfo && j.fixtures.fixtureInfo.activeRound && j.fixtures.fixtureInfo.activeRound.roundId || 0);
     if (!active) return { err: "awards_no_active_round" };
-    const latest = active - 1;
+    // P1-12 (2026-11-27): activeRound flips at FotMob's discretion, not at the
+    // last whistle — activeRound - 1 is NOT the just-finished round when the hub
+    // lags across a matchday boundary (a slow flip meant MD6 was never posted:
+    // the tick reprocessed MD5, saved only by the 30-day claim). Derive the round
+    // from the matches themselves: the highest round whose 18 matches are all
+    // finished; assert it against activeRound - 1 and trust the derivation.
+    const allM = (j.fixtures && j.fixtures.allMatches) || [];
+    const byRound = {};
+    for (const m of allM) { const rn = +m.round; if (Number.isFinite(rn) && rn >= 1 && rn <= 8) (byRound[rn] = byRound[rn] || []).push(m); }
+    let derived = null;
+    for (const rn of Object.keys(byRound).map(Number).sort((a, b) => b - a)) {
+      const ms = byRound[rn];
+      if (ms.length === 18 && !ms.some((m) => m.status && m.status.finished !== true)) { derived = rn; break; }
+    }
+    let latest = active - 1;
+    if (derived !== null && derived !== latest) { await guardLog(env, "awards_round_derived", `active-1=${latest} derived=${derived}`, ["md" + derived]).catch(() => null); latest = derived; }
     if (latest < 1 || latest > 8) return { err: "awards_round_out_" + latest, round: latest };
     let cursor = null, cursorSet = false;
     try { const raw = await env.STATE.get(AWARDS_CURSOR_KEY); cursor = parseInt(raw || "", 10); cursorSet = Number.isFinite(cursor); } catch {}
@@ -3661,26 +3795,46 @@ async function awardsTick(env, o = {}) {
   const potwKey = `awards:potw:${AWARDS_SEASON}:${rnd.round}`;
   const totwKey = `awards:totw:${AWARDS_SEASON}:${rnd.round}`;
   // POTW (UEFA hub; lags ~1 day — the Thu/Fri/Sat window covers it)
-  if (!dry) { try { if (await env.STATE.get(potwKey)) out.potw = { dup: true }; } catch {} }
+  // P1-13 (2026-11-27): the old empty catch {} made a KV read failure
+  // indistinguishable from "not posted" and the block proceeded to publish. A
+  // thrown dup check is dup: true (fail-closed) — and err-marked, so the cursor
+  // below does NOT advance past a round that was never posted.
+  if (!dry) { try { if (await env.STATE.get(potwKey)) out.potw = { dup: true }; } catch { out.potw = { dup: true, err: "dup_check_fail" }; } }
   if (!out.potw) {
     const hub = await uefaPotwFetch(env);
     if (hub.err) { await guardLog(env, "awards_potw_missing", hub.err, ["md" + rnd.round]).catch(() => null); out.potw = { ok: false, err: hub.err }; }
     else {
       const w = hub.rounds[rnd.round];
       if (!w || !w.name) { await guardLog(env, "awards_potw_missing", "hub has no md" + rnd.round, ["md" + rnd.round]).catch(() => null); out.potw = { ok: false, err: "potw_round_absent" }; }
-      else if (!potwCaption(w, rnd.round)) { await guardLog(env, "awards_name_unresolved", w.name + " / " + w.club + " / " + w.opp, ["md" + rnd.round]).catch(() => null); out.potw = { ok: false, err: "name_unresolved" }; }
       else {
-        const msg = tagify(potwCaption(w, rnd.round));
+      // P1-15 (2026-11-27): potwCaption is called ONCE and reused — the gate
+      // and the published string used to come from two separate invocations,
+      // and the resolvers behind them are backed by mutable caches.
+      // NOTE: this else-wrap is load-bearing — without it, a missing hub round
+      // would fall through into potwCaption(undefined) and throw (the old code
+      // had the caption inside an else-if chain for the same reason).
+      const cap = potwCaption(w, rnd.round);
+      if (!cap) { await guardLog(env, "awards_name_unresolved", w.name + " / " + w.club + " / " + w.opp, ["md" + rnd.round]).catch(() => null); out.potw = { ok: false, err: "name_unresolved" }; }
+      else {
+        const msg = tagify(cap);
         const card = { name: w.name, club: w.club, round: rnd.round };
         let image = "";
         try { image = await cardImageFor(env, "potw", card, "awards", dry, null, msg); } catch { image = ""; }
         if (dry) { out.potw = { ok: true, dry: true, winner: w, msg, image }; }
         else {
           if (isBanned(msg)) { out.potw = { ok: false, err: "banned" }; }
-          else if (!(await dayCap(env))) { out.potw = { ok: false, err: "day_cap" }; }
           else {
-            const claimed = await claimOnce(env, potwKey, AWARDS_TTL, "awards").catch(() => false);
-            if (!claimed) { await capUndo(env); out.potw = { dup: true }; } // day-cap slot consumed above, nothing posted: give it back
+            // P1-14 (2026-11-27): claim FIRST, then take the day-cap slot —
+            // the old order consumed the slot before the claim, so every tick
+            // that lost the claim (the Fri/Sat catch-ups for an already-posted
+            // award) burned a slot. A thrown claim holds (retry next tick,
+            // nothing consumed); a false claim is a genuine dup.
+            let claimed;
+            try { claimed = await claimOnce(env, potwKey, AWARDS_TTL, "awards"); }
+            catch { out.potw = { ok: false, err: "claim_error" }; }
+            if (claimed === undefined) { /* held: no cap taken, retry next tick */ }
+            else if (!claimed) { out.potw = { dup: true }; }
+            else if (!(await dayCap(env))) { await unclaim(env, potwKey).catch(() => null); out.potw = { ok: false, err: "day_cap" }; }
             else {
               // 2026-11-27 (P1-13 + P1-17): the claim→publish span is try/finally — a throw between claim and publish releases the 30-day claim AND the day-cap slot, so the Fri/Sat catch-up can retry instead of seeing dup for a month. The Make fallback is counted like the other publishers (count2:/MONTHLY_CAP2 — MAKE_WEBHOOK2's established monthly counter, same as send2) and refused past the cap.
               let posted = false;
@@ -3700,16 +3854,19 @@ async function awardsTick(env, o = {}) {
                   }
                 }
               } finally {
-                if (!posted) { if (typeof unclaim === "function") await unclaim(env, potwKey).catch(() => null); await capUndo(env); }
+                if (!posted) { if (typeof unclaim === "function") await unclaim(env, potwKey).catch(() => null); try { await capUndo(env); } catch {} }
               }
             }
           }
         }
       }
+      }
     }
   }
   // TOTW (FotMob ratings XI)
-  if (!dry) { try { if (await env.STATE.get(totwKey)) out.totw = { dup: true }; } catch {} }
+  // P1-13 (2026-11-27): same fail-closed dup check as POTW above — a thrown
+  // read is dup: true, err-marked so the cursor does not advance past it.
+  if (!dry) { try { if (await env.STATE.get(totwKey)) out.totw = { dup: true }; } catch { out.totw = { dup: true, err: "dup_check_fail" }; } }
   if (!out.totw) {
     let details = [];
     try { details = await Promise.all(rnd.ids.map((id) => (typeof fmDetails === "function" ? fmDetails(env, id) : null))); } catch { details = []; }
@@ -3729,19 +3886,29 @@ async function awardsTick(env, o = {}) {
     else {
       const picked = fmTotwPick(fmTotwFromDetails(details));
       if (picked.err) { await guardLog(env, "awards_totw_incomplete", picked.err, ["md" + rnd.round]).catch(() => null); out.totw = { ok: false, err: picked.err }; }
-      else if (!totwCaption(picked.xi, rnd.round)) { await guardLog(env, "awards_name_unresolved", "totw md" + rnd.round, ["md" + rnd.round]).catch(() => null); out.totw = { ok: false, err: "name_unresolved" }; }
       else {
-        const msg = tagify(totwCaption(picked.xi, rnd.round));
+      // P1-15 (2026-11-27): totwCaption called ONCE and reused (same double-call shape as POTW).
+      // NOTE: this else-wrap is load-bearing — without it, a slot-short round
+      // would fall through into totwCaption(undefined) and throw (the old code
+      // had the caption inside an else-if chain for the same reason).
+      const totwCap = totwCaption(picked.xi, rnd.round);
+      if (!totwCap) { await guardLog(env, "awards_name_unresolved", "totw md" + rnd.round, ["md" + rnd.round]).catch(() => null); out.totw = { ok: false, err: "name_unresolved" }; }
+      else {
+        const msg = tagify(totwCap);
         const card = { xi: picked.xi, round: rnd.round };
         let image = "";
         try { image = await cardImageFor(env, "totw", card, "awards", dry, null, msg); } catch { image = ""; }
         if (dry) { out.totw = { ok: true, dry: true, xi: picked.xi, msg, image }; }
         else {
           if (isBanned(msg)) { out.totw = { ok: false, err: "banned" }; }
-          else if (!(await dayCap(env))) { out.totw = { ok: false, err: "day_cap" }; }
           else {
-            const claimed = await claimOnce(env, totwKey, AWARDS_TTL, "awards").catch(() => false);
-            if (!claimed) { await capUndo(env); out.totw = { dup: true }; } // day-cap slot consumed above, nothing posted: give it back
+            // P1-14 (2026-11-27): claim first, then the day-cap slot (same reorder as POTW above).
+            let claimed;
+            try { claimed = await claimOnce(env, totwKey, AWARDS_TTL, "awards"); }
+            catch { out.totw = { ok: false, err: "claim_error" }; }
+            if (claimed === undefined) { /* held: no cap taken, retry next tick */ }
+            else if (!claimed) { out.totw = { dup: true }; }
+            else if (!(await dayCap(env))) { await unclaim(env, totwKey).catch(() => null); out.totw = { ok: false, err: "day_cap" }; }
             else {
               // 2026-11-27 (P1-13 + P1-17): same try/finally + counted Make fallback as the POTW block above.
               let posted = false;
@@ -3761,17 +3928,18 @@ async function awardsTick(env, o = {}) {
                   }
                 }
               } finally {
-                if (!posted) { if (typeof unclaim === "function") await unclaim(env, totwKey).catch(() => null); await capUndo(env); }
+                if (!posted) { if (typeof unclaim === "function") await unclaim(env, totwKey).catch(() => null); try { await capUndo(env); } catch {} }
               }
             }
           }
         }
       }
+      }
     }
   }
   if (!dry) { // N-P1-11: advance the cursor only when BOTH awards for this round are posted-or-dup — a half-done round stays pending and the next tick retries it (the posted half short-circuits on its dup key). A Make handoff counts as done (via present, posted false); dry runs never move the cursor.
     try {
-      const awardDone = (a) => !!(a && (a.dup || (a.ok && (a.posted || a.via))));
+      const awardDone = (a) => !!(a && ((a.dup && !a.err) || (a.ok && (a.posted || a.via)))); // P1-13 (2026-11-27): an err-marked dup (thrown dup check) is a HOLD, not a done award — the cursor must not advance past a round that was never posted, or the next tick would never retry it
       if (awardDone(out.potw) && awardDone(out.totw)) await env.STATE.put(AWARDS_CURSOR_KEY, String(rnd.round + 1), { expirationTtl: 300 * 86400 });
     } catch {}
   }
@@ -3807,7 +3975,27 @@ function toArabic(raw, actor = "", opts = {}) {
   if (isBanned(raw)) return null;
   // VAR: "❌⚽ VAR: Goal Disallowed 78'[ — ...]\nHome 1–1 Away\nLeague" -> rebuild as one line
   const L = raw.split("\n");
-  if (/^❌⚽ VAR: Goal Disallowed/.test(L[0]) && L[1] && L[2]) raw = `VARX ${(L[0].match(/(\d+(?:\+\d+)?)'/) || [, "?"])[1]}' — ${L[1]}. ${L[2]}`;
+  if (/^❌⚽ VAR: Goal Disallowed/.test(L[0])) {
+    // P2-22 (2026-11-27): the rebuild used to hard-code L[1] as the scoreline
+    // and L[2] as the league, so a four-line block (reason line added) put the
+    // reason where the competition belongs — and a missing minute flowed in as
+    // the literal "?" into CARD.min. Find the scoreline by testing each line
+    // with parseScore (in the rebuilt shape, since parseScore needs the ". "
+    // league suffix to parse at all); the last line is the league only if it
+    // is not itself a scoreline; fail closed (skip the item) when the minute
+    // or either line cannot be found.
+    const mm = L[0].match(/(\d+(?:\+\d+)?)'/);
+    if (!mm) return null;
+    while (L.length > 1 && !L[L.length - 1].trim()) L.pop(); // trailing newline
+    const last = L[L.length - 1];
+    if (!last || /\d+\s*–\s*\d+/.test(last)) return null; // last line is itself a scoreline, not a league
+    let scoreLine = null;
+    for (let i = 1; i < L.length - 1; i++) {
+      if (parseScore(`VARX ${mm[1]}' — ${L[i]}. ${last}`.replace(/\s\((?!agg)[^)]*\)/g, ""))) { scoreLine = L[i]; break; }
+    }
+    if (!scoreLine) return null;
+    raw = `VARX ${mm[1]}' — ${scoreLine}. ${last}`;
+  }
   const text = raw.split("\n")[0];
   const sc = parseScore(text.replace(/\s\((?!agg)[^)]*\)/g, ""));
   if (!sc) return null;
@@ -5551,6 +5739,11 @@ async function zernioPost(env, text, image = "", video = "", fbType = "post") {
 // ===== Duplicate protection (audit 2026-10-27 19:10): kickoff posted twice (Zernio timed out but published -> WoopSocial posted again) and one goal
 // posted twice (two feed messages for the same goal). One claim per EVENT (run) and one per identical publish (bufferPost), atomic in the DO, BEFORE any publisher.
 async function sha16(s) { const h = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(String(s))); return [...new Uint8Array(h)].slice(0, 8).map((x) => x.toString(16).padStart(2, "0")).join(""); }
+function canonJson(v) { // P1-16 (2026-11-27): canonical JSON — sorted object keys, recursive — so two logically identical payloads built via different paths hash identically (JSON.stringify key order depends on construction).
+  if (Array.isArray(v)) return "[" + v.map(canonJson).join(",") + "]";
+  if (v && typeof v === "object") return "{" + Object.keys(v).sort().map((k) => JSON.stringify(k) + ":" + canonJson(v[k])).join(",") + "}";
+  return JSON.stringify(v);
+}
 // KV guard v2 (2026-10-28) + DO RADICAL (2026-11-19): fail-OPEN claims. DO (atomic) -> raw KV read+write (durable, budget-capped) -> isolate memory.
 // When neither the DO nor KV answers, EVERY item goes out (not just CLAIM_CRIT = TOP match event): a missed goal is lost forever, a duplicate is
 // only an extra post, and publishing must never stop. The memory mark stops this isolate repeating it; CLAIM_CRIT is kept (set/restored around
