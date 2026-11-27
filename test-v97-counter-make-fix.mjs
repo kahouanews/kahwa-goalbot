@@ -125,7 +125,7 @@ function makeEnv(vars = {}) {
   check("no Make/AP branch logs 'failover_posted' (only the makeAccept docstring mentions the old wording)", !src.includes('"failover_posted", ev.kind + " " + ev.actor + " " + ev.eventTime + " :: via make') && !src.includes('"failover_posted", ev.kind + " " + ev.actor + " " + ev.eventTime + " :: via activepieces'));
   check("foPost Make branch returns 'make_accepted'", src.includes('return "make_accepted"'));
   check("foPost AP branch returns 'ap_accepted'", src.includes('return "ap_accepted"'));
-  check("koPublish Make returns 'make_accepted'", src.includes('return { via: "make_accepted" }'));
+  check("koPublish Make returns 'make_accepted'", src.includes('return { via: "make_accepted", postId: mkRes.postId || null }')); // P1-6 (audit 2026-11-27): koPublish now threads the best-effort post id back (postId) alongside via — the via value itself is unchanged
   check("koPublish Make failure returns 'make_failed'", src.includes('return { via: "make_failed" }'));
   check("koPublish AP failure returns 'ap_failed'", src.includes('return { via: "ap_failed" }'));
   check("rankingTick returns posted:false for make_accepted", src.includes('posted: via !== "make_accepted"'));
