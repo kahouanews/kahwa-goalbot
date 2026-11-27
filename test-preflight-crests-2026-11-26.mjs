@@ -60,7 +60,7 @@ globalThis.fetch = async (url) => {
 
 console.log("== 1. NM_DROP: the 7 new suffix tokens ==");
 for (const t of ["1899", "hnk", "nk", "kaa", "tsg", "tc", "aif"]) ok("NM_DROP contains " + t, NM_DROP.has(t));
-ok("NM_DROP has 42 entries (35 + 7)", NM_DROP.size === 42, "size=" + NM_DROP.size);
+ok("NM_DROP has 43 entries (35 + 7 + 1 cp, P2-8 2026-11-27)", NM_DROP.size === 43, "size=" + NM_DROP.size);
 ok("NM_DROP does NOT contain nv (evaluated twice, no proven need)", !NM_DROP.has("nv"));
 ok("NM_DROP does NOT contain red/bull (Red Star would collapse)", !NM_DROP.has("red") && !NM_DROP.has("bull"));
 ok('teamKey("1899 Hoffenheim") === "hoffenheim"', teamKey("1899 Hoffenheim").k === "hoffenheim", JSON.stringify(teamKey("1899 Hoffenheim").k));
