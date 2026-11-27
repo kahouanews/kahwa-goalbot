@@ -3343,11 +3343,22 @@ const awClubAr = (en) => (AWARDS_AR.clubs[en] || (typeof teamLookup === "functio
 // VALIDATE against the real hub HTML in the post-deploy dry-run (the parser has
 // only been checked against the crawl-rendered markdown so far).
 function uefaPotwParse(html) {
+  // N-P1-10 (2026-11-27): the hub's real markup nests the winner's club in
+  // <a> inside <b> — "<h3>Matchday 1</h3><p>Ferran Torres (<b><a>Paris</a></b>
+  // <a> 6-1 S. Bratislava</a>)</p>" (verified live 27 Nov, 84,903 B). The old
+  // parser turned EVERY non-b/strong tag into a newline, so the <a>
+  // boundaries split the winner entry across lines and the winner regex
+  // could never match. Now: <b>/<strong> become \x01..\x02 markers, INLINE
+  // tags (<a>, <span>, <em>...) are REMOVED (their text stays on the same
+  // line), only BLOCK tags become newlines. The winner line is then one
+  // line with the bold club intact — home- and away-winner layouts alike.
   const marked = String(html || "")
     .replace(/<script[\s\S]*?<\/script>/gi, " ").replace(/<style[\s\S]*?<\/style>/gi, " ")
-    .replace(/<(b|strong)>/gi, "\x01").replace(/<\/(b|strong)>/gi, "\x02")
-    .replace(/<[^>]+>/g, "\n");
-  const lines = marked.split("\n").map((s) => s.trim()).filter(Boolean);
+    .replace(/<(b|strong)(\s[^>]*)?>/gi, "\x01").replace(/<\/(b|strong)>/gi, "\x02")
+    .replace(/<\/(p|div|h[1-6]|li|tr|section|article)>/gi, "\n")
+    .replace(/<(p|div|h[1-6]|li|br|hr|section|article)(\s[^>]*)?>/gi, "\n")
+    .replace(/<[^>]+>/g, "");
+  const lines = marked.split("\n").map((s) => s.replace(/\s+/g, " ").trim()).filter(Boolean);
   const rounds = {};
   for (let i = 0; i < lines.length; i++) {
     const m = /^Matchday\s+(\d+)\s*$/i.exec(lines[i]);
@@ -3378,7 +3389,9 @@ async function uefaPotwFetch(env) {
     if (!r.ok) return { err: "potw_hub_http_" + r.status };
     const html = await r.text();
     if (!/Matchday/i.test(html)) return { err: "potw_hub_no_matchday" };
-    return { rounds: uefaPotwParse(html) };
+    const rounds = uefaPotwParse(html);
+    if (!Object.keys(rounds).length) return { err: "potw_parse_empty" }; // N-P1-10 (2026-11-27): an HTTP-200 hub whose markup parses to zero rounds is a PARSER failure, not an absent round — the old code returned an empty map and awardsTick reported potw_round_absent on every catch-up tick, hiding the breakage
+    return { rounds };
   } catch (e) { if (e && e.name === "TimeoutError") return { err: "potw_hub_fetch_TimeoutError" }; return { err: "potw_hub_fetch_" + String(e && e.message || e).slice(0, 60) }; }
 }
 
@@ -3414,6 +3427,13 @@ function fmTotwPick(cands) { // cands: [{rating,name,team,slot,goals,assists,min
 function fmTotwFromDetails(details) { // details: matchDetails[] for the round -> candidates
   const cands = [];
   for (const d of details || []) {
+    // N-P0-6 (2026-11-27): candidates come ONLY from completed matches — a
+    // postponed/unfinished fixture's ratings are not a round result. Only an
+    // EXPLICIT unfinished status excludes (a details object with no header
+    // at all is legacy/synthetic data, not a real fixture). awardsTick ALSO
+    // gates on all-18-finished before building the XI; this filter is the
+    // defense in depth for any other caller.
+    if (d && d.header && d.header.status && d.header.status.finished !== true) continue;
     const lu = d && d.content && d.content.lineup;
     const ps = (d && d.content && d.content.playerStats) || {};
     if (!lu) continue;
@@ -3440,6 +3460,14 @@ function fmTotwFromDetails(details) { // details: matchDetails[] for the round -
 }
 
 // ---------- round detection ----------
+// N-P1-11 (2026-11-27): awardsCursor:<season> holds the oldest unposted
+// round. Unset (first run) or ahead of latest -> latest: rounds that predate
+// the feature's go-live are NEVER back-posted (MD5 was deliberately
+// skipped). A gap over AWARDS_BACKFILL_MAX rounds means a prolonged outage
+// — posting 3-week-old POTW/TOTW is stale content, so jump to latest
+// (loudly). Otherwise the oldest pending round is selected before advancing.
+const AWARDS_CURSOR_KEY = `awardsCursor:${AWARDS_SEASON}`; // NOTE: deliberately NOT under the `awards:` prefix — that namespace is the per-round dedupe keys (awards:potw:/awards:totw:), and the cursor is season-level pipeline metadata, not a round claim; enumerating it as one (e.g. the P1-17 claim-hygiene check) would be a category error
+const AWARDS_BACKFILL_MAX = 2; // never chase a backlog older than 2 rounds
 async function awardsRound(env) { // -> {round} just-finished league-phase round, or {err}
   try {
     const r = await fetch(FM_UCL_LEAGUE, typeof FMUA !== "undefined" ? FMUA : undefined);
@@ -3447,11 +3475,31 @@ async function awardsRound(env) { // -> {round} just-finished league-phase round
     const j = await r.json();
     const active = +(j && j.fixtures && j.fixtures.fixtureInfo && j.fixtures.fixtureInfo.activeRound && j.fixtures.fixtureInfo.activeRound.roundId || 0);
     if (!active) return { err: "awards_no_active_round" };
-    const round = active - 1;
-    if (round < 1 || round > 8) return { err: "awards_round_out_" + round, round };
-    const ids = (j.fixtures.allMatches || []).filter((m) => String(m.round) === String(round)).map((m) => String(m.id));
+    const latest = active - 1;
+    if (latest < 1 || latest > 8) return { err: "awards_round_out_" + latest, round: latest };
+    let cursor = null, cursorSet = false;
+    try { const raw = await env.STATE.get(AWARDS_CURSOR_KEY); cursor = parseInt(raw || "", 10); cursorSet = Number.isFinite(cursor); } catch {}
+    let round = latest, backfill = false, cursorJump = false;
+    if (cursorSet && cursor >= 1 && cursor <= latest) {
+      if (latest - cursor > AWARDS_BACKFILL_MAX) { round = latest; cursorJump = true; }
+      else if (cursor < latest) { round = cursor; backfill = true; }
+    }
+    const roundMatches = (j.fixtures.allMatches || []).filter((m) => String(m.round) === String(round));
+    const ids = roundMatches.map((m) => String(m.id));
     if (ids.length !== 18) return { err: "awards_round_matches_" + ids.length, round };
-    return { round, ids };
+    // N-P0-6 (2026-11-27): the 18-count is on the round's fixture LIST, not
+    // on completed matches — a postponed fixture still yields 18 ids and the
+    // old code built a TOTW from the other 17. Every fixture must be a valid
+    // completed match (status.finished — verified live on this endpoint 27
+    // Nov: finished fixtures carry finished:true, unplayed finished:false).
+    // EXPLICIT unfinished only (status present and finished !== true): a
+    // missing status is unknown shape, admitted — the repo's saved awards
+    // fixtures carry no status at all, and production payloads always do.
+    // The per-details header.status.finished check in awardsTick is the
+    // second gate (the bundle can lag; details are authoritative).
+    const unfinished = roundMatches.filter((m) => m.status && m.status.finished !== true).length;
+    if (unfinished) return { err: "awards_round_unfinished_" + unfinished, round, finished: 18 - unfinished };
+    return { round, ids, latest, backfill, cursorJump, cursorSet };
   } catch (e) { return { err: "awards_leagues_fetch_" + String(e && e.message || e).slice(0, 60) }; }
 }
 
@@ -3506,6 +3554,13 @@ async function awardsTick(env, o = {}) {
   const rnd = await awardsRound(env);
   if (rnd.err) { await guardLog(env, "awards_no_round", rnd.err, []).catch(() => null); return { ...out, ok: false, err: rnd.err }; }
   out.round = rnd.round;
+  if (rnd.backfill) out.backfill = true; // the tick is revisiting a missed round, not the latest
+  if (!dry) { // N-P1-11: first run initialises the cursor at the current round (never back-post pre-go-live rounds); a jumped cursor is persisted at the new latest
+    try {
+      if (rnd.cursorJump) { await guardLog(env, "awards_cursor_jump", `backlog jumped to md${rnd.round} (was >${AWARDS_BACKFILL_MAX} rounds behind)`, ["md" + rnd.round]).catch(() => null); await env.STATE.put(AWARDS_CURSOR_KEY, String(rnd.round), { expirationTtl: 300 * 86400 }); }
+      else if (!rnd.cursorSet) await env.STATE.put(AWARDS_CURSOR_KEY, String(rnd.round), { expirationTtl: 300 * 86400 });
+    } catch {}
+  }
   const potwKey = `awards:potw:${AWARDS_SEASON}:${rnd.round}`;
   const totwKey = `awards:totw:${AWARDS_SEASON}:${rnd.round}`;
   // POTW (UEFA hub; lags ~1 day — the Thu/Fri/Sat window covers it)
@@ -3563,6 +3618,17 @@ async function awardsTick(env, o = {}) {
     try { details = await Promise.all(rnd.ids.map((id) => (typeof fmDetails === "function" ? fmDetails(env, id) : null))); } catch { details = []; }
     details = (details || []).filter(Boolean);
     if (details.length !== 18) { await guardLog(env, "awards_totw_incomplete", "details " + details.length + "/18", ["md" + rnd.round]).catch(() => null); out.totw = { ok: false, err: "totw_details_" + details.length }; }
+    // N-P0-6 (2026-11-27): every fixture in the round must be a valid
+    // completed match (header.status.finished in its details) before the XI
+    // is built — a postponed match still yields 18 details (its lineup is
+    // silently skipped by fmTotwFromDetails), so the count check alone
+    // cannot catch it. Defer: the next tick retries; a replayed round is
+    // never posted from an incomplete matchweek. EXPLICIT unfinished only
+    // (header.status present and finished !== true): a missing header/status
+    // is unknown shape, admitted — the repo's saved MD5 TOTW fixture
+    // carries no header at all, and production matchDetails always does
+    // (the whole codebase reads det.header.status.finished).
+    else if (details.some((d) => d && d.header && d.header.status && d.header.status.finished !== true)) { const unfin = details.filter((d) => d && d.header && d.header.status && d.header.status.finished !== true).length; await guardLog(env, "awards_totw_incomplete", "round unfinished: " + unfin + "/18 details not finished", ["md" + rnd.round]).catch(() => null); out.totw = { ok: false, err: "totw_round_unfinished_" + unfin }; }
     else {
       const picked = fmTotwPick(fmTotwFromDetails(details));
       if (picked.err) { await guardLog(env, "awards_totw_incomplete", picked.err, ["md" + rnd.round]).catch(() => null); out.totw = { ok: false, err: picked.err }; }
@@ -3605,6 +3671,12 @@ async function awardsTick(env, o = {}) {
         }
       }
     }
+  }
+  if (!dry) { // N-P1-11: advance the cursor only when BOTH awards for this round are posted-or-dup — a half-done round stays pending and the next tick retries it (the posted half short-circuits on its dup key). A Make handoff counts as done (via present, posted false); dry runs never move the cursor.
+    try {
+      const awardDone = (a) => !!(a && (a.dup || (a.ok && (a.posted || a.via))));
+      if (awardDone(out.potw) && awardDone(out.totw)) await env.STATE.put(AWARDS_CURSOR_KEY, String(rnd.round + 1), { expirationTtl: 300 * 86400 });
+    } catch {}
   }
   return out;
 }
@@ -10236,7 +10308,7 @@ async function publishAlbum(env, o) { // o: {key, images[], message, story?, sto
   } else via = "fail";
   const out = via === "chain" || via === "make_first_card";
   if (out) { await claimSet(env, ak, provider || via); fpNote(o.storyKind === "table2" ? "round_album" : o.storyKind === "spotlight" ? "spotlight" : "calalbum", ak); }
-  else { await capUndo(env); if (via === "fail" || via === "guard_block") await unclaim(env, ak); } // nothing went out: daily-cap slot back
+  else { await capUndo(env); if (via !== "dup_block") await unclaim(env, ak); } // nothing went out: daily-cap slot back + release the alb: claim on EVERY retryable refusal (cap/fail/guard_block/quota_skip/budget) so a queued retry can re-claim — N-P0-5 (2026-11-27): the old fail/guard_block-only release left quota_skip/budget holding the claim, so a retained queue item's retry returned "dup" for an album that never posted. dup_block keeps the claim: the content IS already out (bufferPost dup_block convention), so a later retry returns "dup" and counts as delivered.
   let st = null;
   if (out && o.story && env.STORY_PLAN !== "false") { try { st = await postStory(env, { kind: o.storyKind || "album", key: "alb:" + (await sha16(o.story)) }, msg.split("\n")[0], "", o.story); } catch (e) { st = { err: String(e).slice(0, 120) }; } }
   await env.STATE.put("alblast", JSON.stringify({ t: new Date().toISOString(), key: ak, via, provider, n: images.length, story: st && (st.ok ? "ok" : st.why || st.via || "no") }), { expirationTtl: 30 * 86400 });
@@ -10251,13 +10323,36 @@ function holdUntil(now = Date.now(), to = HOLD_TO) { // Algiers 00:30-10:30 -> 1
   const d = new Date(now + 3600000); d.setUTCHours(Math.floor(to / 60), to % 60, 0, 0); return d.getTime() - 3600000;
 }
 async function albQueue(env, item) { const q = JSON.parse((await env.STATE.get("albq")) || "[]"); if (!q.some((x) => x.key === item.key)) q.push(item); await env.STATE.put("albq", JSON.stringify(q.slice(-12)), { expirationTtl: 3 * 86400 }); }
+// N-P0-5 (2026-11-27): a failed queued album is RETAINED until publishAlbum
+// returns success/duplicate — the old code spliced + persisted the shortened
+// queue BEFORE publishing, so a cap/fail/guard_block loss was permanent (the
+// day seal + same-sig history suppressed any other attempt). Retryable
+// failures requeue with backoff; permanent refusals (banned /
+// three_clock_missing / bad_images — deterministic per content, a retry
+// cannot pass) drop loudly. Bounded: 1 initial attempt + 3 retries, inside
+// the existing 14h staleness window. "dup"/"dup_block" count as delivered
+// (the content IS already out — bufferPost dup_block convention + the
+// publishAlbum alb: claim); "dry" never mutates the queue.
+const ALB_MAX_TRIES = 4; // total attempts incl. the first
+const ALB_RETRY_MS = 15 * 60000; // backoff step: +15m, +30m, +45m
+const ALB_DELIVERED = new Set(["chain", "make_first_card", "dup", "dup_block", "dry"]);
+const ALB_PERMANENT = new Set(["banned", "three_clock_missing", "bad_images"]);
 async function albDrain(env, now = Date.now(), dry = false) { // at most one due album per call
   const q = JSON.parse((await env.STATE.get("albq")) || "[]"); if (!q.length) return null;
   const i = q.findIndex((x) => (x.due || 0) <= now); if (i < 0) return null;
-  const it = q[i]; q.splice(i, 1); if (!dry) await env.STATE.put("albq", JSON.stringify(q), { expirationTtl: 3 * 86400 });
-  if (now - (it.made || now) > 14 * 3600000) return { key: it.key, skip: "stale (>14h)" };
+  const it = q[i];
+  const saveQ = async () => { if (!dry) await env.STATE.put("albq", JSON.stringify(q), { expirationTtl: 3 * 86400 }); };
+  if (now - (it.made || now) > 14 * 3600000) { q.splice(i, 1); await saveQ(); return { key: it.key, skip: "stale (>14h)" }; }
   if (it.scorersLg && !it.images[1]) { const S = await scorersCapture(env, it.scorersLg); if (S) { it.images.push(S.image); it.message = it.message.replace("\n\n#", `\n${S.lead}\n\n#`); } }
-  return { key: it.key, ...(await publishAlbum(env, { key: it.key, images: it.images, message: it.message, story: it.story, storyKind: "table2", tier: "R", dry })) };
+  const res = await publishAlbum(env, { key: it.key, images: it.images, message: it.message, story: it.story, storyKind: "table2", tier: "R", dry });
+  if (dry) return { key: it.key, ...res }; // dry: never mutate the queue
+  if (ALB_DELIVERED.has(res.via)) { q.splice(i, 1); await saveQ(); return { key: it.key, ...res }; }
+  if (ALB_PERMANENT.has(res.via)) { q.splice(i, 1); await saveQ(); await guardLog(env, "alb_drain_drop", res.via + " — album dropped, retry cannot pass", [it.key]).catch(() => null); return { key: it.key, ...res, dropped: "permanent:" + res.via }; }
+  const tries = (it.tries || 0) + 1;
+  if (tries >= ALB_MAX_TRIES) { q.splice(i, 1); await saveQ(); await guardLog(env, "alb_drain_gave_up", res.via + " tries=" + tries + " — album dropped after bounded retries", [it.key]).catch(() => null); return { key: it.key, ...res, dropped: "retries_exhausted" }; }
+  it.tries = tries; it.due = now + ALB_RETRY_MS * tries; it.lastErr = res.via;
+  await saveQ();
+  return { key: it.key, ...res, retry: true, tries, nextDue: new Date(it.due).toISOString() };
 }
 let SC_CAPTURE = null;
 async function scorersCapture(env, lg) { // renders the scorers card without posting -> {image, lead, msg} | null
@@ -11156,7 +11251,7 @@ async function fpReport(env) {
 
 export const setReach = (v) => { REACH_ON = !!v; };
 export const setAfViaRelay = (v) => { AF_VIA_RELAY = !!v; }; // test hook for the AF relay flip (2026-11-21) — live flip is the AF_VIA_RELAY const (flipped true 2026-11-23)
-export { tgNorm, tgChoose, tgRetag, tgSplit, tgIndex, tagsValidate, tagsSelftest, tagsLoad, tagsRoute, tagsState, tagsReset, tagsSet, TAGS_SEED, TG_LATIN_ALLOW, kvbReset, subReset, subCount, hasBait, reachClean, kvFlush, guardFlush, guardLog, foRecord, foEvaluate, kvCacheClear, KV_LIMITS, KV_GW_RESERVE, CAF_LG, CAF_LG_NAMES, CAF_LOGO_KEYS, CAF_OFFICIAL, cafEmbL, cafMarkL, cafLayerId, cxLogoL, xl, xurlBig, csz, CARD_AR_F, CARD_COMP_F, isTopTeam, isTopMatch, isPopTeam, topLine, popular, leagueAr, capUndo, fpPlan, fpMegaFrom, fpFlush, fpNote, fpDaily, fpReport, fpQuiet, fpAlign, fpIsNU, FP, TOP_RE, send2, send2Ok, publishAlbum, albDrain, albQueue, holdUntil, capAllowed, dayCap, threeClockOk, luKey, goalEvKey, koPostedKey, teamCanon, pruneClaimMem, t2Publish, t2RoundAlbum, scorersCapture, dzHM, asList, crestFor, crestMatch, crestList, crestFotmob, fmBadgeId, FM_BADGE_SEED, FM_BADGE_ALIAS, cardCrests, nmReview, crestLayers, NAT_ISO, sha16, claimOnce, claimMany, unclaim, unclaimIf, unclaimAll, evKey, evClaimTtl, evGoalMinKey, evMinKey, minScorerKey, claimMinKeys, zernioFind, ytRun, fixturesRun, onThisDayRun, spHandle, spDecide, spFresh, postStory, storyDrain, ftStar, playerPk, ppLayers, portraitFor, getLastSc, SP, spDO, isBanned, uaeOk, uaeLive, wrapState, kcHandle, kvUsage, KV_ONLY, _setBanUae, run, bufferPost, bufferPost0, zernioPost, woopPost, shapelessPost, hermosoPost, classifyFbErr, pubHealth, cxSetBudget, cxFmCrest, cupsTick, cxCupJob, cxActive, cxGroupTick, cxRoundTick, cxFinalTick, cxFinalPost, cxRoundTies, cxMatchCard, cxMatchLayers, cxStandings, cxCards, cxGroupLayers, cxChain, cxNames, cxWikiBoxes, cxClinched, cxCrestPrep, cxPrep, cxComps, CX_GROUPS, CX_ROUNDS, CX_FINALS, CUPS_WIN, bracketRun, cupDay, cupRun, cupNote, cupSide, roundAr, table2Tick, standingsRun, stRoundGate, stTableSig, stPlayoffStage, stPlayoffKey, stPlayoffParseLeague, stZoneKey, t2Form, t2Standings, t2Layers, t2Render, t2Caption, t2EspnDone, t2RoundOver, t2TickSummary, t2Stale, t2StaleUnresolved, T2_COMPS, TEAMS, TEAMS_EXTRA, NM_DROP, teamKey, playerKey, toArabic, HT_RESUME_LINE, resolve, resolveCheap, EMERALD_ON, emeraldCardUrl, VAR_CARD, varCardUrl, emeraldStatsCardUrl, emeraldFixtureCard, emeraldLineupLayers, emeraldLineupsUrl, emeraldEndroundCard, endroundZonesFromNotes, endroundPayload, endroundPayloadFromT2, endroundArNames, endroundForm, endroundCrest, t2LeagueGames, ENDROUND_RENDER_URL, ENDROUND_ZONES, ENDROUND_BASE, cardImageFor, xurlSplit, cardUrl, firstGoodImage, scorersBlock, goalInfo, espnScorersFallback, espnFinalCheck, fotmobScorersByTeams, verifyFeedGoal, verifyEspnGoal, espnPressMinute, feedGoalMark, verifyGoalDecide, goalScorerRewrite, verifyFtDecide, verifyFeedFt, verifyHtDecide, verifyFeedHt, verifyRedDecide, verifyPenDecide, verifyVarDecide, verifyFeedRed, verifyFeedPen, verifyFeedVar, redInfo, penInfo, varInfo, fmPlayerMatch, verifyFeedKo, verifyKoDecide, koDropKey, koDropMark, koDroppedFor, fixtureTruthDecide, fixtureTruth, koVerdict, mappingHealth, mappingHealthTick, COVERED_LG_PROBES, postFixtureRecord, phantomAudit, verifyAfGoal, afGoalDecide, afFindFixture, afLeagueForFm, afTeamMatch, afFetch, afFixtures, feedLeagueKey, fmFindMatch, fmClock, goalMin, fmMinStr, fmEventTime, parseScore, fmScorersFrom, tr, pl, teamLookup, playerLookup, guardText, guardImageUrl, translitName, phonOK, resolveNames, goodAr, NON_ARABIC_LETTERS, PLAYERS_AR, isBadScorer, tagify, bigTeam, coachOf, badCoachName, groupedLines, POSRANK, POSGRP_AR, koDtLine, espnStatsFor, fmStatsFrom, verifyFtStats, statsCardUrl, statsScorerLayout, fifaRankingFetch, fifaRankingFetchFifa, fifaRankingFetchWiki, fifaIsoDate, fotmobReferee, refereeLine, fmStartedSet, FM_LG, fmMatchLeagues, fmLgKey, fmLiveRecs, fmFinishedRecs, fmDetails, fmKoEvent, FM_FT_ONLY, fmBundleFinished, rankingCardUrl, rankingCaption, rankingTick, rankingSeed, uefaPotwParse, uefaPotwFetch, fmTotwSlot, fmTotwPick, fmTotwFromDetails, awardsRound, potwCaption, totwCaption, potwCardUrl, totwCardUrl, awardsTick, AWARDS_AR, fifaRowAr, fifaDateStr, kickoffTick, koDecide, koGatePass, koArgPlayoff, PLAYOFF_KO_MAX_AGE_MS, logTickSkips, lineupKoWatch, gateDropReason, koCaption, koFetchDay, t2Day, espnEvents, fotmobDay, fotmobEvents, koKey, koSharedKey, koFmKey, koPublish, fmLineupsFrom, fmLineupType, fmLineupsByTeams, fmUnavailableNames, lineupRun, mustCoverTick, mcPublish, mcGoalKey, mcRedKey, isRedCard, isSecondYellow, postedGoalMinutes, applyPostedMinutes, postedGoalKey, mcRetractCheck, mcGoalIdxAppend, mcGoalKeyParts, mcGoalScore, mcWrite, mcGet, mcDay, truthBlockKeyFm, truthBlockKeyPair, truthBlockWrite, isBlocked, trustGet, trustDec, trustBump, trustReset, TRUTH_BLOCK_TTL, TRUTH_TRUST_START, TRUTH_DROP_STATES, TRUTH_HOLD_STATES, concacafImportantNow, isSauDomestic, sauImportantMatch, isBraDomestic, braImportantMatch, isArgDomestic, argImportantMatch, isEgyDomestic, egyImportantMatch, isNewLeagueCup, isCupFinal, cupFinalRound, isEgyBig, isBraBig, isArgBig, isArgPlayoffRound, isAlgBig7, isSauBig, LG_EN, ESPN_LG, makeAccept, extractFbPostId, bumpOkDay, foPost, manualFtTick, manualRound, AMPUTEE_WC, NBA_AR, NBA_CARD_SUMMARY, NBA_CARD_MATCH, nbaFetchDay, nbaPhase, nbaSummaryTick, nbaGameTick, nbaCardUrl, nbaParseEvent, nbaSummaryCaption, nbaGameCaption, nbaSeriesLine, cleanTeamAr, LR, feedJob, feedSplitTick, feedSelfUrl, feedCallSelf, feedHasTransport, feedWatchdogStale, feedAuthOk, FEED_SPLIT_STALE_MS, FEED_SPLIT_TIMEOUT_MS, d1On, d1ClaimOne, d1ClaimMany, d1MarkGoal, d1MarkClaim, d1Unclaim, d1BlockDelete, d1BlockHas, d1ClaimGet, d1PostedTriples, d1PostedTriplesAll, d1ClaimGetAny, d1RoundGet, d1RoundPut, d1RoundPutSafe, d1RoundPosted, d1SnapGet, d1GuardInsert, d1GuardRead, d1Cleanup, d1Reconcile, d1Backfill, d1NoteFallback, d1FbAdd, d1FbList, d1FbClear, D1_FB_KEY, guardLogRows, GUARD_LOG_KEEP_ROWS, stNextRoundCheck, stWikiRowsFromText, ftSkippedMark, bannedDropLog, FEED_KO_MAX_AGE_MS };
+export { tgNorm, tgChoose, tgRetag, tgSplit, tgIndex, tagsValidate, tagsSelftest, tagsLoad, tagsRoute, tagsState, tagsReset, tagsSet, TAGS_SEED, TG_LATIN_ALLOW, kvbReset, subReset, subCount, hasBait, reachClean, kvFlush, guardFlush, guardLog, foRecord, foEvaluate, kvCacheClear, KV_LIMITS, KV_GW_RESERVE, CAF_LG, CAF_LG_NAMES, CAF_LOGO_KEYS, CAF_OFFICIAL, cafEmbL, cafMarkL, cafLayerId, cxLogoL, xl, xurlBig, csz, CARD_AR_F, CARD_COMP_F, isTopTeam, isTopMatch, isPopTeam, topLine, popular, leagueAr, capUndo, fpPlan, fpMegaFrom, fpFlush, fpNote, fpDaily, fpReport, fpQuiet, fpAlign, fpIsNU, FP, TOP_RE, send2, send2Ok, publishAlbum, albDrain, albQueue, ALB_MAX_TRIES, ALB_RETRY_MS, holdUntil, capAllowed, dayCap, threeClockOk, luKey, goalEvKey, koPostedKey, teamCanon, pruneClaimMem, t2Publish, t2RoundAlbum, scorersCapture, dzHM, asList, crestFor, crestMatch, crestList, crestFotmob, fmBadgeId, FM_BADGE_SEED, FM_BADGE_ALIAS, cardCrests, nmReview, crestLayers, NAT_ISO, sha16, claimOnce, claimMany, unclaim, unclaimIf, unclaimAll, evKey, evClaimTtl, evGoalMinKey, evMinKey, minScorerKey, claimMinKeys, zernioFind, ytRun, fixturesRun, onThisDayRun, spHandle, spDecide, spFresh, postStory, storyDrain, ftStar, playerPk, ppLayers, portraitFor, getLastSc, SP, spDO, isBanned, uaeOk, uaeLive, wrapState, kcHandle, kvUsage, KV_ONLY, _setBanUae, run, bufferPost, bufferPost0, zernioPost, woopPost, shapelessPost, hermosoPost, classifyFbErr, pubHealth, cxSetBudget, cxFmCrest, cupsTick, cxCupJob, cxActive, cxGroupTick, cxRoundTick, cxFinalTick, cxFinalPost, cxRoundTies, cxMatchCard, cxMatchLayers, cxStandings, cxCards, cxGroupLayers, cxChain, cxNames, cxWikiBoxes, cxClinched, cxCrestPrep, cxPrep, cxComps, CX_GROUPS, CX_ROUNDS, CX_FINALS, CUPS_WIN, bracketRun, cupDay, cupRun, cupNote, cupSide, roundAr, table2Tick, standingsRun, stRoundGate, stTableSig, stPlayoffStage, stPlayoffKey, stPlayoffParseLeague, stZoneKey, t2Form, t2Standings, t2Layers, t2Render, t2Caption, t2EspnDone, t2RoundOver, t2TickSummary, t2Stale, t2StaleUnresolved, T2_COMPS, TEAMS, TEAMS_EXTRA, NM_DROP, teamKey, playerKey, toArabic, HT_RESUME_LINE, resolve, resolveCheap, EMERALD_ON, emeraldCardUrl, VAR_CARD, varCardUrl, emeraldStatsCardUrl, emeraldFixtureCard, emeraldLineupLayers, emeraldLineupsUrl, emeraldEndroundCard, endroundZonesFromNotes, endroundPayload, endroundPayloadFromT2, endroundArNames, endroundForm, endroundCrest, t2LeagueGames, ENDROUND_RENDER_URL, ENDROUND_ZONES, ENDROUND_BASE, cardImageFor, xurlSplit, cardUrl, firstGoodImage, scorersBlock, goalInfo, espnScorersFallback, espnFinalCheck, fotmobScorersByTeams, verifyFeedGoal, verifyEspnGoal, espnPressMinute, feedGoalMark, verifyGoalDecide, goalScorerRewrite, verifyFtDecide, verifyFeedFt, verifyHtDecide, verifyFeedHt, verifyRedDecide, verifyPenDecide, verifyVarDecide, verifyFeedRed, verifyFeedPen, verifyFeedVar, redInfo, penInfo, varInfo, fmPlayerMatch, verifyFeedKo, verifyKoDecide, koDropKey, koDropMark, koDroppedFor, fixtureTruthDecide, fixtureTruth, koVerdict, mappingHealth, mappingHealthTick, COVERED_LG_PROBES, postFixtureRecord, phantomAudit, verifyAfGoal, afGoalDecide, afFindFixture, afLeagueForFm, afTeamMatch, afFetch, afFixtures, feedLeagueKey, fmFindMatch, fmClock, goalMin, fmMinStr, fmEventTime, parseScore, fmScorersFrom, tr, pl, teamLookup, playerLookup, guardText, guardImageUrl, translitName, phonOK, resolveNames, goodAr, NON_ARABIC_LETTERS, PLAYERS_AR, isBadScorer, tagify, bigTeam, coachOf, badCoachName, groupedLines, POSRANK, POSGRP_AR, koDtLine, espnStatsFor, fmStatsFrom, verifyFtStats, statsCardUrl, statsScorerLayout, fifaRankingFetch, fifaRankingFetchFifa, fifaRankingFetchWiki, fifaIsoDate, fotmobReferee, refereeLine, fmStartedSet, FM_LG, fmMatchLeagues, fmLgKey, fmLiveRecs, fmFinishedRecs, fmDetails, fmKoEvent, FM_FT_ONLY, fmBundleFinished, rankingCardUrl, rankingCaption, rankingTick, rankingSeed, uefaPotwParse, uefaPotwFetch, fmTotwSlot, fmTotwPick, fmTotwFromDetails, awardsRound, AWARDS_CURSOR_KEY, AWARDS_BACKFILL_MAX, potwCaption, totwCaption, potwCardUrl, totwCardUrl, awardsTick, AWARDS_AR, fifaRowAr, fifaDateStr, kickoffTick, koDecide, koGatePass, koArgPlayoff, PLAYOFF_KO_MAX_AGE_MS, logTickSkips, lineupKoWatch, gateDropReason, koCaption, koFetchDay, t2Day, espnEvents, fotmobDay, fotmobEvents, koKey, koSharedKey, koFmKey, koPublish, fmLineupsFrom, fmLineupType, fmLineupsByTeams, fmUnavailableNames, lineupRun, mustCoverTick, mcPublish, mcGoalKey, mcRedKey, isRedCard, isSecondYellow, postedGoalMinutes, applyPostedMinutes, postedGoalKey, mcRetractCheck, mcGoalIdxAppend, mcGoalKeyParts, mcGoalScore, mcWrite, mcGet, mcDay, truthBlockKeyFm, truthBlockKeyPair, truthBlockWrite, isBlocked, trustGet, trustDec, trustBump, trustReset, TRUTH_BLOCK_TTL, TRUTH_TRUST_START, TRUTH_DROP_STATES, TRUTH_HOLD_STATES, concacafImportantNow, isSauDomestic, sauImportantMatch, isBraDomestic, braImportantMatch, isArgDomestic, argImportantMatch, isEgyDomestic, egyImportantMatch, isNewLeagueCup, isCupFinal, cupFinalRound, isEgyBig, isBraBig, isArgBig, isArgPlayoffRound, isAlgBig7, isSauBig, LG_EN, ESPN_LG, makeAccept, extractFbPostId, bumpOkDay, foPost, manualFtTick, manualRound, AMPUTEE_WC, NBA_AR, NBA_CARD_SUMMARY, NBA_CARD_MATCH, nbaFetchDay, nbaPhase, nbaSummaryTick, nbaGameTick, nbaCardUrl, nbaParseEvent, nbaSummaryCaption, nbaGameCaption, nbaSeriesLine, cleanTeamAr, LR, feedJob, feedSplitTick, feedSelfUrl, feedCallSelf, feedHasTransport, feedWatchdogStale, feedAuthOk, FEED_SPLIT_STALE_MS, FEED_SPLIT_TIMEOUT_MS, d1On, d1ClaimOne, d1ClaimMany, d1MarkGoal, d1MarkClaim, d1Unclaim, d1BlockDelete, d1BlockHas, d1ClaimGet, d1PostedTriples, d1PostedTriplesAll, d1ClaimGetAny, d1RoundGet, d1RoundPut, d1RoundPutSafe, d1RoundPosted, d1SnapGet, d1GuardInsert, d1GuardRead, d1Cleanup, d1Reconcile, d1Backfill, d1NoteFallback, d1FbAdd, d1FbList, d1FbClear, D1_FB_KEY, guardLogRows, GUARD_LOG_KEEP_ROWS, stNextRoundCheck, stWikiRowsFromText, ftSkippedMark, bannedDropLog, FEED_KO_MAX_AGE_MS };
 export const getCard = () => CARD;
 export const setClaimCrit = (v) => { CLAIM_CRIT = !!v; };
 export const getKvLvl = () => KV_LVL;
