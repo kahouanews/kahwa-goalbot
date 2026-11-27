@@ -22,7 +22,7 @@ ok("no unconditional 6h TTL on ev:/minute/mcgoal claims", sixHourClaims === 0);
 ok("goal ev: claim uses 6h (2026-11-20 duplicate fix)", src.includes('claimOnce(env, evK, evClaimTtl(kind)'));
 ok("ht/ft/red ev: claims use 6h too (2026-11-25 Sabah-Barcelona HT duplicate)", src.includes('(kind === "goal" || kind === "ht" || kind === "ft" || kind === "red") ? 6 * 3600 : 30 * 60'));
 ok("no bare goal-only TTL conditional remains", !src.includes('kind === "goal" ? 6 * 3600 : 30 * 60'));
-ok("minute-claim default TTL is still 30 min (callers pass evClaimTtl)", src.includes("async function claimMinKeys(env, kind, ar, actor, ttl = 30 * 60)"));
+ok("minute-claim default TTL is still 30 min (callers pass evClaimTtl)", src.includes("async function claimMinKeys(env, kind, ar, actor, ttl = 30 * 60, score = \"\")")); // 2026-11-27 (audit E1): + optional score param
 ok("mcgoal claimKey uses 30 min", src.includes("claimOnce(env, claimKey, 30 * 60"));
 ok("goal evK2 uses 6h (2026-11-20 duplicate fix)", src.includes('claimOnce(env, evK2, evClaimTtl(kind)'));
 ok("goal minute claims use 6h (run__0)", src.includes('claimMinKeys(env, kind, ar, actor, evClaimTtl(kind)'));

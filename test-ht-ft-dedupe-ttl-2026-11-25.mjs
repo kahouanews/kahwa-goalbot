@@ -278,10 +278,10 @@ console.log("== E. source-level ==");
 {
   const src = readFileSync(new URL("./worker.js", import.meta.url), "utf8");
   check("E1 feed ev: claim uses evClaimTtl", src.includes("claimOnce(env, evK, evClaimTtl(kind)"));
-  check("E2 feed minute claims use evClaimTtl", src.includes("claimMinKeys(env, kind, ar, actor, evClaimTtl(kind))"));
+  check("E2 feed minute claims use evClaimTtl", src.includes("claimMinKeys(env, kind, ar, actor, evClaimTtl(kind), kind === \"goal\" ? goalScore : \"\")")); // 2026-11-27 (audit E1): + verified post-goal score for goals
   check("E3 mustCover evK2 uses evClaimTtl", src.includes("claimOnce(env, evK2, evClaimTtl(kind)"));
   check("E4 mustCover evK3 (HT text key) uses evClaimTtl", src.includes("claimOnce(env, evK3, evClaimTtl(kind)"));
-  check("E5 mustCover minute claims use evClaimTtl", src.includes('claimMinKeys(env, kind, ar, "mustcover", evClaimTtl(kind))'));
+  check("E5 mustCover minute claims use evClaimTtl", src.includes('claimMinKeys(env, kind, ar, "mustcover", evClaimTtl(kind), score)')); // 2026-11-27 (audit E1): + post-goal score
   check("E6 no bare goal-only TTL conditional remains", !src.includes('kind === "goal" ? 6 * 3600 : 30 * 60'));
   check("E7 evClaimTtl is exported", src.includes("evClaimTtl") && (mod.evClaimTtl !== undefined || src.includes("evKey, evClaimTtl,")));
   check("E8 mc claimKey stays 30 min (in-flight guard only; 1-day marker after publish)", src.includes("claimOnce(env, claimKey, 30 * 60"));
