@@ -63,6 +63,13 @@ const det = (status) => ({
 });
 const PHANTOM_DET = det({ cancelled: true, started: false, finished: false, reason: { short: "PP", shortKey: "postponed_short", long: "Postponed", longKey: "postponed" } }); // the live 26 Nov shape, verbatim
 const LIVE_DET = det({ cancelled: false, started: true, finished: false, ongoing: true, liveTime: { short: "12'", long: "", maxTime: 90 } });
+const LIVE_HT_DET = { // 2026-11-27 (P0-4): E7's HT is now SCORE-verified, so the canned det must model a real half-time — FotMob at HT, header 1-1 for USM Alger vs JS Kabylie (E7's fixture). The old LIVE_DET (12', 0-0, CRB/CSC) cannot verify any HT claim: an HT at 12' is premature by definition, so it correctly HOLDS.
+  header: {
+    status: { cancelled: false, started: true, finished: false, ongoing: true, liveTime: { short: "HT", long: "", maxTime: 90 } },
+    teams: [{ name: "USM Alger", score: 1 }, { name: "JS Kabylie", score: 1 }],
+  },
+  content: { matchFacts: { events: { events: [] } } },
+};
 const NOT_STARTED_DET = det({ cancelled: false, started: false, finished: false });
 const FINISHED_DET = det({ cancelled: false, started: true, finished: true });
 const CANCELLED_DET = det({ cancelled: true, started: false, finished: false, reason: { short: "CAN", shortKey: "cancelled_short", long: "Cancelled", longKey: "cancelled" } });
@@ -223,14 +230,14 @@ const readGuardLog = async () => {
 const iso = (minsAgo) => new Date(Date.now() - minsAgo * 60000).toISOString();
 const posted = []; // captured Buffer post texts, in order
 let feedPosts = []; // Bluesky posts for the algeria actor this scenario
-let detailsMode = "phantom"; // phantom | live | notstarted
+let detailsMode = "phantom"; // phantom | live | liveHT | notstarted
 function bskyFeed(posts) {
   return { feed: posts.map((p) => ({ post: { uri: "at://x/" + p.uri, author: { handle: "algeria.goalbot.dev" }, indexedAt: p.at, record: { text: p.text } } })) };
 }
 globalThis.fetch = async (url, opts) => {
   const u = String(url);
   if (u.includes("matchDetails?matchId=")) {
-    const d = detailsMode === "live" ? LIVE_DET : detailsMode === "notstarted" ? NOT_STARTED_DET : PHANTOM_DET;
+    const d = detailsMode === "live" ? LIVE_DET : detailsMode === "liveHT" ? LIVE_HT_DET : detailsMode === "notstarted" ? NOT_STARTED_DET : PHANTOM_DET;
     return { ok: true, json: async () => d };
   }
   if (u.includes("matches?date=")) return { ok: true, json: async () => ALG_BUNDLE };
@@ -364,7 +371,9 @@ const HT11 = "⏸️ HALFTIME — CR Belouizdad 1–1 CS Constantine. Ligue 1";
   // Different fixture from E2/E6 (CRB/CSC) AND E4 (MCA/JSK): claimOnce's
   // module-level CLAIM_MEM would collide on either pair key in the same process,
   // and the KO at iso(20) needs a high-water mark older than itself.
-  detailsMode = "live";
+  // 2026-11-27 (P0-4): detailsMode "liveHT" — the HT score is now verified, so
+  // FotMob must actually be AT half-time with the claimed 1-1 header.
+  detailsMode = "liveHT";
   feedPosts = [
     { uri: "ht7", at: iso(5), text: "⏸️ HALFTIME — USM Alger 1–1 JS Kabylie. Ligue 1" },
     { uri: "ko7", at: iso(20), text: "⚽ KICKOFF — USM Alger 0–0 JS Kabylie. Ligue 1" },

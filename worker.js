@@ -1116,7 +1116,7 @@ async function verifyFeedGoal(env, sc, min, team, actor) { // {v, why, mid} — 
     if (!mid) return { v: "unknown", why: "U1-no-match", mid: null };
     const det = await fmDetails(env, mid);
     const v = verifyGoalDecide(det, sc, min, team);
-    if (v.v === "unknown" && (v.why === "U3-settle" || v.why === "U4-late-unconfirmed")) {
+    if (v.v === "unknown" && (v.why === "U3-settle" || v.why === "U4-late-unconfirmed" || v.why === "U2-clock-unknown")) { // 2026-11-27 (P0-3): a blind clock (HT, no events) gets the ESPN second source too — U2 is unconfirmed, not confirmed, so it must not post on FotMob silence alone
       const e = await verifyEspnGoal(env, sc, min, team); // FotMob has not listed it yet — ask ESPN before holding. A C4 confirm posts NOW instead of waiting out FotMob's lag.
       if (e.v === "confirmed") return { ...e, mid };
     }
@@ -1209,6 +1209,186 @@ async function verifyFeedFt(env, sc, actor) { // {v, why, mid} — FT verificati
     const det = await fmDetails(env, mid);
     const d = verifyFtDecide(det, sc);
     return { ...d, mid };
+  } catch { return { v: "unknown", why: "U1-error", mid: null }; }
+}
+// ===== Feed HT / red / VAR / missed-penalty verification (2026-11-27, P0-4 + P0-5) =====
+// P0-4: the HT hook was identity-only — a wrong-score HT for a LIVE match posted
+// on the truth gate alone (state only, never the score). P0-5: reds, VAR
+// disallowances and missed penalties had no event check at all — the post went
+// out on "the fixture is live". Both now verify against the same FotMob
+// matchDetails the truth gate already fetched (per-invocation cached, no extra
+// HTTP). Fail CLOSED throughout: unknown holds the high-water mark (blockedAny)
+// for a re-check next tick; only a positive contradiction drops (+ trust −10,
+// like a score mismatch). A red/pen FotMob has not listed is UNCONFIRMED, never
+// contradicted on absence alone — the Waad lesson (FotMob lagged 15–25 min on a
+// real goal) applies to cards and missed pens too; the item holds until FotMob
+// lists it or the 30-min freshness filter ages it out. The one exception is a
+// FINISHED match, whose event list is complete: an unlisted red/pen then IS a
+// contradiction. VAR is the mirror image: a disallowance claims a goal did NOT
+// stand, so a FotMob goal at that minute contradicts it, and no goal standing
+// there after the settle window is consistent with it (confirmed).
+function verifyHtDecide(det, sc) { // PURE: FotMob's header score AT HT must equal the claimed HT score; unknown -> hold, never post unverified
+  if (!det) return { v: "unknown", why: "U1-fotmob-down" };
+  const hs = +sc.hs || 0, as = +sc.as || 0;
+  const homeK = teamKey(sc.home).k, awayK = teamKey(sc.away).k;
+  const ht = det?.header?.teams || [];
+  let fh = null, fa = null;
+  if (ht.length === 2) {
+    const h0 = teamKey(ht[0]?.name || "").k, a0 = teamKey(ht[1]?.name || "").k;
+    if (h0 === homeK && a0 === awayK) { fh = +ht[0].score || 0; fa = +ht[1].score || 0; }
+    else if (h0 === awayK && a0 === homeK) { fh = +ht[1].score || 0; fa = +ht[0].score || 0; }
+  }
+  const ltRaw = String(det?.header?.status?.liveTime?.short ?? det?.header?.status?.liveTime?.long ?? "").trim().toUpperCase();
+  const finished = !!det?.header?.status?.finished;
+  if (ltRaw === "HT") { // FotMob is AT half-time: the header score IS the HT score
+    if (fh !== null) {
+      if (fh === hs && fa === as) return { v: "confirmed", why: "C5-ht-score" };
+      return { v: "contradicted", why: "P5-ht-score-mismatch" };
+    }
+    // no header score at HT: fall through to the event reconstruction below
+  }
+  const clock = fmClock(det);
+  if (!finished && ltRaw !== "HT" && clock < 45) return { v: "unknown", why: "U5-ht-not-yet" }; // FotMob says the first half is not over yet — the HT claim is premature, hold for the next tick
+  // HT has passed (finished, at HT without a header, or second half): rebuild
+  // the HT score from first-half goal events (time <= 45, stoppage included).
+  const goals = (det?.content?.matchFacts?.events?.events || []).filter((x) => x && x.type === "Goal");
+  const detHomeK = teamKey(det?.header?.teams?.[0]?.name || "").k;
+  const detHomeIsScHome = !detHomeK || detHomeK === homeK;
+  const sideK = (g) => { const fmHome = !!g.isHome; return (detHomeIsScHome ? fmHome : !fmHome) ? homeK : awayK; };
+  const htH = goals.filter((g) => (+g.time || 0) <= 45 && sideK(g) === homeK).length;
+  const htA = goals.filter((g) => (+g.time || 0) <= 45 && sideK(g) === awayK).length;
+  if (htH === hs && htA === as) return { v: "confirmed", why: "C5-ht-score-events" };
+  if (finished || ltRaw === "HT") return { v: "contradicted", why: "P5-ht-score-mismatch" }; // finished / at-HT event list is complete for the first half
+  return { v: "unknown", why: "U5-ht-unconfirmed" }; // second half, live: a late first-half goal may still be unlisted (lag) — hold, never contradict on absence
+}
+async function verifyFeedHt(env, sc, actor) { // {v, why, mid} — mirrors verifyFeedFt; mid feeds the canonical ev:ht:fm dedupe key
+  try {
+    const mid = await fmFindMatch(env, sc, feedLeagueKey(sc.league, actor));
+    if (!mid) return { v: "unknown", why: "U1-no-match", mid: null };
+    const det = await fmDetails(env, mid);
+    return { ...verifyHtDecide(det, sc), mid };
+  } catch { return { v: "unknown", why: "U1-error", mid: null }; }
+}
+function fmEvMin(x) { return (+x?.time || 0) + (+x?.overloadTime || 0); } // FotMob true minute (90 + overload 8 -> 98)
+function fmSideK2(det, sc, isHome) { // credited-side team key for a FotMob event (isHome is the credited side, as in verifyGoalDecide)
+  const homeK = teamKey(sc.home).k, awayK = teamKey(sc.away).k;
+  const detHomeK = teamKey(det?.header?.teams?.[0]?.name || "").k;
+  const detHomeIsScHome = !detHomeK || detHomeK === homeK;
+  return (detHomeIsScHome ? !!isHome : !isHome) ? homeK : awayK;
+}
+function fmPlayerMatch(fmName, feedName) { // same player? full playerKey, else surname — sources spell differently ("Ali Lajami" vs "Lajami", accents)
+  if (!fmName || !feedName) return false;
+  const a = playerKey(fmName), b = playerKey(feedName);
+  if (a && a === b) return true;
+  const sa = (a.split(" ").pop() || ""), sb = (b.split(" ").pop() || "");
+  return !!(sa && sb && sa === sb && sa.length > 2);
+}
+function redInfo(text) { // "🟥 Red Card 50' — A. Player (CR Belouizdad). ..." -> {min, player, team} — the same regex toArabic renders from, so a red that reaches the feed loop always parses
+  const m = String(text || "").match(/^🟥\s(?:Red Card|Second Yellow \(off\))\s((?:[\d+]+)(?:'\+\d+)?)'\s(?:—\s(.+?)\s)?\((.+?)\)/);
+  if (!m || !m[2]) return null;
+  return { min: m[1].replace("'", ""), player: m[2], team: m[3] };
+}
+function penInfo(text) { // "PENALTY MISSED! 67' — Omar Marmoush's penalty is missed for Egypt. ..." -> {min, player, team}; the unnamed form has no player/team — minute-only verification still needs FotMob to carry a missed pen at that minute
+  const t = String(text || "");
+  let m = t.match(/^PENALTY MISSED!\s([\d+]+)'\s—\s(.+?)'s penalty is (?:missed|saved) for\s(.+?)(?<!\bSt)(?<!\b[A-Z][a-z]?)(?<!\b[A-Z](?:\.[A-Z])+)(?<!\b\d)\.\s/);
+  if (m) return { min: m[1], player: m[2], team: m[3] };
+  m = t.match(/(\d+(?:\+\d+)?)'/);
+  if (m && /missed penalty|penalty missed|penalty saved/i.test(t)) return { min: m[1], player: null, team: null };
+  return null;
+}
+function varInfo(text) { // "VARX 82' — Kaiky Pereira. ..." / "❌⚽ VAR: Goal Disallowed 78' ..." -> {min, player|null}
+  const t = String(text || "");
+  let m = t.match(/VARX\s([\d+?]+)'\s—\s(.+)\.\s[^.]*\d+\s*[–-]\s*\d+/); // player may contain an initial ("A. Player") — anchor on the scoreline, not the first dot
+  if (m && m[1] !== "?") return { min: m[1], player: m[2].trim() || null };
+  m = t.match(/VARX\s([\d+?]+)'\s—\s(.+?)\./);
+  if (m && m[1] !== "?") return { min: m[1], player: m[2] || null };
+  m = t.match(/Goal Disallowed\s([\d+]+)'/);
+  if (m) { const p = t.match(/Goal Disallowed\s[\d+]+'\s*(?:—\s*)?(.+?)(?:\.|\[|$)/); return { min: m[1], player: (p && p[1] && !/^\s*$/.test(p[1])) ? p[1].trim() : null }; }
+  m = t.match(/VARX\s([\d+?]+)'/);
+  if (m && m[1] !== "?") return { min: m[1], player: null };
+  return null;
+}
+function fmSquadHas(det, player) { // true/false/null (null = no lineup data to check) — is the named player in either squad? Used only as a VAR contradiction: a disallowed goal by a player who never played cannot be real
+  if (!player) return null;
+  const lu = det?.content?.lineup;
+  if (!lu || (!lu.homeTeam && !lu.awayTeam)) return null;
+  const names = [];
+  for (const tm of [lu.homeTeam, lu.awayTeam]) {
+    if (!tm) continue;
+    for (const p of [...(tm.starters || []), ...(tm.substitutes || []), ...(tm.bench || [])]) if (p?.name) names.push(p.name);
+  }
+  if (!names.length) return null;
+  return names.some((n) => fmPlayerMatch(n, player));
+}
+function verifyRedDecide(det, sc, min, player, team) { // PURE: FotMob must carry a red-card event at minute ±1 for the named player/team. FotMob shapes verified live 27 Nov 2026 (Barcelona–Villarreal 5868133): {type:"Card", card:"Red"} for a straight red, card:"YellowRed" for a second yellow.
+  if (!det) return { v: "unknown", why: "U1-fotmob-down" };
+  const minN = goalMin(min);
+  const teamKk = teamKey(team).k;
+  const reds = (det?.content?.matchFacts?.events?.events || []).filter((x) => x && x.type === "Card" && (x.card === "Red" || x.card === "YellowRed"));
+  const hit = reds.find((r) => Math.abs(fmEvMin(r) - minN) <= 1 && fmSideK2(det, sc, r.isHome) === teamKk && (!player || fmPlayerMatch(r.player?.name || "", player)));
+  if (hit) return { v: "confirmed", why: "C6-red-card" };
+  if (!!det?.header?.status?.finished) return { v: "contradicted", why: "P6-red-unlisted" }; // finished: the event list is complete — no red happened
+  const clock = fmClock(det);
+  if (clock < minN + 10) return { v: "unknown", why: "U6-red-settle" };
+  return { v: "unknown", why: "U6-red-unconfirmed" }; // settle passed and still unlisted: hold (ages out at 30 min), never post unverified
+}
+function verifyPenDecide(det, sc, min, player, team) { // PURE: FotMob must carry a missed-penalty event at minute ±1 for the named player/team. FotMob shape verified live 27 Nov 2026 (Barcelona–Villarreal 5868133): {type:"MissedPenalty", time:23, player:"Lamine Yamal", isHome:true}.
+  if (!det) return { v: "unknown", why: "U1-fotmob-down" };
+  const minN = goalMin(min);
+  const teamKk = team ? teamKey(team).k : null;
+  const evs = det?.content?.matchFacts?.events?.events || [];
+  const hit = evs.find((x) => x && (x.type === "MissedPenalty" || x.type === "Penalty") && Math.abs(fmEvMin(x) - minN) <= 1 && (!teamKk || fmSideK2(det, sc, x.isHome) === teamKk) && (!player || fmPlayerMatch(x.player?.name || "", player)));
+  if (hit) return { v: "confirmed", why: "C6-pen-missed" };
+  if (player && teamKk) { // positive contradiction: the same player SCORED at that minute for that team — the penalty went in, it was not missed
+    const scored = evs.find((x) => x && x.type === "Goal" && Math.abs(fmEvMin(x) - minN) <= 1 && fmSideK2(det, sc, x.isHome) === teamKk && fmPlayerMatch(x.player?.name || "", player));
+    if (scored) return { v: "contradicted", why: "P6-pen-scored" };
+  }
+  if (!!det?.header?.status?.finished) return { v: "contradicted", why: "P6-pen-unlisted" }; // finished: the event list is complete — no missed pen happened
+  const clock = fmClock(det);
+  if (clock < minN + 10) return { v: "unknown", why: "U6-pen-settle" };
+  return { v: "unknown", why: "U6-pen-unconfirmed" };
+}
+function verifyVarDecide(det, sc, min, player) { // PURE: a VAR goal-disallowance. FotMob shape verified live 27 Nov 2026 (match 6106310): {type:"VAR", time:46, player:{name:"Ayase Ueda"}, VAR:{decision:{key:["var_goal_cancelled","foul"], value:["Goal ruled out","foul"]}}}.
+  if (!det) return { v: "unknown", why: "U1-fotmob-down" };
+  const minN = goalMin(min);
+  const evs = det?.content?.matchFacts?.events?.events || [];
+  const varEv = evs.find((x) => {
+    if (!x || x.type !== "VAR") return false;
+    if (Math.abs(fmEvMin(x) - minN) > 1) return false;
+    const dk = ((x.VAR?.decision?.key || []).join(" ") + " " + (x.VAR?.decision?.value || []).join(" ")).toLowerCase();
+    if (!/goal/.test(dk) || !/cancel|disallow|ruled out|overturn/.test(dk)) return false;
+    return !player || fmPlayerMatch(x.player?.name || "", player);
+  });
+  if (varEv) return { v: "confirmed", why: "C6-var-goal-cancelled" };
+  const stood = evs.find((x) => x && x.type === "Goal" && Math.abs(fmEvMin(x) - minN) <= 1); // a goal stood at that minute — the disallowance claim is false
+  if (stood) return { v: "contradicted", why: "P6-var-goal-stood" };
+  if (player) { const sq = fmSquadHas(det, player); if (sq === false) return { v: "contradicted", why: "P6-var-no-player" }; } // the named scorer never played in this match
+  const clock = fmClock(det);
+  if (clock < minN + 10 && !det?.header?.status?.finished) return { v: "unknown", why: "U6-var-settle" };
+  return { v: "confirmed", why: "C6-var-no-goal" }; // settle passed (or finished): no goal stands at that minute — consistent with a disallowed goal. Residual, documented: a wholly invented VAR (no incident at all) also passes this step; FotMob carries no positive trace of a non-event.
+}
+async function verifyFeedRed(env, sc, ri, actor) { // {v, why, mid} — mirrors verifyFeedFt
+  try {
+    const mid = await fmFindMatch(env, sc, feedLeagueKey(sc.league, actor));
+    if (!mid) return { v: "unknown", why: "U1-no-match", mid: null };
+    const det = await fmDetails(env, mid);
+    return { ...verifyRedDecide(det, sc, ri.min, ri.player, ri.team), mid };
+  } catch { return { v: "unknown", why: "U1-error", mid: null }; }
+}
+async function verifyFeedPen(env, sc, pi, actor) { // {v, why, mid} — mirrors verifyFeedFt
+  try {
+    const mid = await fmFindMatch(env, sc, feedLeagueKey(sc.league, actor));
+    if (!mid) return { v: "unknown", why: "U1-no-match", mid: null };
+    const det = await fmDetails(env, mid);
+    return { ...verifyPenDecide(det, sc, pi.min, pi.player, pi.team), mid };
+  } catch { return { v: "unknown", why: "U1-error", mid: null }; }
+}
+async function verifyFeedVar(env, sc, vi, actor) { // {v, why, mid} — mirrors verifyFeedFt
+  try {
+    const mid = await fmFindMatch(env, sc, feedLeagueKey(sc.league, actor));
+    if (!mid) return { v: "unknown", why: "U1-no-match", mid: null };
+    const det = await fmDetails(env, mid);
+    return { ...verifyVarDecide(det, sc, vi.min, vi.player), mid };
   } catch { return { v: "unknown", why: "U1-error", mid: null }; }
 }
 // ===== Fixture truth gate (CRB–CSC radical fix, 2026-11-26; design §5) =====
@@ -3574,9 +3754,13 @@ async function run__0(env, dry = false) {
   // (U3-settle / U4-late-unconfirmed — FotMob simply has not listed the goal yet)
   // now HOLDS the high-water mark (blockedAny) instead of posting: the item is
   // re-checked on the next tick, and posts the moment FotMob confirms it (C1).
-  // A goal FotMob never lists is held until the 30-min freshness filter ages it
-  // out — never posted. U1/U2 unknowns (FotMob down / no match / blind clock)
-  // still FAIL OPEN and post as today: a FotMob outage must not stall the feed.
+  // 2026-11-27 (P0-3): U2-clock-unknown holds the same way — the old "U1/U2
+  // fail open" blessing predates the truth gate, when U1/U2 meant "FotMob down
+  // / no match"; post-gate the remaining U2 is a blind clock on a LIVE fixture,
+  // which the truth gate passes. A goal FotMob never lists is held until the
+  // 30-min freshness filter ages it out — never posted. Only U1 (FotMob down
+  // / no match, unreachable post-gate) still fails open, plus the total-outage
+  // fail-open below.
   // 2026-11-25 (Leipzig Nusa 90+4' posted 6 min AFTER the FT post): a live-goal post must never go out once the FT for its match is already posted — the FT post already told the story. Drop it (logged), never a stale live-goal post. The FT sweep stays the only post-FT goal route. Checked before verification: it needs only the FotMob id (fmFindMatch reads the cached day bundle).
   if (ar.startsWith("⚽")) {
     try {
@@ -3622,7 +3806,7 @@ async function run__0(env, dry = false) {
       else if (TRUTH_HOLD_STATES.includes(tG.state)) { await guardLog(env, "truth_" + tG.state, ar, [actor, tG.why]); blockedAny = true; continue; }
       const v = truthOutage ? { v: "confirmed", why: "outage-text-only", mid: tG.fmId } : await verifyFeedGoal(env, sc0, goalMin(gt.min), gt.team, actor); goalMid = v.mid || null; if (v.v === "confirmed" && v.mmin) goalVMin = v.mmin; // 2026-11-21 (class 14): true minute ("90+4" -> 94), not parseInt's 90
       if (v.v === "contradicted") { await guardLog(env, "verify_drop_goal", ar, [actor, v.why]); if (!dry) { try { await trustDec(env, actor, TRUTH_TRUST_DEC_SCORE, "truth_score_mismatch"); } catch {} } continue; }
-      if (v.v === "unknown" && (v.why === "U3-settle" || v.why === "U4-late-unconfirmed")) {
+      if (v.v === "unknown" && (v.why === "U3-settle" || v.why === "U4-late-unconfirmed" || v.why === "U2-clock-unknown")) { // 2026-11-27 (P0-3): U2-clock-unknown HOLDS like U3/U4 — a blind clock at HT (scoreless first half, FotMob shows liveTime "HT" with zero events) is exactly when a phantom 44' goal would land, and the truth gate cannot save it (the fixture IS live). Only U1 (FotMob down / no match — unreachable post-gate, the truth gate already resolved the same match) still fails open, plus the total-outage fail-open above.
         const holdK = "hold:" + actor + ":" + (await sha16(evKey("goal", ar)));
         const firstSeen = parseInt((await env.STATE.get(holdK)) || "0") || Date.now();
         if (!((await env.STATE.get(holdK)) || "")) { try { await env.STATE.put(holdK, String(firstSeen), { expirationTtl: 2100 }); } catch {} }
@@ -3838,8 +4022,10 @@ async function run__0(env, dry = false) {
       // fixture DROPs the item + blocklist + trust −25. Not-started/absent/
       // unknown HOLD (blockedAny); an outage HOLDS these kinds too — the
       // outage fail-open covers goals/FTs ONLY, never a red/VAR/pen.
-      // Live/finished PASS to the item's own verification (the scorers
-      // block / stats guard decide the content, not the truth gate).
+      // Live/finished PASS to the item's own verification below (P0-4/P0-5,
+      // 2026-11-27): the HT score and the red/VAR/pen event are now checked
+      // against FotMob's matchDetails — the truth gate alone only proves the
+      // fixture is live, never the score or the event.
       {
         const scH = parseScore((p.record?.text || "").split("\n")[0].replace(/\s\((?!agg)[^)]*\)/g, "")) || (card && card.homeEn && card.awayEn ? { home: card.homeEn, away: card.awayEn, league: card.lgEn || "", hs: card.hs != null ? String(card.hs) : "0", as: card.as != null ? String(card.as) : "0" } : null);
         if (scH) {
@@ -3851,6 +4037,32 @@ async function run__0(env, dry = false) {
           }
           if (tH.fmId && (await isBlocked(env, { fmId: tH.fmId }))) { await guardLog(env, "truth_blocked", ar, [actor, "fm" + tH.fmId]); continue; }
           if (TRUTH_HOLD_STATES.includes(tH.state) || (tH.state === "unknown" && tH.outage)) { await guardLog(env, "truth_" + tH.state, ar, [actor, tH.why]); blockedAny = true; continue; }
+          // 2026-11-27 (P0-4 + P0-5): the item's OWN verification — the truth
+          // gate above only proves the fixture is live/finished. HT: FotMob's
+          // header score at HT must equal the claimed score. Red: FotMob must
+          // carry a red-card event at minute ±1 for the named player/team.
+          // VAR: FotMob must carry a goal-cancelled VAR event, or no goal at
+          // all stood at that minute after the settle window. Missed pen:
+          // FotMob must carry a MissedPenalty event at minute ±1. Unknown
+          // HOLDS (blockedAny, re-check next tick); contradicted DROPS +
+          // trust −10 like a score mismatch; confirmed bumps trust like a
+          // goal/FT. An unparseable red/VAR/pen line holds, never posts blind.
+          if (kind === "ht") {
+            const vH = await verifyFeedHt(env, scH, actor);
+            if (vH.mid) htMid = vH.mid; // canonical fm id for the ev:ht:fm dedupe key below
+            if (vH.v === "contradicted") { await guardLog(env, "verify_drop_ht", ar, [actor, vH.why]); if (!dry) { try { await trustDec(env, actor, TRUTH_TRUST_DEC_SCORE, "truth_score_mismatch"); } catch {} } continue; }
+            if (vH.v === "unknown") { await guardLog(env, "verify_hold_ht", ar, [actor, vH.why]); blockedAny = true; continue; }
+            try { await trustBump(env, actor); } catch {}
+          } else if (kind === "red" || kind === "var" || kind === "pen") {
+            const firstLineH = (p.record?.text || "").split("\n")[0];
+            let vE = null;
+            if (kind === "red") { const ri = redInfo(firstLineH); if (!ri) { await guardLog(env, "verify_hold_red", ar, [actor, "U6-red-unparsed"]); blockedAny = true; continue; } vE = await verifyFeedRed(env, scH, ri, actor); }
+            else if (kind === "pen") { const pi = penInfo(firstLineH); if (!pi) { await guardLog(env, "verify_hold_pen", ar, [actor, "U6-pen-unparsed"]); blockedAny = true; continue; } vE = await verifyFeedPen(env, scH, pi, actor); }
+            else { const vi = varInfo(firstLineH); if (!vi) { await guardLog(env, "verify_hold_var", ar, [actor, "U6-var-unparsed"]); blockedAny = true; continue; } vE = await verifyFeedVar(env, scH, vi, actor); }
+            if (vE.v === "contradicted") { await guardLog(env, "verify_drop_" + kind, ar, [actor, vE.why]); if (!dry) { try { await trustDec(env, actor, TRUTH_TRUST_DEC_SCORE, "truth_score_mismatch"); } catch {} } continue; }
+            if (vE.v === "unknown") { await guardLog(env, "verify_hold_" + kind, ar, [actor, vE.why]); blockedAny = true; continue; }
+            try { await trustBump(env, actor); } catch {}
+          }
         }
       }
       }
@@ -10016,7 +10228,7 @@ async function fpReport(env) {
 
 export const setReach = (v) => { REACH_ON = !!v; };
 export const setAfViaRelay = (v) => { AF_VIA_RELAY = !!v; }; // test hook for the AF relay flip (2026-11-21) — live flip is the AF_VIA_RELAY const (flipped true 2026-11-23)
-export { tgNorm, tgChoose, tgRetag, tgSplit, tgIndex, tagsValidate, tagsSelftest, tagsLoad, tagsRoute, tagsState, tagsReset, tagsSet, TAGS_SEED, TG_LATIN_ALLOW, kvbReset, hasBait, reachClean, kvFlush, guardFlush, guardLog, foRecord, foEvaluate, kvCacheClear, KV_LIMITS, KV_GW_RESERVE, CAF_LG, CAF_LG_NAMES, CAF_LOGO_KEYS, CAF_OFFICIAL, cafEmbL, cafMarkL, cafLayerId, cxLogoL, xl, xurlBig, csz, CARD_AR_F, CARD_COMP_F, isTopTeam, isTopMatch, isPopTeam, topLine, popular, leagueAr, capUndo, fpPlan, fpMegaFrom, fpFlush, fpNote, fpDaily, fpReport, fpQuiet, fpAlign, fpIsNU, FP, TOP_RE, send2, publishAlbum, albDrain, albQueue, holdUntil, capAllowed, dayCap, threeClockOk, luKey, t2Publish, t2RoundAlbum, scorersCapture, dzHM, asList, crestFor, crestMatch, crestList, crestFotmob, fmBadgeId, FM_BADGE_SEED, FM_BADGE_ALIAS, cardCrests, nmReview, crestLayers, NAT_ISO, sha16, claimOnce, claimMany, unclaim, unclaimAll, evKey, evClaimTtl, evGoalMinKey, evMinKey, minScorerKey, claimMinKeys, zernioFind, ytRun, fixturesRun, onThisDayRun, spHandle, spDecide, spFresh, postStory, storyDrain, ftStar, playerPk, ppLayers, portraitFor, getLastSc, SP, spDO, isBanned, uaeOk, uaeLive, wrapState, kcHandle, kvUsage, KV_ONLY, _setBanUae, run, bufferPost, bufferPost0, zernioPost, woopPost, shapelessPost, hermosoPost, classifyFbErr, pubHealth, cxSetBudget, cxFmCrest, cupsTick, cxActive, cxGroupTick, cxRoundTick, cxFinalTick, cxFinalPost, cxRoundTies, cxMatchCard, cxMatchLayers, cxStandings, cxCards, cxGroupLayers, cxChain, cxNames, cxWikiBoxes, cxClinched, cxCrestPrep, cxPrep, cxComps, CX_GROUPS, CX_ROUNDS, CX_FINALS, CUPS_WIN, bracketRun, cupDay, cupRun, cupNote, cupSide, roundAr, table2Tick, standingsRun, stRoundGate, stTableSig, stPlayoffStage, stPlayoffKey, stPlayoffParseLeague, stZoneKey, t2Form, t2Standings, t2Layers, t2Render, t2Caption, t2EspnDone, t2RoundOver, t2TickSummary, T2_COMPS, TEAMS, TEAMS_EXTRA, NM_DROP, teamKey, playerKey, toArabic, HT_RESUME_LINE, resolve, resolveCheap, EMERALD_ON, emeraldCardUrl, VAR_CARD, varCardUrl, emeraldStatsCardUrl, emeraldFixtureCard, emeraldLineupLayers, emeraldLineupsUrl, emeraldEndroundCard, endroundZonesFromNotes, endroundPayload, endroundPayloadFromT2, endroundArNames, endroundForm, endroundCrest, t2LeagueGames, ENDROUND_RENDER_URL, ENDROUND_ZONES, ENDROUND_BASE, cardImageFor, xurlSplit, cardUrl, firstGoodImage, scorersBlock, goalInfo, espnScorersFallback, fotmobScorersByTeams, verifyFeedGoal, verifyEspnGoal, feedGoalMark, verifyGoalDecide, verifyFtDecide, verifyFeedFt, verifyFeedKo, verifyKoDecide, koDropKey, koDropMark, koDroppedFor, fixtureTruthDecide, fixtureTruth, koVerdict, mappingHealth, mappingHealthTick, COVERED_LG_PROBES, postFixtureRecord, phantomAudit, verifyAfGoal, afGoalDecide, afFindFixture, afLeagueForFm, afTeamMatch, afFetch, afFixtures, feedLeagueKey, fmFindMatch, fmClock, goalMin, fmMinStr, fmEventTime, parseScore, fmScorersFrom, tr, pl, teamLookup, playerLookup, guardText, guardImageUrl, translitName, phonOK, resolveNames, goodAr, NON_ARABIC_LETTERS, PLAYERS_AR, isBadScorer, tagify, bigTeam, coachOf, badCoachName, groupedLines, POSRANK, POSGRP_AR, koDtLine, espnStatsFor, fmStatsFrom, verifyFtStats, statsCardUrl, statsScorerLayout, fifaRankingFetch, fifaRankingFetchFifa, fifaRankingFetchWiki, fifaIsoDate, fotmobReferee, refereeLine, fmStartedSet, FM_LG, fmMatchLeagues, fmLgKey, fmLiveRecs, fmFinishedRecs, fmDetails, fmKoEvent, FM_FT_ONLY, rankingCardUrl, rankingCaption, rankingTick, rankingSeed, uefaPotwParse, uefaPotwFetch, fmTotwSlot, fmTotwPick, fmTotwFromDetails, awardsRound, potwCaption, totwCaption, potwCardUrl, totwCardUrl, awardsTick, AWARDS_AR, fifaRowAr, fifaDateStr, kickoffTick, koDecide, koGatePass, koArgPlayoff, PLAYOFF_KO_MAX_AGE_MS, logTickSkips, lineupKoWatch, gateDropReason, koCaption, koFetchDay, t2Day, espnEvents, fotmobDay, fotmobEvents, koKey, koSharedKey, koFmKey, koPublish, fmLineupsFrom, fmLineupType, fmLineupsByTeams, fmUnavailableNames, lineupRun, mustCoverTick, mcPublish, mcGoalKey, mcRedKey, isRedCard, isSecondYellow, postedGoalMinutes, applyPostedMinutes, postedGoalKey, mcRetractCheck, mcGoalIdxAppend, mcGoalKeyParts, mcGoalScore, mcWrite, mcGet, mcDay, truthBlockKeyFm, truthBlockKeyPair, truthBlockWrite, isBlocked, trustGet, trustDec, trustBump, trustReset, TRUTH_BLOCK_TTL, TRUTH_TRUST_START, TRUTH_DROP_STATES, TRUTH_HOLD_STATES, concacafImportantNow, isSauDomestic, sauImportantMatch, isBraDomestic, braImportantMatch, isArgDomestic, argImportantMatch, isEgyDomestic, egyImportantMatch, isNewLeagueCup, isCupFinal, cupFinalRound, isEgyBig, isBraBig, isArgBig, isArgPlayoffRound, isAlgBig7, isSauBig, LG_EN, makeAccept, extractFbPostId, bumpOkDay, foPost, manualFtTick, manualRound, AMPUTEE_WC, NBA_AR, NBA_CARD_SUMMARY, NBA_CARD_MATCH, nbaFetchDay, nbaPhase, nbaSummaryTick, nbaGameTick, nbaCardUrl, nbaParseEvent, nbaSummaryCaption, nbaGameCaption, nbaSeriesLine, cleanTeamAr, LR, feedJob, feedSplitTick, feedSelfUrl, feedCallSelf, feedHasTransport, feedWatchdogStale, feedAuthOk, FEED_SPLIT_STALE_MS, FEED_SPLIT_TIMEOUT_MS, d1On, d1ClaimOne, d1ClaimMany, d1MarkGoal, d1MarkClaim, d1Unclaim, d1ClaimGet, d1PostedTriples, d1PostedTriplesAll, d1ClaimGetAny, d1RoundGet, d1RoundPut, d1RoundPutSafe, d1RoundPosted, d1SnapGet, d1GuardInsert, d1GuardRead, d1Cleanup, d1Reconcile, d1Backfill, d1NoteFallback, d1FbAdd, d1FbList, d1FbClear, D1_FB_KEY };
+export { tgNorm, tgChoose, tgRetag, tgSplit, tgIndex, tagsValidate, tagsSelftest, tagsLoad, tagsRoute, tagsState, tagsReset, tagsSet, TAGS_SEED, TG_LATIN_ALLOW, kvbReset, hasBait, reachClean, kvFlush, guardFlush, guardLog, foRecord, foEvaluate, kvCacheClear, KV_LIMITS, KV_GW_RESERVE, CAF_LG, CAF_LG_NAMES, CAF_LOGO_KEYS, CAF_OFFICIAL, cafEmbL, cafMarkL, cafLayerId, cxLogoL, xl, xurlBig, csz, CARD_AR_F, CARD_COMP_F, isTopTeam, isTopMatch, isPopTeam, topLine, popular, leagueAr, capUndo, fpPlan, fpMegaFrom, fpFlush, fpNote, fpDaily, fpReport, fpQuiet, fpAlign, fpIsNU, FP, TOP_RE, send2, publishAlbum, albDrain, albQueue, holdUntil, capAllowed, dayCap, threeClockOk, luKey, t2Publish, t2RoundAlbum, scorersCapture, dzHM, asList, crestFor, crestMatch, crestList, crestFotmob, fmBadgeId, FM_BADGE_SEED, FM_BADGE_ALIAS, cardCrests, nmReview, crestLayers, NAT_ISO, sha16, claimOnce, claimMany, unclaim, unclaimAll, evKey, evClaimTtl, evGoalMinKey, evMinKey, minScorerKey, claimMinKeys, zernioFind, ytRun, fixturesRun, onThisDayRun, spHandle, spDecide, spFresh, postStory, storyDrain, ftStar, playerPk, ppLayers, portraitFor, getLastSc, SP, spDO, isBanned, uaeOk, uaeLive, wrapState, kcHandle, kvUsage, KV_ONLY, _setBanUae, run, bufferPost, bufferPost0, zernioPost, woopPost, shapelessPost, hermosoPost, classifyFbErr, pubHealth, cxSetBudget, cxFmCrest, cupsTick, cxActive, cxGroupTick, cxRoundTick, cxFinalTick, cxFinalPost, cxRoundTies, cxMatchCard, cxMatchLayers, cxStandings, cxCards, cxGroupLayers, cxChain, cxNames, cxWikiBoxes, cxClinched, cxCrestPrep, cxPrep, cxComps, CX_GROUPS, CX_ROUNDS, CX_FINALS, CUPS_WIN, bracketRun, cupDay, cupRun, cupNote, cupSide, roundAr, table2Tick, standingsRun, stRoundGate, stTableSig, stPlayoffStage, stPlayoffKey, stPlayoffParseLeague, stZoneKey, t2Form, t2Standings, t2Layers, t2Render, t2Caption, t2EspnDone, t2RoundOver, t2TickSummary, T2_COMPS, TEAMS, TEAMS_EXTRA, NM_DROP, teamKey, playerKey, toArabic, HT_RESUME_LINE, resolve, resolveCheap, EMERALD_ON, emeraldCardUrl, VAR_CARD, varCardUrl, emeraldStatsCardUrl, emeraldFixtureCard, emeraldLineupLayers, emeraldLineupsUrl, emeraldEndroundCard, endroundZonesFromNotes, endroundPayload, endroundPayloadFromT2, endroundArNames, endroundForm, endroundCrest, t2LeagueGames, ENDROUND_RENDER_URL, ENDROUND_ZONES, ENDROUND_BASE, cardImageFor, xurlSplit, cardUrl, firstGoodImage, scorersBlock, goalInfo, espnScorersFallback, fotmobScorersByTeams, verifyFeedGoal, verifyEspnGoal, feedGoalMark, verifyGoalDecide, verifyFtDecide, verifyFeedFt, verifyHtDecide, verifyFeedHt, verifyRedDecide, verifyPenDecide, verifyVarDecide, verifyFeedRed, verifyFeedPen, verifyFeedVar, redInfo, penInfo, varInfo, fmPlayerMatch, verifyFeedKo, verifyKoDecide, koDropKey, koDropMark, koDroppedFor, fixtureTruthDecide, fixtureTruth, koVerdict, mappingHealth, mappingHealthTick, COVERED_LG_PROBES, postFixtureRecord, phantomAudit, verifyAfGoal, afGoalDecide, afFindFixture, afLeagueForFm, afTeamMatch, afFetch, afFixtures, feedLeagueKey, fmFindMatch, fmClock, goalMin, fmMinStr, fmEventTime, parseScore, fmScorersFrom, tr, pl, teamLookup, playerLookup, guardText, guardImageUrl, translitName, phonOK, resolveNames, goodAr, NON_ARABIC_LETTERS, PLAYERS_AR, isBadScorer, tagify, bigTeam, coachOf, badCoachName, groupedLines, POSRANK, POSGRP_AR, koDtLine, espnStatsFor, fmStatsFrom, verifyFtStats, statsCardUrl, statsScorerLayout, fifaRankingFetch, fifaRankingFetchFifa, fifaRankingFetchWiki, fifaIsoDate, fotmobReferee, refereeLine, fmStartedSet, FM_LG, fmMatchLeagues, fmLgKey, fmLiveRecs, fmFinishedRecs, fmDetails, fmKoEvent, FM_FT_ONLY, rankingCardUrl, rankingCaption, rankingTick, rankingSeed, uefaPotwParse, uefaPotwFetch, fmTotwSlot, fmTotwPick, fmTotwFromDetails, awardsRound, potwCaption, totwCaption, potwCardUrl, totwCardUrl, awardsTick, AWARDS_AR, fifaRowAr, fifaDateStr, kickoffTick, koDecide, koGatePass, koArgPlayoff, PLAYOFF_KO_MAX_AGE_MS, logTickSkips, lineupKoWatch, gateDropReason, koCaption, koFetchDay, t2Day, espnEvents, fotmobDay, fotmobEvents, koKey, koSharedKey, koFmKey, koPublish, fmLineupsFrom, fmLineupType, fmLineupsByTeams, fmUnavailableNames, lineupRun, mustCoverTick, mcPublish, mcGoalKey, mcRedKey, isRedCard, isSecondYellow, postedGoalMinutes, applyPostedMinutes, postedGoalKey, mcRetractCheck, mcGoalIdxAppend, mcGoalKeyParts, mcGoalScore, mcWrite, mcGet, mcDay, truthBlockKeyFm, truthBlockKeyPair, truthBlockWrite, isBlocked, trustGet, trustDec, trustBump, trustReset, TRUTH_BLOCK_TTL, TRUTH_TRUST_START, TRUTH_DROP_STATES, TRUTH_HOLD_STATES, concacafImportantNow, isSauDomestic, sauImportantMatch, isBraDomestic, braImportantMatch, isArgDomestic, argImportantMatch, isEgyDomestic, egyImportantMatch, isNewLeagueCup, isCupFinal, cupFinalRound, isEgyBig, isBraBig, isArgBig, isArgPlayoffRound, isAlgBig7, isSauBig, LG_EN, makeAccept, extractFbPostId, bumpOkDay, foPost, manualFtTick, manualRound, AMPUTEE_WC, NBA_AR, NBA_CARD_SUMMARY, NBA_CARD_MATCH, nbaFetchDay, nbaPhase, nbaSummaryTick, nbaGameTick, nbaCardUrl, nbaParseEvent, nbaSummaryCaption, nbaGameCaption, nbaSeriesLine, cleanTeamAr, LR, feedJob, feedSplitTick, feedSelfUrl, feedCallSelf, feedHasTransport, feedWatchdogStale, feedAuthOk, FEED_SPLIT_STALE_MS, FEED_SPLIT_TIMEOUT_MS, d1On, d1ClaimOne, d1ClaimMany, d1MarkGoal, d1MarkClaim, d1Unclaim, d1ClaimGet, d1PostedTriples, d1PostedTriplesAll, d1ClaimGetAny, d1RoundGet, d1RoundPut, d1RoundPutSafe, d1RoundPosted, d1SnapGet, d1GuardInsert, d1GuardRead, d1Cleanup, d1Reconcile, d1Backfill, d1NoteFallback, d1FbAdd, d1FbList, d1FbClear, D1_FB_KEY };
 export const getCard = () => CARD;
 export const setClaimCrit = (v) => { CLAIM_CRIT = !!v; };
 export const getKvLvl = () => KV_LVL;
