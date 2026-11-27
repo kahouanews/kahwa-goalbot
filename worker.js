@@ -1109,7 +1109,7 @@ function goalScorerRewrite(ar, card, gt, mscorer, isOg) {
   }
   return lines.join("\n");
 }
-function verifyGoalDecide(det, sc, min, team) { // PURE decision on fetched details (null = FotMob down): {v: "confirmed"|"contradicted"|"unknown", why}
+function verifyGoalDecide(det, sc, min, team, scorer) { // PURE decision on fetched details (null = FotMob down): {v: "confirmed"|"contradicted"|"unknown", why}. scorer (optional, 2026-11-27 Luna N-P0-2): the feed-claimed scorer name — when passed, the confirming event must name the same player (alias-tolerant); without it the name is never compared (#67 correction-only behaviour).
   if (!det) return { v: "unknown", why: "U1-fotmob-down" };
   const goals = (det?.content?.matchFacts?.events?.events || []).filter((x) => x && x.type === "Goal");
   const clock = fmClock(det);
@@ -1139,10 +1139,14 @@ function verifyGoalDecide(det, sc, min, team) { // PURE decision on fetched deta
     if (fh < hs || fa < as) return { v: "contradicted", why: "P2-finished" };
   }
   // 2026-11-25 (Leipzig Nusa 90+4' posted as 90'): a claim at the BASE minute of a FotMob stoppage goal is the SAME goal, not a contradiction — the actor truncates stoppage. Confirm it (with the true minute) instead of letting P1 fire on FotMob's own goal. Score arithmetic must agree (FotMob goal's post-score == claimed post-goal score), so a phantom at the base minute cannot ride a real stoppage goal.
+  let aliasScorerMismatch = null; // 2026-11-27 (Luna N-P0-2): alias event whose scorer mismatches the claim — remembered, not returned yet: the alias is P1's exception for the stoppage goal itself, so a P1 contradiction still outranks it; the U6 return lands after the P1 loop, before U4.
   if (!hasMatch) {
     const alias = goals.find((g) => (+g.time || 0) === min && (+g.overloadTime || 0) > 0 && sideK(g) === teamKk && (() => { const p = pre(g); const ph = p[0] + (sideK(g) === homeK ? 1 : 0), pa = p[1] + (sideK(g) === awayK ? 1 : 0); return ph === hs && pa === as; })());
     // 2026-11-27 (audit E2, Olympiacos–Milan Pirola/Maignan): the matched FotMob goal's scorer rides along (mscorer + og) so run__0 can correct the caption name — the EVENT was verified, never the name, and the feed's wrong scorer was posted. Correction only, never a drop. 2026-11-27 (sports audit E1, Kabongo brace): + the FotMob-verified post-goal scoreline "H-A" (alias verified ph===hs && pa===as), for the score-aware scorer keys in claimMinKeys.
-    if (alias) { const out = { v: "confirmed", why: "C1-stoppage-alias", mmin: fmMinStr(alias), score: hs + "-" + as }; const ms = alias.player?.name || ""; if (ms) out.mscorer = ms; if (alias.ownGoal === true || alias.suffix === "OG") out.og = true; return out; }
+    if (alias) {
+      if (scorer && !fmPlayerMatch(alias.player?.name || "", scorer)) { aliasScorerMismatch = alias; }
+      else { const out = { v: "confirmed", why: "C1-stoppage-alias", mmin: fmMinStr(alias), score: hs + "-" + as }; const ms = alias.player?.name || ""; if (ms) out.mscorer = ms; if (alias.ownGoal === true || alias.suffix === "OG") out.og = true; return out; }
+    }
   }
   // P1: a LATER FotMob goal whose pre-goal score is below the claimed post-goal score
   // (scores only rise — had the claimed goal existed, the later pre-goal score would be >= it)
@@ -1166,14 +1170,36 @@ function verifyGoalDecide(det, sc, min, team) { // PURE decision on fetched deta
   // aged out are recovered live by mustCoverTick's late recovery instead.
   // (The old S2 block below S1 was dead code — S1's identical guard returned
   // first — so it is removed, not moved.)
+  if (aliasScorerMismatch) { const out = { v: "unknown", why: "U6-scorer-mismatch" }; const ms = aliasScorerMismatch.player?.name || ""; if (ms) out.mscorer = ms; return out; } // 2026-11-27 (Luna N-P0-2): the stoppage-alias event names a different player than the claim — hold (P1 above already had its turn to contradict).
   if (clock >= min + 10 && !hasMatch) return { v: "unknown", why: "U4-late-unconfirmed" };
-  // C1: FotMob has a goal at min ±1 for the claimed team (any scorer name — names are never compared)
+  // C1: FotMob has a goal at min ±1 for the claimed team.
+  // 2026-11-27 (Luna N-P0-1): the minute/team-only fallback is DEAD — a goal
+  // confirms only when the matched event's post-goal count for the SCORING
+  // team equals the claimed count for that team. The other team's count may
+  // legitimately differ (test-verify-goal #11: the feed missed an earlier
+  // away goal, so its scoreline understates the away count — the goal itself
+  // is real). The scoring team's ordinal is the event's identity: Luna's
+  // phantom (claimed 3-0, FotMob post 2-0) mismatches on the scoring team
+  // and must not confirm. When no candidate carries score fields the
+  // arithmetic is unavailable -> unknown, never confirmed.
+  // 2026-11-27 (Luna N-P0-2): when the caller passes the claimed scorer,
+  // the matched event must name the same player (alias-tolerant
+  // fmPlayerMatch); a mismatch holds (U6-scorer-mismatch). No scorer passed
+  // (old callers, nameless goals) -> #67's correction-only behaviour stands.
   if (hasMatch) {
-    // 2026-11-26 (sports audit, Kaiky OG 83' vs 82'): C1 confirmed but returned no minute, so the actor's 83' stood though FotMob had the goal at 82' — only the stoppage alias returned mmin. Return FotMob's minute when it differs, so the caption + card render the verified minute. When several FotMob goals are within ±1, prefer the one whose post-goal score matches the claimed score (same arithmetic as the alias); otherwise the first.
+    // 2026-11-26 (sports audit, Kaiky OG 83' vs 82'): C1 confirmed but returned no minute, so the actor's 83' stood though FotMob had the goal at 82' — only the stoppage alias returned mmin. Return FotMob's minute when it differs, so the caption + card render the verified minute. When several FotMob goals are within ±1, prefer the one whose scoring-team post-goal count matches the claimed count (and, when a scorer was passed, the one naming the claimed scorer); no count match -> hold (U6), never the first event blind.
     // 2026-11-27 (audit E2): also return the matched goal's scorer (mscorer + og) — run__0 rewrites the caption name from it. A name mismatch never changes the verdict (transliteration variants): this is a correction, never a drop.
-    const hit = goals.find((g) => Math.abs(fmMin(g) - min) <= 1 && sideK(g) === teamKk && (() => { const p = pre(g); const ph = p[0] + (sideK(g) === homeK ? 1 : 0), pa = p[1] + (sideK(g) === awayK ? 1 : 0); return ph === hs && pa === as; })()) || goals.find((g) => Math.abs(fmMin(g) - min) <= 1 && sideK(g) === teamKk);
+    const cands = goals.filter((g) => Math.abs(fmMin(g) - min) <= 1 && sideK(g) === teamKk);
+    const hasScores = (g) => g.homeScore != null && g.awayScore != null;
+    const postCount = (g) => { const p = pre(g); return sideK(g) === homeK ? p[0] + 1 : p[1] + 1; }; // post-goal count for the scoring (credited) team
+    const claimedCount = teamKk === homeK ? hs : as;
+    const arithOk = (g) => hasScores(g) && postCount(g) === claimedCount;
+    const nameOk = (g) => !scorer || fmPlayerMatch(g.player?.name || "", scorer);
+    const hit = cands.find((g) => arithOk(g) && nameOk(g)) || cands.find((g) => arithOk(g));
+    if (hit && !nameOk(hit)) { const out = { v: "unknown", why: "U6-scorer-mismatch" }; const ms = hit.player?.name || ""; if (ms) out.mscorer = ms; return out; }
     if (hit) { const p = pre(hit); const ph = p[0] + (sideK(hit) === homeK ? 1 : 0), pa = p[1] + (sideK(hit) === awayK ? 1 : 0); const out = { v: "confirmed", why: "C1-minute-team", score: ph + "-" + pa }; const ms = hit.player?.name || ""; if (ms) out.mscorer = ms; if (hit.ownGoal === true || hit.suffix === "OG") out.og = true; const fm = fmMinStr(hit); if (fm !== String(min)) out.mmin = fm; return out; } // 2026-11-27 (sports audit E1): + score (FotMob-verified post-goal scoreline); (audit E2): + mscorer/og
-    return { v: "confirmed", why: "C1-minute-team" };
+    if (cands.some(hasScores)) return { v: "unknown", why: "U6-score-mismatch" };
+    return { v: "unknown", why: "U6-score-unavailable" };
   }
   // 2026-11-24 (phantom Ronaldo 35'): C2 used to CONFIRM a goal FotMob does
   // NOT contain at all, on clock arithmetic alone (clock < min+10) — the
@@ -1189,7 +1215,7 @@ function verifyGoalDecide(det, sc, min, team) { // PURE decision on fetched deta
   if (!clockKnown) return { v: "unknown", why: "U2-clock-unknown" }; // the clock is blind (non-numeric liveTime, no events): neither confirm nor contradict
   return { v: "unknown", why: "U2-too-early" };
 }
-async function verifyEspnGoal(env, sc, min, team) { // SECOND SOURCE (2026-11-24, Felix 52' lateness): ESPN summary details[] carry clock displayValue + team + scoringPlay — the same minute+team check as C1, against a source that listed Waad 22' promptly while FotMob lagged 15-25 min. Runs ONLY when FotMob says unknown/U3/U4 (never overrides a FotMob contradiction: P1/P2 still drop). Fail open: any fetch/mapping failure returns unknown/U1-espn-down and the caller keeps holding. Scoreboard + summary each fetched at most once per tick per league/event, cached per-invocation on env.__espnGoal (same pattern as fmDetails).
+async function verifyEspnGoal(env, sc, min, team, scorer) { // SECOND SOURCE (2026-11-24, Felix 52' lateness): ESPN summary details[] carry clock displayValue + team + scoringPlay — the same minute+team check as C1, against a source that listed Waad 22' promptly while FotMob lagged 15-25 min. Runs ONLY when FotMob says unknown/U3/U4 (never overrides a FotMob contradiction: P1/P2 still drop). Fail open: any fetch/mapping failure returns unknown/U1-espn-down and the caller keeps holding. Scoreboard + summary each fetched at most once per tick per league/event, cached per-invocation on env.__espnGoal (same pattern as fmDetails). scorer (optional, 2026-11-27 Luna N-P0-2): same rule as C1 — the confirming event must name the claimed scorer (alias-tolerant).
   // NOTE (coordinator correction to the research spec): do NOT route through espnEvents() here — it is FotMob-first and returns the fm id ("fm6050103") for any match FotMob's day bundle lists (fmMatchLeagues + fmNameOk match "AFC Champions League Elite West", verified live in Node), which has no ESPN summary. The spec's espnEvents route would return U1-espn-nomatch for exactly the matches that need the second source. Fetch the ESPN scoreboard directly instead.
   try {
     const lg = ESPN_FALLBACK_LG(sc.league); if (!lg) return { v: "unknown", why: "U1-espn-noleague" };
@@ -1214,15 +1240,32 @@ async function verifyEspnGoal(env, sc, min, team) { // SECOND SOURCE (2026-11-24
       && teamKey(d.team.displayName).k === teamKk && (() => { const p = espnMinParts(d.clock.displayValue); return p.over > 0 && p.base === goalMin(min); })());
     // 2026-11-27 (audit E2): same as C1 — the matched ESPN goal's scorer rides along (mscorer + og) for the run__0 caption rewrite. Correction only, never a drop.
     const espnScorer = (d) => (d?.participants || [])[0]?.athlete?.displayName || "";
-    if (aliasEv) { const out = { v: "confirmed", why: "C4-espn-stoppage-alias", mmin: espnMinParts(aliasEv.clock.displayValue).str }; const ms = espnScorer(aliasEv); if (ms) out.mscorer = ms; if (aliasEv.ownGoal === true) out.og = true; return out; }
+    // 2026-11-27 (Luna N-P0-2): the confirming event must name the claimed
+    // scorer (alias-tolerant). The alias is checked first, but a scorer
+    // mismatch on it must not mask a plain minute-match for the claimed
+    // scorer below — so the mismatch is remembered and only returns U6
+    // after the plain path has had its turn.
+    const espnNameOk = (d) => !scorer || fmPlayerMatch(espnScorer(d), scorer);
+    let aliasScorerMismatch = null;
+    if (aliasEv) {
+      if (espnNameOk(aliasEv)) { const out = { v: "confirmed", why: "C4-espn-stoppage-alias", mmin: espnMinParts(aliasEv.clock.displayValue).str }; const ms = espnScorer(aliasEv); if (ms) out.mscorer = ms; if (aliasEv.ownGoal === true) out.og = true; return out; }
+      aliasScorerMismatch = aliasEv;
+    }
     if (hasMatch) {
       // 2026-11-26 (sports audit, Kaiky OG 83' vs 82'): same as C1 — a plain minute confirm returned no minute, so the actor's minute stood. Return ESPN's minute when it differs, so the caption + card render the verified minute.
       const hit = det.find((d) => d && d.scoringPlay !== false && d.clock && d.clock.displayValue && d.team && d.team.displayName
         && Math.abs(goalMin(String(d.clock.displayValue).replace(/'/g, "")) - goalMin(min)) <= 1
+        && teamKey(d.team.displayName).k === teamKk && espnNameOk(d))
+        || det.find((d) => d && d.scoringPlay !== false && d.clock && d.clock.displayValue && d.team && d.team.displayName
+        && Math.abs(goalMin(String(d.clock.displayValue).replace(/'/g, "")) - goalMin(min)) <= 1
         && teamKey(d.team.displayName).k === teamKk);
-      if (hit) { const out = { v: "confirmed", why: "C4-espn-minute-team" }; const ms = espnScorer(hit); if (ms) out.mscorer = ms; if (hit.ownGoal === true) out.og = true; const s = espnMinParts(hit.clock.displayValue).str; if (s !== String(goalMin(min))) out.mmin = s; return out; }
+      if (hit) {
+        if (!espnNameOk(hit)) { const out = { v: "unknown", why: "U6-scorer-mismatch" }; const ms = espnScorer(hit); if (ms) out.mscorer = ms; return out; }
+        const out = { v: "confirmed", why: "C4-espn-minute-team" }; const ms = espnScorer(hit); if (ms) out.mscorer = ms; if (hit.ownGoal === true) out.og = true; const s = espnMinParts(hit.clock.displayValue).str; if (s !== String(goalMin(min))) out.mmin = s; return out;
+      }
       return { v: "confirmed", why: "C4-espn-minute-team" };
     }
+    if (aliasScorerMismatch) { const out = { v: "unknown", why: "U6-scorer-mismatch" }; const ms = espnScorer(aliasScorerMismatch); if (ms) out.mscorer = ms; return out; }
     return { v: "unknown", why: "U4-espn-unlisted" };
   } catch { return { v: "unknown", why: "U1-espn-error" }; }
 }
@@ -1260,14 +1303,14 @@ async function espnPressMinute(env, sc, fotmobMin, team) { // 2026-11-27 (sports
     return cands[0];
   } catch { return null; }
 }
-async function verifyFeedGoal(env, sc, min, team, actor) { // {v, why, mid} — fail open on every fetch failure; mid is the FotMob id (null when no match), returned so run__0 can write the match-keyed posted record (feedGoalMark). Mirrors verifyFeedFt, which already returns mid.
+async function verifyFeedGoal(env, sc, min, team, actor, scorer) { // {v, why, mid} — fail open on every fetch failure; mid is the FotMob id (null when no match), returned so run__0 can write the match-keyed posted record (feedGoalMark). Mirrors verifyFeedFt, which already returns mid. scorer (optional, 2026-11-27 Luna N-P0-2): the feed-claimed scorer, threaded to verifyGoalDecide + verifyEspnGoal.
   try {
     const mid = await fmFindMatch(env, sc, feedLeagueKey(sc.league, actor)); // league-filtered like verifyFeedFt: a same-teams twin in another competition must not supply the id
     if (!mid) return { v: "unknown", why: "U1-no-match", mid: null };
     const det = await fmDetails(env, mid);
-    const v = verifyGoalDecide(det, sc, min, team);
+    const v = verifyGoalDecide(det, sc, min, team, scorer);
     if (v.v === "unknown" && (v.why === "U3-settle" || v.why === "U4-late-unconfirmed" || v.why === "U2-clock-unknown")) { // 2026-11-27 (P0-3): a blind clock (HT, no events) gets the ESPN second source too — U2 is unconfirmed, not confirmed, so it must not post on FotMob silence alone
-      const e = await verifyEspnGoal(env, sc, min, team); // FotMob has not listed it yet — ask ESPN before holding. A C4 confirm posts NOW instead of waiting out FotMob's lag.
+      const e = await verifyEspnGoal(env, sc, min, team, scorer); // FotMob has not listed it yet — ask ESPN before holding. A C4 confirm posts NOW instead of waiting out FotMob's lag.
       if (e.v === "confirmed") return { ...e, mid };
     }
     if (v.v === "confirmed") { // 2026-11-27 (press minutes, Momo "الصحافة"): ESPN arbitrates the minute of a FotMob-confirmed goal — never drops it, only adjusts it by ±1. Stoppage alias (mmin with "+") is excluded: espnPressMinute returns null for "+" inputs.
@@ -1676,7 +1719,11 @@ async function verifyFeedKo(env, sc, actor) { // {v, why, mid, outage?} — mirr
     const t = await fixtureTruth(env, { home: sc.home, away: sc.away, league: sc.league, actor });
     if (t.state === "absent") return { v: "unknown", why: "U1-no-match", mid: null };
     if (t.state === "unknown") return { v: "unknown", why: t.why || "U1-fotmob-down", mid: null, outage: !!t.outage };
-    return { ...koVerdict(t.state), mid: t.fmId, day: t.day || null };
+    // 2026-11-27 (Luna N-P0-3): the FotMob-verified fixture score rides
+    // along (null when the fixture has no header score) so run__0 can
+    // compare a non-0–0 KO claim against it; the caller falls back to the
+    // posted-goals sum when it is null.
+    return { ...koVerdict(t.state), mid: t.fmId, day: t.day || null, score: t.score || null };
   } catch { return { v: "unknown", why: "U1-error", mid: null }; }
 }
 function koDropKey(day, home, away) { // marker claimed when a KO is DROPPED as phantom (contradicted status or score-suspect): its follow-up goal/HT is held by gate #2. Sorted pair, day-scoped, 6h TTL like the KO claims.
@@ -4080,9 +4127,9 @@ async function run__0(env, dry = false) {
       if (tG.fmId && (await isBlocked(env, { fmId: tG.fmId, day: tG.day || ymd(new Date(p.indexedAt)) }))) { await guardLog(env, "truth_blocked", ar, [actor, "fm" + tG.fmId]); continue; } // 2026-11-27 (P1-5): day-scoped fmId key — the fixture's scheduled day (tG.day), so a replay under the same id is not refused for the original day's block
       if (tG.state === "unknown" && tG.outage) { truthOutage = true; }
       else if (TRUTH_HOLD_STATES.includes(tG.state)) { await guardLog(env, "truth_" + tG.state, ar, [actor, tG.why]); blockedAny = true; continue; }
-      const v = truthOutage ? { v: "confirmed", why: "outage-text-only", mid: tG.fmId } : await verifyFeedGoal(env, sc0, goalMin(gt.min), gt.team, actor); goalMid = v.mid || null; if (v.v === "confirmed" && v.mmin) goalVMin = v.mmin; if (v.v === "confirmed" && v.mscorer) goalVScorer = v.mscorer; if (v.v === "confirmed" && v.og) goalVOg = true; if (v.v === "confirmed" && v.score) goalScore = v.score; // 2026-11-21 (class 14): true minute ("90+4" -> 94), not parseInt's 90; 2026-11-27 (sports audit E1): + the verified post-goal score for the score-aware scorer keys
+      const v = truthOutage ? { v: "confirmed", why: "outage-text-only", mid: tG.fmId } : await verifyFeedGoal(env, sc0, goalMin(gt.min), gt.team, actor, gt.p); goalMid = v.mid || null; if (v.v === "confirmed" && v.mmin) goalVMin = v.mmin; if (v.v === "confirmed" && v.mscorer) goalVScorer = v.mscorer; if (v.v === "confirmed" && v.og) goalVOg = true; if (v.v === "confirmed" && v.score) goalScore = v.score; // 2026-11-21 (class 14): true minute ("90+4" -> 94), not parseInt's 90; 2026-11-27 (sports audit E1): + the verified post-goal score for the score-aware scorer keys; 2026-11-27 (Luna N-P0-2): + the claimed scorer (gt.p) so the verifier can hold a wrong name instead of posting it
       if (v.v === "contradicted") { await guardLog(env, "verify_drop_goal", ar, [actor, v.why]); if (!dry) { try { await trustDec(env, actor, TRUTH_TRUST_DEC_SCORE, "truth_score_mismatch"); } catch {} } continue; }
-      if (v.v === "unknown" && (v.why === "U3-settle" || v.why === "U4-late-unconfirmed" || v.why === "U2-clock-unknown")) { // 2026-11-27 (P0-3): U2-clock-unknown HOLDS like U3/U4 — a blind clock at HT (scoreless first half, FotMob shows liveTime "HT" with zero events) is exactly when a phantom 44' goal would land, and the truth gate cannot save it (the fixture IS live). Only U1 (FotMob down / no match — unreachable post-gate, the truth gate already resolved the same match) still fails open, plus the total-outage fail-open above.
+      if (v.v === "unknown" && (v.why === "U3-settle" || v.why === "U4-late-unconfirmed" || v.why === "U2-clock-unknown" || v.why === "U6-score-mismatch" || v.why === "U6-score-unavailable" || v.why === "U6-scorer-mismatch")) { // 2026-11-27 (P0-3): U2-clock-unknown HOLDS like U3/U4 — a blind clock at HT (scoreless first half, FotMob shows liveTime "HT" with zero events) is exactly when a phantom 44' goal would land, and the truth gate cannot save it (the fixture IS live). Only U1 (FotMob down / no match — unreachable post-gate, the truth gate already resolved the same match) still fails open, plus the total-outage fail-open above. 2026-11-27 (Luna N-P0-1/N-P0-2): the new U6 score/scorer holds join the same 25-min hold — a goal whose FotMob event disagrees on the scoring-team count or the scorer is held for re-check, never posted on the mismatch.
         const holdK = "hold:" + actor + ":" + (await sha16(evKey("goal", ar)));
         const firstSeen = parseInt((await env.STATE.get(holdK)) || "0") || Date.now();
         if (!((await env.STATE.get(holdK)) || "")) { try { await env.STATE.put(holdK, String(firstSeen), { expirationTtl: 2100 }); } catch {} }
@@ -4227,8 +4274,29 @@ async function run__0(env, dry = false) {
       if (!dry) { try { await trustBump(env, actor); } catch {} } // 2026-11-26 (radical fix, PR B): a truth-confirmed KO feeds the actor's trust streak
       if ((+sc0.hs || 0) + (+sc0.as || 0) > 0) { // non-0–0 KO: only a goal the bot itself posted explains it
         let nPosted = 0;
-        try { if (koMid) { const pm = await postedGoalMinutes(env, koMid); nPosted = [...(pm || new Map()).values()].reduce((n, ms) => n + (ms || []).length, 0); } } catch {}
+        let pm = null;
+        try { if (koMid) { pm = await postedGoalMinutes(env, koMid); nPosted = [...(pm || new Map()).values()].reduce((n, ms) => n + (ms || []).length, 0); } } catch {}
         if (!nPosted) { await guardLog(env, "ko_score_suspect", ar, [actor, "fm" + koMid, `ko=${sc0.hs}-${sc0.as}`]); await guardLog(env, "truth_score_mismatch", ar, [actor, "fm" + koMid, `ko=${sc0.hs}-${sc0.as}`]); if (!dry) { await koDropMark(env, sc0.home, sc0.away, ymd(new Date(p.indexedAt))); await trustDec(env, actor, TRUTH_TRUST_DEC_SCORE, "truth_score_mismatch"); } continue; } // 2026-11-27 (P2-19): drop + marker, but NO 7-day block on unproven suspicion — a non-0–0 KO with no bot-posted goal may equally be a goal lost to the day cap or a failed publish leg, and a 7-day feed block blinded the fixture on suspicion alone. The block is written ONLY when fixture truth ALSO contradicts — which the ko_status_drop branch above already does (a contradicted KO drops + blocklists there, so this branch is by construction the live-truth case). The 6h ko:drop marker still holds follow-ups via gate #2, and mustCover (which never consults the blocklist) still posts the fixture's goals/FTs.
+        // 2026-11-27 (Luna N-P0-3): nPosted>=1 no longer passes ANY score.
+        // The KO score must match the FotMob-verified fixture score (v.score,
+        // from verifyFeedKo) OR the sum of the bot's own verified posted
+        // goals for this fixture, per side. Either independent evidence
+        // suffices: the fixture header can lag the bot's verified posts, and
+        // the bot can miss a goal the fixture already counts (day cap). A
+        // score matching NEITHER has no basis and is HELD (not dropped — a
+        // lagging header may catch up on a later tick while the KO is fresh).
+        const koH = +sc0.hs || 0, koA = +sc0.as || 0;
+        const vs = v.score;
+        const fixtureOk = !!(vs && typeof vs.hs === "number" && typeof vs.as === "number" && vs.hs === koH && vs.as === koA);
+        let postH = 0, postA = 0;
+        try {
+          if (pm) {
+            const hKeys = new Set([teamCanon(sc0.home), teamKey(sc0.home).k]);
+            const aKeys = new Set([teamCanon(sc0.away), teamKey(sc0.away).k]);
+            for (const [k, ms] of pm) { const tk = String(k).slice(0, String(k).indexOf(":")); const n = (ms || []).length; if (hKeys.has(tk)) postH += n; else if (aKeys.has(tk)) postA += n; }
+          }
+        } catch {}
+        if (!fixtureOk && !(postH === koH && postA === koA)) { await guardLog(env, "ko_score_mismatch", ar, [actor, "fm" + koMid, `ko=${koH}-${koA} verified=${vs ? vs.hs + "-" + vs.as : "?"} posted=${postH}-${postA}`]); blockedAny = true; continue; }
       }
     } else if (!sc0 && ageMin < FEED_KO_MAX_AGE_MS / 60000) { await guardLog(env, "ko_status_fail", ar, [actor, "U1-unparseable"]); blockedAny = true; continue; } // unparseable KO line (unreachable in practice: toArabic already parsed it) — hold, never post blind (P1-16: same 90-min window as the KO verify above)
   } else if (ar.startsWith("🔔")) { try { await guardLog(env, "verify_cap_hold", ar, [actor, "ko", "verified=" + verified]); } catch {} blockedAny = true; continue; } // 2026-11-26 (Leipzig verify-cap hole, KO edition): a KO the cap skipped must HOLD for the next tick, never post unverified.
