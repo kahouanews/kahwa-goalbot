@@ -7840,38 +7840,59 @@ async function xurlBig(type, L, baseOverride, pre) { // baseOverride: full base 
   }
 }
 const xurl = (type, L) => `https://res.cloudinary.com/l7scqr2u/image/upload/${L.join("/")}/q_86/kahwa_${type}.jpg`;
+// 2026-11-27 (N-P0-4, Luna re-audit): the ONLY success test for a send2 call.
+// delivered = a provider confirmed the publish (a buffer-chain leg, or Make 2xx
+// via makeAccept — accepted means "the webhook took the payload", the same bar
+// makeAccept documents; it is NOT a verified Facebook publish). settled =
+// nothing went out, but the outcome is a deliberate, explicitly accepted
+// decision the caller may seal on: "dup_block" (the identical post is already
+// out under the pub: claim), "dry" (preview only — callers keep their !dry seal
+// guards), "disabled" (ENABLED2 off / no webhook configured: diagnostic mode,
+// the out entry IS the product, and the P0-7/P0-8 seal tests pin this).
+// Anything else leaves the item RETRYABLE and must NOT seal: "budget"
+// (subrequest budget exhausted — nothing published), "guard_block" /
+// "quota_skip" / "plan_block" (deliberate suppressions), "make_failed" (Make
+// webhook refused or threw), "make_cap" (monthly cap), "refused" (banned /
+// three-clock / day cap — out never grew), "throw" (send2 itself threw).
+// Callers judge success ONLY by this return, NEVER by out.length growth: out is
+// a diagnostic/preview log. P1-10's unpush keeps out honest, but out
+// bookkeeping is not a delivery signal.
+const send2Ok = (r) => !!r && (r.delivered === true || r.settled === true);
 async function send2(env, kind, message, dry, out, image = "") {
   message = tagify(message);
-  if (isBanned(message)) return;
-  if (!threeClockOk(message)) { await guardLog(env, "three_clock_missing", message, [kind]); if (!dry) return; } // user rule: every time = الجزائر | غرينتش | السعودية
-  if (!dry && !(await dayCap(env, CAP_EXEMPT))) return;
+  if (isBanned(message)) return { delivered: false, settled: false, why: "refused" };
+  if (!threeClockOk(message)) { await guardLog(env, "three_clock_missing", message, [kind]); if (!dry) return { delivered: false, settled: false, why: "refused" }; } // user rule: every time = الجزائر | غرينتش | السعودية
+  if (!dry && !(await dayCap(env, CAP_EXEMPT))) return { delivered: false, settled: false, why: "refused" };
   out.push({ kind, message, image });
-  if (dry || env.ENABLED2 !== "true" || !env.MAKE_WEBHOOK2) return;
   // 2026-11-27 (P1-10): the publish tail is wrapped so one failed post cannot abort the tick, and a refusal removes the out entry pushed above — out-growth is how callers decide "posted" (standingsRun seals the round key, cxPublish reports success, lineupRun sets lu:), so a refused post must not look posted. Only dup_block keeps the entry: the content IS already out, so sealing/marking it is honest. The Make fallback goes through makeAccept like every other publisher (koPublish/mcPublish/run__0): a non-2xx/throw refunds the monthly count2 slot and the day-cap slot.
   const unpush = () => { if (out.length && out[out.length - 1] && out[out.length - 1].message === message) out.pop(); };
+  if (dry) return { delivered: false, settled: true, why: "dry" }; // preview only — the out entry IS the product; callers keep their !dry seal guards
+  if (env.ENABLED2 !== "true" || !env.MAKE_WEBHOOK2) return { delivered: false, settled: true, why: "disabled" }; // diagnostic mode — no provider configured; the out entry is the product and the P0-7/P0-8 seal tests pin this (N-P0-4: kept as settled, NOT as a delivery)
   const mon = "count2:" + new Date().toISOString().slice(0, 7);
   let c = 0, counted2 = false;
   try {
     const bp = await bufferPost(env, message, image);
     if (bp) {
-      if (bp === true) { if (fpIsNU(kind)) fpNote(kind, message.split("\n")[0], { sub: FP_SUB, lg: FP_SUB.split(":")[1] || "" }); return; }
+      if (bp === true) { if (fpIsNU(kind)) fpNote(kind, message.split("\n")[0], { sub: FP_SUB, lg: FP_SUB.split(":")[1] || "" }); return { delivered: true, via: "buffer" }; }
       await capUndo(env);
       if (bp !== "dup_block") unpush(); // guard_block / quota_skip / budget / plan_block: nothing went out
-      return;
+      // 2026-11-27 (N-P0-4): "budget" (subrequest budget exhausted — nothing published) is a RETRYABLE failure, not a terminal outcome. dup_block is the only settled suppression: the identical post is already out.
+      return bp === "dup_block" ? { delivered: false, settled: true, why: "dup_block" } : { delivered: false, settled: false, why: bp };
     }
     c = parseInt((await env.STATE.get(mon)) || "0");
-    if (c >= parseInt(env.MONTHLY_CAP2 || "450")) { await capUndo(env); unpush(); return; }
+    if (c >= parseInt(env.MONTHLY_CAP2 || "450")) { await capUndo(env); unpush(); return { delivered: false, settled: false, why: "make_cap" }; }
     await env.STATE.put(mon, String(c + 1), { expirationTtl: 3456000 });
     counted2 = true;
     if (fpIsNU(kind)) fpNote(kind, message.split("\n")[0], { sub: FP_SUB, lg: FP_SUB.split(":")[1] || "", via: "make" });
     const mkRes = await makeAccept(env, image && env.MAKE_WEBHOOK3 ? env.MAKE_WEBHOOK3 : env.MAKE_WEBHOOK2, { message, link: "", image });
-    if (!mkRes.accepted) { await env.STATE.put(mon, String(c), { expirationTtl: 3456000 }); counted2 = false; await capUndo(env); unpush(); return; } // webhook refused: refund the monthly count, do NOT claim a post
+    if (!mkRes.accepted) { await env.STATE.put(mon, String(c), { expirationTtl: 3456000 }); counted2 = false; await capUndo(env); unpush(); return { delivered: false, settled: false, why: "make_failed" }; } // webhook refused: refund the monthly count, do NOT claim a post
+    return { delivered: true, via: "make" }; // makeAccept 2xx: the webhook took the payload (accepted, NOT verified Facebook delivery — see makeAccept)
   } catch (e) {
     if (counted2) { try { await env.STATE.put(mon, String(c), { expirationTtl: 3456000 }); } catch {} }
     try { await capUndo(env); } catch {}
     unpush();
     try { await guardLog(env, "send2_throw", kind + " :: " + String((e && e.message) || e).slice(0, 120), []); } catch {}
-    return;
+    return { delivered: false, settled: false, why: "throw" };
   }
 }
 
@@ -8294,15 +8315,15 @@ async function lineupRun__0(env, dry = false) {
         if (CAF_LG.has(L.k) && CAF_EMB_ON) IL.push(cafMarkL(CAF_LG_KEY[L.k], 88, "north_west", 378, 46)); // official competition logo between the KAHWA badge and the title
         luImage = await xurlBig("lineup", IL);
       }
-      CAP_EXEMPT = isTopMatch(e.home, e.away); const topLu = CAP_EXEMPT, n0 = out.length;
+      CAP_EXEMPT = isTopMatch(e.home, e.away); const topLu = CAP_EXEMPT;
       CAP_TIER = topLu ? "B" : "D"; // second-tier lineups are the first thing dropped near the daily cap
-      await send2(env, "lineup", msg, dry, out, luImage);
+      const luRes = await send2(env, "lineup", msg, dry, out, luImage); // 2026-11-27 (N-P0-4): judge by send2's delivery outcome, never by out.length growth — out is a diagnostic log; a "budget" (or Make/provider) failure must not seal lu: or promise coverage
       CAP_EXEMPT = false; CAP_TIER = "";
       // 2026-11-27 (P2-27, goalbot deep audit): the luk: write is DELETED — it wrote a marker no reader ever consumed (no luKey read anywhere; grep: only this write, the def, and the export), and its comment ("-> its kickoff card is skipped") described a skip that never existed. The KO card posting after a lineup is the observed live behaviour (owner order 2026-11-14: "kickoff posts EVEN when the lineup card is already out"), and no Momo decision to skip the KO card after a lineup exists in the audit record — wiring a skip would newly SUPPRESS posts. luKey itself stays (key-builder + export; removing it churns the export list and the KVB_CRIT regex).
-      if (!dry && topLu && out.length > n0 && env.ENABLED2 === "true") { try { await postStory(env, { kind: "lineup", big: true, until: Date.parse(e.date) + 10 * 60000 }, msg.split("\n")[0], out[out.length - 1].image); } catch {} }
-      if (!dry && out.length > n0) await env.STATE.put("lu:" + e.id, "1", { expirationTtl: 172800 }); // 2026-11-16: only mark done when the post actually went out — a failed send2 must not block the retry (Greece-Serbia + Switzerland-Scotland lineups)
-      if (!dry && out.length > n0) { let fmIdMc = fmId0; if (!fmIdMc && L.src) { try { const f = await fmFindMatch(env, { home: e.home, away: e.away }, L.k); if (f) fmIdMc = String(f); } catch {} } await mcWrite(env, { day, espnId: String(eid), fmId: fmIdMc, home: e.home, away: e.away, lg: L.k, lgAr: L.ar, ko: e.date }); } // lineup posted = coverage promised (kickoff + goals + FT), even if the live list misses the match — P1-11 (2026-11-27): an alg (tsdb) lineup carries no fm id in e.id, so resolve it for the record (mustCoverTick skips records with no fmId)
-      if (!dry && out.length === n0) out.push({ kind: "lineup_skip", home: e.home, away: e.away, lg: luLg, fmId: e.id, skip: "cap" }); // 2026-11-26 (lineup radical fix): send2 dropped the post (daily cap) with no trace — after the marker logic on purpose, so this entry can never fake a post
+      if (!dry && topLu && send2Ok(luRes) && env.ENABLED2 === "true") { try { await postStory(env, { kind: "lineup", big: true, until: Date.parse(e.date) + 10 * 60000 }, msg.split("\n")[0], out[out.length - 1].image); } catch {} }
+      if (!dry && send2Ok(luRes)) await env.STATE.put("lu:" + e.id, "1", { expirationTtl: 172800 }); // 2026-11-16: only mark done when the post actually went out — a failed send2 must not block the retry (Greece-Serbia + Switzerland-Scotland lineups)
+      if (!dry && send2Ok(luRes)) { let fmIdMc = fmId0; if (!fmIdMc && L.src) { try { const f = await fmFindMatch(env, { home: e.home, away: e.away }, L.k); if (f) fmIdMc = String(f); } catch {} } await mcWrite(env, { day, espnId: String(eid), fmId: fmIdMc, home: e.home, away: e.away, lg: L.k, lgAr: L.ar, ko: e.date }); } // lineup posted = coverage promised (kickoff + goals + FT), even if the live list misses the match — P1-11 (2026-11-27): an alg (tsdb) lineup carries no fm id in e.id, so resolve it for the record (mustCoverTick skips records with no fmId)
+      if (!dry && !send2Ok(luRes)) out.push({ kind: "lineup_skip", home: e.home, away: e.away, lg: luLg, fmId: e.id, skip: luRes && luRes.why && luRes.why !== "refused" ? "send2:" + luRes.why : "cap" }); // 2026-11-26 (lineup radical fix): send2 dropped the post (daily cap) with no trace — after the marker logic on purpose, so this entry can never fake a post; the why names budget/Make failures instead of mislabelling them "cap"
       if (dry) continue; // P2-15 (audit 2026-11-27): a dry run previews EVERY lineup, not just the first — return only at the end of the loop
     }
   }
@@ -8610,9 +8631,8 @@ async function standingsRun(env, dry = false, force = false) {
           const pLines = poData.next.map((p) => `• ${tr(p.home)} × ${tr(p.away)}`);
           const pairBlock = pLines.length ? `\n\nمباريات ${ST_PLAYOFF_AR[nextKey]}:\n${pLines.join("\n")}` : ""; // no 📅 emoji: tagify strips calendar emojis (U+1F4C5/1F4C6/1F5D3) from every post
           const msg = await resolveCheap(`${head}\n${qLines.join("\n")}${pairBlock}\n\n#[[${L.ar}]] #ترتيب_الدوري ${TAIL}`, env);
-          const n0 = out.length;
-          await send2(env, "standings", msg, dry, out, ""); // TEXT-ONLY by design: the emerald end-round card renders "نهاية الجولة N" and has no stage label — no card is promised until the template accepts one
-          if (out.length === n0) { out.push({ id: L.k, skip: "send2 refused (playoff qualified)" }); continue; } // refused (banned word / day cap) — the stage key is NOT sealed, so the next tick retries
+          const stRes = await send2(env, "standings", msg, dry, out, ""); // TEXT-ONLY by design: the emerald end-round card renders "نهاية الجولة N" and has no stage label — no card is promised until the template accepts one
+          if (!send2Ok(stRes)) { out.push({ id: L.k, skip: stRes && stRes.why && stRes.why !== "refused" ? "send2 refused (" + stRes.why + ")" : "send2 refused (playoff qualified)" }); continue; } // 2026-11-27 (N-P0-4): judge by send2's delivery outcome — a budget/Make failure leaves the stage key unsealed, so the next tick retries
           Object.assign(out[out.length - 1], { lg: L.k, playoff: poStage, round: rnd });
           if (!dry) await env.STATE.put(pk, "1", { expirationTtl: 2592000 });
           posted = true;
@@ -8627,8 +8647,8 @@ async function standingsRun(env, dry = false, force = false) {
       // kahwa_table card. Leagues with no ENDROUND_ZONES config (bra/sau/egy/…) keep the old
       // text-only + emerald_endround_blocked behaviour. The round key rk is still sealed below
       // (see the `if (!dry) await env.STATE.put(rk...)` after send2), so the round is not re-posted.
-      // P0-8 (2026-11-27): seal ONLY on confirmed publish — send2 returns silently when the caption is banned, the three-clock line is missing, or the daily cap is hit, so the round key must not be written unless out grew. Mirrors the playoff branch above (out.length === n0 -> skip without sealing, next :05 tick retries).
-      const n0 = out.length;
+      // P0-8 (2026-11-27): seal ONLY on confirmed publish — send2 returns silently when the caption is banned, the three-clock line is missing, or the daily cap is hit, so the round key must not be written unless send2's delivery outcome confirms it. Mirrors the playoff branch above (outcome check -> skip without sealing, next :05 tick retries).
+      let stRes; // 2026-11-27 (N-P0-4): the round seal below judges send2's delivery outcome, never out.length growth
       if (EMERALD_ON(env)) {
         let image = "";
         if (!ENDROUND_ZONES[L.k]) { await guardLog(env, "emerald_endround_blocked", msg, [L.k, "round " + rnd]); }
@@ -8642,16 +8662,16 @@ async function standingsRun(env, dry = false, force = false) {
             if (!dry) { image = await firstGoodImage([image]); if (!image) throw new Error("firstGoodImage-empty"); }
           } catch (e) { await guardLog(env, "emerald_endround_fail", msg, [L.k, "round " + rnd, String(e && e.message || e).slice(0, 80)]); image = ""; }
         }
-        await send2(env, "standings", msg, dry, out, image);
+        stRes = await send2(env, "standings", msg, dry, out, image);
       } else {
         const it = (await resolveCheap(rows.map((r, i) => `${i + 1}. ${tr(r.t)} - ${pts(r.p)}`).join("\n"), env)).split("\n");
         const IL = []; xl(IL, `${L.ar}${tb.zone ? ` - المجموعة ${tb.zone}` : ""} - الجولة ${rnd}`, 44, "FFFFFF", "north", 0, 208);
         const cols = it.length > 24 ? 3 : it.length > 10 ? 2 : 1, per = Math.ceil(it.length / cols), fs = Math.min(36, Math.floor(600 / per / 1.32));
         for (let c = 0; c < cols; c++) { const part = it.slice(c * per, (c + 1) * per).join("\n");
           xl(IL, part, cols === 3 ? 22 : cols > 1 ? Math.min(fs, 30) : fs, "FFFFFF", "north_east", cols === 3 ? 55 + c * 335 : cols > 1 ? 70 + c * 500 : 110, 290, `_left_line_spacing_${cols === 3 ? 4 : cols > 1 ? Math.round(fs * 0.25) : -2}`); }
-        await send2(env, "standings", msg, dry, out, await xurlBig("table", IL));
+        stRes = await send2(env, "standings", msg, dry, out, await xurlBig("table", IL));
       }
-      if (out.length === n0) { out.push({ id: L.k, skip: "send2 refused (round table)" }); continue; } // P0-8 (2026-11-27): refused (banned word / three-clock line / day cap) — the round key is NOT sealed, so the next tick retries
+      if (!send2Ok(stRes)) { out.push({ id: L.k, skip: stRes && stRes.why && stRes.why !== "refused" ? "send2 refused (" + stRes.why + ")" : "send2 refused (round table)" }); continue; } // P0-8 (2026-11-27) + N-P0-4: refused (banned word / three-clock line / day cap) — and now any budget/Make/provider failure too — the round key is NOT sealed, so the next tick retries
       if (!dry) { await d1RoundPutSafe(env, L.k, tb.suf, rnd, "round"); await env.STATE.put(rk, "1", { expirationTtl: 2592000 }); }
       posted = true;
     }
@@ -9370,9 +9390,8 @@ async function t2Publish(env, C, T, kind, dry, out, why, sim = false, now = Date
       image = await emeraldEndroundCard(env, { lg: C.lg, lgAr: C.ar, zone: "", rnd: T.n, payload: await endroundPayloadFromT2(env, C, T) });
       if (!dry) { image = await firstGoodImage([image]); if (!image) throw new Error("firstGoodImage-empty"); }
     } catch (e) { await guardLog(env, "emerald_endround_fail", msg, [C.lg, kind, "round " + T.n, String(e && e.message || e).slice(0, 80)]); image = ""; }
-    const n0 = out.length;
-    FP_SUB = kind + ":" + C.lg; try { await send2(env, "table2", msg, dry, out, image); } finally { FP_SUB = ""; }
-    if (out.length === n0) { out.push({ lg: C.lg, kind, skip: "send2 refused (banned word or daily cap)" }); return false; }
+    FP_SUB = kind + ":" + C.lg; let t2Res; try { t2Res = await send2(env, "table2", msg, dry, out, image); } finally { FP_SUB = ""; }
+    if (!send2Ok(t2Res)) { out.push({ lg: C.lg, kind, skip: t2Res && t2Res.why && t2Res.why !== "refused" ? "send2 refused (" + t2Res.why + ")" : "send2 refused (banned word or daily cap)" }); return false; } // 2026-11-27 (N-P0-4): judge by send2's delivery outcome — a budget/Make failure must not write history/snapshot
     Object.assign(out[out.length - 1], { lg: C.lg, t2kind: kind, why, story: "", round: T.n, emerald_endround: image ? "card" : "text-only" });
     if (!dry || sim) {
       const hist = JSON.parse((await env.STATE.get(`t2hist:${C.lg}`)) || "[]"); hist.unshift({ t: now, sig: T.sig, psig: T.psig, n: T.n, kind });
@@ -9384,9 +9403,8 @@ async function t2Publish(env, C, T, kind, dry, out, why, sim = false, now = Date
   const R = sim && env.T2_NORENDER ? { card: "(not rendered in logic test)", story: "" } : await t2Render(env, C, T, kind);
   if (R.err) { out.push({ lg: C.lg, kind, skip: R.err }); return false; }
   const msg = await resolveCheap(t2Caption(C, T, kind), env);
-  const n0 = out.length;
-  FP_SUB = kind + ":" + C.lg; try { await send2(env, "table2", msg, dry, out, R.card); } finally { FP_SUB = ""; } // Buffer -> Zernio -> WoopSocial -> Make (send2 applies tagify, BANNED, day cap, ENABLED2, name guard)
-  if (out.length === n0) { out.push({ lg: C.lg, kind, skip: "send2 refused (banned word or daily cap)" }); return false; }
+  FP_SUB = kind + ":" + C.lg; let t2Res; try { t2Res = await send2(env, "table2", msg, dry, out, R.card); } finally { FP_SUB = ""; } // Buffer -> Zernio -> WoopSocial -> Make (send2 applies tagify, BANNED, day cap, ENABLED2, name guard)
+  if (!send2Ok(t2Res)) { out.push({ lg: C.lg, kind, skip: t2Res && t2Res.why && t2Res.why !== "refused" ? "send2 refused (" + t2Res.why + ")" : "send2 refused (banned word or daily cap)" }); return false; } // 2026-11-27 (N-P0-4): judge by send2's delivery outcome — a budget/Make failure must not write history/snapshot
   Object.assign(out[out.length - 1], { lg: C.lg, t2kind: kind, why, story: R.story, round: T.n, layers: R.layers, steps: R.steps });
   if (!dry && env.ENABLED2 === "true" && env.TABLE_V2_STORY !== "false") { try { await postStory(env, { kind: "table2" }, msg.split("\n")[0], "", R.story); } catch {} } // story plan (prio 4) -> quota gate (30/24h), never Make
   if (!dry || sim) {
@@ -9683,9 +9701,9 @@ async function cxStoryOf(url) { // story for a card that is only a long transfor
 }
 // publish = send2 (tagify, BANNED, day cap, Buffer -> Zernio -> WoopSocial -> Make) + story (quota gate, never Make)
 async function cxPublish(env, kind, msg, card, story, dry, out, extra = {}, exempt = false) {
-  const n0 = out.length; const ce = CAP_EXEMPT; CAP_EXEMPT = exempt;
-  try { await send2(env, kind, msg, dry, out, card); } finally { CAP_EXEMPT = ce; }
-  if (out.length === n0) { out.push({ kind, skip: "send2 refused (banned word or daily cap)" }); return false; }
+  const ce = CAP_EXEMPT; CAP_EXEMPT = exempt;
+  let cxRes; try { cxRes = await send2(env, kind, msg, dry, out, card); } finally { CAP_EXEMPT = ce; }
+  if (!send2Ok(cxRes)) { out.push({ kind, skip: cxRes && cxRes.why && cxRes.why !== "refused" ? "send2 refused (" + cxRes.why + ")" : "send2 refused (banned word or daily cap)" }); return false; } // 2026-11-27 (N-P0-4): judge by send2's delivery outcome, never by out.length growth
   Object.assign(out[out.length - 1], { story, ...extra });
   if (!dry && env.ENABLED2 === "true" && story) { try { await postStory(env, { kind: SP_PRIO[kind] ? kind : "other" }, msg.split("\n")[0], story === "@card" ? card : "", story === "@card" ? "" : story); } catch {} } // story plan decides
   return true;
@@ -10256,9 +10274,8 @@ async function t2RoundAlbum(env, C, T, kind, dry, out, why, F, now) {
       image = await emeraldEndroundCard(env, { lg: C.lg, lgAr: C.ar, zone: "", rnd: T.n, payload: await endroundPayloadFromT2(env, C, T) });
       if (!dry) { image = await firstGoodImage([image]); if (!image) throw new Error("firstGoodImage-empty"); }
     } catch (e) { await guardLog(env, "emerald_endround_fail", msg, [C.lg, kind, "round " + T.n, String(e && e.message || e).slice(0, 80)]); image = ""; }
-    const n0 = out.length;
-    FP_SUB = kind + ":" + C.lg; try { await send2(env, "table2", msg, dry, out, image); } finally { FP_SUB = ""; }
-    if (out.length === n0) { out.push({ lg: C.lg, kind, skip: "send2 refused (banned word or daily cap)" }); return false; }
+    FP_SUB = kind + ":" + C.lg; let albRes; try { albRes = await send2(env, "table2", msg, dry, out, image); } finally { FP_SUB = ""; }
+    if (!send2Ok(albRes)) { out.push({ lg: C.lg, kind, skip: albRes && albRes.why && albRes.why !== "refused" ? "send2 refused (" + albRes.why + ")" : "send2 refused (banned word or daily cap)" }); return false; } // 2026-11-27 (N-P0-4): judge by send2's delivery outcome — a budget/Make failure must not write history/snapshot (queue logic below untouched — N-P0-5 is a separate finding)
     Object.assign(out[out.length - 1], { lg: C.lg, kind: "round_album", why, emerald_endround: image ? "card" : "text-only", message: msg });
     if (!dry) {
       const hist = JSON.parse((await env.STATE.get(`t2hist:${C.lg}`)) || "[]"); hist.unshift({ t: now, sig: T.sig, psig: T.psig, n: T.n, kind, album: 0 });
@@ -11139,7 +11156,7 @@ async function fpReport(env) {
 
 export const setReach = (v) => { REACH_ON = !!v; };
 export const setAfViaRelay = (v) => { AF_VIA_RELAY = !!v; }; // test hook for the AF relay flip (2026-11-21) — live flip is the AF_VIA_RELAY const (flipped true 2026-11-23)
-export { tgNorm, tgChoose, tgRetag, tgSplit, tgIndex, tagsValidate, tagsSelftest, tagsLoad, tagsRoute, tagsState, tagsReset, tagsSet, TAGS_SEED, TG_LATIN_ALLOW, kvbReset, subReset, subCount, hasBait, reachClean, kvFlush, guardFlush, guardLog, foRecord, foEvaluate, kvCacheClear, KV_LIMITS, KV_GW_RESERVE, CAF_LG, CAF_LG_NAMES, CAF_LOGO_KEYS, CAF_OFFICIAL, cafEmbL, cafMarkL, cafLayerId, cxLogoL, xl, xurlBig, csz, CARD_AR_F, CARD_COMP_F, isTopTeam, isTopMatch, isPopTeam, topLine, popular, leagueAr, capUndo, fpPlan, fpMegaFrom, fpFlush, fpNote, fpDaily, fpReport, fpQuiet, fpAlign, fpIsNU, FP, TOP_RE, send2, publishAlbum, albDrain, albQueue, holdUntil, capAllowed, dayCap, threeClockOk, luKey, goalEvKey, koPostedKey, teamCanon, pruneClaimMem, t2Publish, t2RoundAlbum, scorersCapture, dzHM, asList, crestFor, crestMatch, crestList, crestFotmob, fmBadgeId, FM_BADGE_SEED, FM_BADGE_ALIAS, cardCrests, nmReview, crestLayers, NAT_ISO, sha16, claimOnce, claimMany, unclaim, unclaimIf, unclaimAll, evKey, evClaimTtl, evGoalMinKey, evMinKey, minScorerKey, claimMinKeys, zernioFind, ytRun, fixturesRun, onThisDayRun, spHandle, spDecide, spFresh, postStory, storyDrain, ftStar, playerPk, ppLayers, portraitFor, getLastSc, SP, spDO, isBanned, uaeOk, uaeLive, wrapState, kcHandle, kvUsage, KV_ONLY, _setBanUae, run, bufferPost, bufferPost0, zernioPost, woopPost, shapelessPost, hermosoPost, classifyFbErr, pubHealth, cxSetBudget, cxFmCrest, cupsTick, cxCupJob, cxActive, cxGroupTick, cxRoundTick, cxFinalTick, cxFinalPost, cxRoundTies, cxMatchCard, cxMatchLayers, cxStandings, cxCards, cxGroupLayers, cxChain, cxNames, cxWikiBoxes, cxClinched, cxCrestPrep, cxPrep, cxComps, CX_GROUPS, CX_ROUNDS, CX_FINALS, CUPS_WIN, bracketRun, cupDay, cupRun, cupNote, cupSide, roundAr, table2Tick, standingsRun, stRoundGate, stTableSig, stPlayoffStage, stPlayoffKey, stPlayoffParseLeague, stZoneKey, t2Form, t2Standings, t2Layers, t2Render, t2Caption, t2EspnDone, t2RoundOver, t2TickSummary, t2Stale, t2StaleUnresolved, T2_COMPS, TEAMS, TEAMS_EXTRA, NM_DROP, teamKey, playerKey, toArabic, HT_RESUME_LINE, resolve, resolveCheap, EMERALD_ON, emeraldCardUrl, VAR_CARD, varCardUrl, emeraldStatsCardUrl, emeraldFixtureCard, emeraldLineupLayers, emeraldLineupsUrl, emeraldEndroundCard, endroundZonesFromNotes, endroundPayload, endroundPayloadFromT2, endroundArNames, endroundForm, endroundCrest, t2LeagueGames, ENDROUND_RENDER_URL, ENDROUND_ZONES, ENDROUND_BASE, cardImageFor, xurlSplit, cardUrl, firstGoodImage, scorersBlock, goalInfo, espnScorersFallback, espnFinalCheck, fotmobScorersByTeams, verifyFeedGoal, verifyEspnGoal, espnPressMinute, feedGoalMark, verifyGoalDecide, goalScorerRewrite, verifyFtDecide, verifyFeedFt, verifyHtDecide, verifyFeedHt, verifyRedDecide, verifyPenDecide, verifyVarDecide, verifyFeedRed, verifyFeedPen, verifyFeedVar, redInfo, penInfo, varInfo, fmPlayerMatch, verifyFeedKo, verifyKoDecide, koDropKey, koDropMark, koDroppedFor, fixtureTruthDecide, fixtureTruth, koVerdict, mappingHealth, mappingHealthTick, COVERED_LG_PROBES, postFixtureRecord, phantomAudit, verifyAfGoal, afGoalDecide, afFindFixture, afLeagueForFm, afTeamMatch, afFetch, afFixtures, feedLeagueKey, fmFindMatch, fmClock, goalMin, fmMinStr, fmEventTime, parseScore, fmScorersFrom, tr, pl, teamLookup, playerLookup, guardText, guardImageUrl, translitName, phonOK, resolveNames, goodAr, NON_ARABIC_LETTERS, PLAYERS_AR, isBadScorer, tagify, bigTeam, coachOf, badCoachName, groupedLines, POSRANK, POSGRP_AR, koDtLine, espnStatsFor, fmStatsFrom, verifyFtStats, statsCardUrl, statsScorerLayout, fifaRankingFetch, fifaRankingFetchFifa, fifaRankingFetchWiki, fifaIsoDate, fotmobReferee, refereeLine, fmStartedSet, FM_LG, fmMatchLeagues, fmLgKey, fmLiveRecs, fmFinishedRecs, fmDetails, fmKoEvent, FM_FT_ONLY, fmBundleFinished, rankingCardUrl, rankingCaption, rankingTick, rankingSeed, uefaPotwParse, uefaPotwFetch, fmTotwSlot, fmTotwPick, fmTotwFromDetails, awardsRound, potwCaption, totwCaption, potwCardUrl, totwCardUrl, awardsTick, AWARDS_AR, fifaRowAr, fifaDateStr, kickoffTick, koDecide, koGatePass, koArgPlayoff, PLAYOFF_KO_MAX_AGE_MS, logTickSkips, lineupKoWatch, gateDropReason, koCaption, koFetchDay, t2Day, espnEvents, fotmobDay, fotmobEvents, koKey, koSharedKey, koFmKey, koPublish, fmLineupsFrom, fmLineupType, fmLineupsByTeams, fmUnavailableNames, lineupRun, mustCoverTick, mcPublish, mcGoalKey, mcRedKey, isRedCard, isSecondYellow, postedGoalMinutes, applyPostedMinutes, postedGoalKey, mcRetractCheck, mcGoalIdxAppend, mcGoalKeyParts, mcGoalScore, mcWrite, mcGet, mcDay, truthBlockKeyFm, truthBlockKeyPair, truthBlockWrite, isBlocked, trustGet, trustDec, trustBump, trustReset, TRUTH_BLOCK_TTL, TRUTH_TRUST_START, TRUTH_DROP_STATES, TRUTH_HOLD_STATES, concacafImportantNow, isSauDomestic, sauImportantMatch, isBraDomestic, braImportantMatch, isArgDomestic, argImportantMatch, isEgyDomestic, egyImportantMatch, isNewLeagueCup, isCupFinal, cupFinalRound, isEgyBig, isBraBig, isArgBig, isArgPlayoffRound, isAlgBig7, isSauBig, LG_EN, ESPN_LG, makeAccept, extractFbPostId, bumpOkDay, foPost, manualFtTick, manualRound, AMPUTEE_WC, NBA_AR, NBA_CARD_SUMMARY, NBA_CARD_MATCH, nbaFetchDay, nbaPhase, nbaSummaryTick, nbaGameTick, nbaCardUrl, nbaParseEvent, nbaSummaryCaption, nbaGameCaption, nbaSeriesLine, cleanTeamAr, LR, feedJob, feedSplitTick, feedSelfUrl, feedCallSelf, feedHasTransport, feedWatchdogStale, feedAuthOk, FEED_SPLIT_STALE_MS, FEED_SPLIT_TIMEOUT_MS, d1On, d1ClaimOne, d1ClaimMany, d1MarkGoal, d1MarkClaim, d1Unclaim, d1BlockDelete, d1BlockHas, d1ClaimGet, d1PostedTriples, d1PostedTriplesAll, d1ClaimGetAny, d1RoundGet, d1RoundPut, d1RoundPutSafe, d1RoundPosted, d1SnapGet, d1GuardInsert, d1GuardRead, d1Cleanup, d1Reconcile, d1Backfill, d1NoteFallback, d1FbAdd, d1FbList, d1FbClear, D1_FB_KEY, guardLogRows, GUARD_LOG_KEEP_ROWS, stNextRoundCheck, stWikiRowsFromText, ftSkippedMark, bannedDropLog, FEED_KO_MAX_AGE_MS };
+export { tgNorm, tgChoose, tgRetag, tgSplit, tgIndex, tagsValidate, tagsSelftest, tagsLoad, tagsRoute, tagsState, tagsReset, tagsSet, TAGS_SEED, TG_LATIN_ALLOW, kvbReset, subReset, subCount, hasBait, reachClean, kvFlush, guardFlush, guardLog, foRecord, foEvaluate, kvCacheClear, KV_LIMITS, KV_GW_RESERVE, CAF_LG, CAF_LG_NAMES, CAF_LOGO_KEYS, CAF_OFFICIAL, cafEmbL, cafMarkL, cafLayerId, cxLogoL, xl, xurlBig, csz, CARD_AR_F, CARD_COMP_F, isTopTeam, isTopMatch, isPopTeam, topLine, popular, leagueAr, capUndo, fpPlan, fpMegaFrom, fpFlush, fpNote, fpDaily, fpReport, fpQuiet, fpAlign, fpIsNU, FP, TOP_RE, send2, send2Ok, publishAlbum, albDrain, albQueue, holdUntil, capAllowed, dayCap, threeClockOk, luKey, goalEvKey, koPostedKey, teamCanon, pruneClaimMem, t2Publish, t2RoundAlbum, scorersCapture, dzHM, asList, crestFor, crestMatch, crestList, crestFotmob, fmBadgeId, FM_BADGE_SEED, FM_BADGE_ALIAS, cardCrests, nmReview, crestLayers, NAT_ISO, sha16, claimOnce, claimMany, unclaim, unclaimIf, unclaimAll, evKey, evClaimTtl, evGoalMinKey, evMinKey, minScorerKey, claimMinKeys, zernioFind, ytRun, fixturesRun, onThisDayRun, spHandle, spDecide, spFresh, postStory, storyDrain, ftStar, playerPk, ppLayers, portraitFor, getLastSc, SP, spDO, isBanned, uaeOk, uaeLive, wrapState, kcHandle, kvUsage, KV_ONLY, _setBanUae, run, bufferPost, bufferPost0, zernioPost, woopPost, shapelessPost, hermosoPost, classifyFbErr, pubHealth, cxSetBudget, cxFmCrest, cupsTick, cxCupJob, cxActive, cxGroupTick, cxRoundTick, cxFinalTick, cxFinalPost, cxRoundTies, cxMatchCard, cxMatchLayers, cxStandings, cxCards, cxGroupLayers, cxChain, cxNames, cxWikiBoxes, cxClinched, cxCrestPrep, cxPrep, cxComps, CX_GROUPS, CX_ROUNDS, CX_FINALS, CUPS_WIN, bracketRun, cupDay, cupRun, cupNote, cupSide, roundAr, table2Tick, standingsRun, stRoundGate, stTableSig, stPlayoffStage, stPlayoffKey, stPlayoffParseLeague, stZoneKey, t2Form, t2Standings, t2Layers, t2Render, t2Caption, t2EspnDone, t2RoundOver, t2TickSummary, t2Stale, t2StaleUnresolved, T2_COMPS, TEAMS, TEAMS_EXTRA, NM_DROP, teamKey, playerKey, toArabic, HT_RESUME_LINE, resolve, resolveCheap, EMERALD_ON, emeraldCardUrl, VAR_CARD, varCardUrl, emeraldStatsCardUrl, emeraldFixtureCard, emeraldLineupLayers, emeraldLineupsUrl, emeraldEndroundCard, endroundZonesFromNotes, endroundPayload, endroundPayloadFromT2, endroundArNames, endroundForm, endroundCrest, t2LeagueGames, ENDROUND_RENDER_URL, ENDROUND_ZONES, ENDROUND_BASE, cardImageFor, xurlSplit, cardUrl, firstGoodImage, scorersBlock, goalInfo, espnScorersFallback, espnFinalCheck, fotmobScorersByTeams, verifyFeedGoal, verifyEspnGoal, espnPressMinute, feedGoalMark, verifyGoalDecide, goalScorerRewrite, verifyFtDecide, verifyFeedFt, verifyHtDecide, verifyFeedHt, verifyRedDecide, verifyPenDecide, verifyVarDecide, verifyFeedRed, verifyFeedPen, verifyFeedVar, redInfo, penInfo, varInfo, fmPlayerMatch, verifyFeedKo, verifyKoDecide, koDropKey, koDropMark, koDroppedFor, fixtureTruthDecide, fixtureTruth, koVerdict, mappingHealth, mappingHealthTick, COVERED_LG_PROBES, postFixtureRecord, phantomAudit, verifyAfGoal, afGoalDecide, afFindFixture, afLeagueForFm, afTeamMatch, afFetch, afFixtures, feedLeagueKey, fmFindMatch, fmClock, goalMin, fmMinStr, fmEventTime, parseScore, fmScorersFrom, tr, pl, teamLookup, playerLookup, guardText, guardImageUrl, translitName, phonOK, resolveNames, goodAr, NON_ARABIC_LETTERS, PLAYERS_AR, isBadScorer, tagify, bigTeam, coachOf, badCoachName, groupedLines, POSRANK, POSGRP_AR, koDtLine, espnStatsFor, fmStatsFrom, verifyFtStats, statsCardUrl, statsScorerLayout, fifaRankingFetch, fifaRankingFetchFifa, fifaRankingFetchWiki, fifaIsoDate, fotmobReferee, refereeLine, fmStartedSet, FM_LG, fmMatchLeagues, fmLgKey, fmLiveRecs, fmFinishedRecs, fmDetails, fmKoEvent, FM_FT_ONLY, fmBundleFinished, rankingCardUrl, rankingCaption, rankingTick, rankingSeed, uefaPotwParse, uefaPotwFetch, fmTotwSlot, fmTotwPick, fmTotwFromDetails, awardsRound, potwCaption, totwCaption, potwCardUrl, totwCardUrl, awardsTick, AWARDS_AR, fifaRowAr, fifaDateStr, kickoffTick, koDecide, koGatePass, koArgPlayoff, PLAYOFF_KO_MAX_AGE_MS, logTickSkips, lineupKoWatch, gateDropReason, koCaption, koFetchDay, t2Day, espnEvents, fotmobDay, fotmobEvents, koKey, koSharedKey, koFmKey, koPublish, fmLineupsFrom, fmLineupType, fmLineupsByTeams, fmUnavailableNames, lineupRun, mustCoverTick, mcPublish, mcGoalKey, mcRedKey, isRedCard, isSecondYellow, postedGoalMinutes, applyPostedMinutes, postedGoalKey, mcRetractCheck, mcGoalIdxAppend, mcGoalKeyParts, mcGoalScore, mcWrite, mcGet, mcDay, truthBlockKeyFm, truthBlockKeyPair, truthBlockWrite, isBlocked, trustGet, trustDec, trustBump, trustReset, TRUTH_BLOCK_TTL, TRUTH_TRUST_START, TRUTH_DROP_STATES, TRUTH_HOLD_STATES, concacafImportantNow, isSauDomestic, sauImportantMatch, isBraDomestic, braImportantMatch, isArgDomestic, argImportantMatch, isEgyDomestic, egyImportantMatch, isNewLeagueCup, isCupFinal, cupFinalRound, isEgyBig, isBraBig, isArgBig, isArgPlayoffRound, isAlgBig7, isSauBig, LG_EN, ESPN_LG, makeAccept, extractFbPostId, bumpOkDay, foPost, manualFtTick, manualRound, AMPUTEE_WC, NBA_AR, NBA_CARD_SUMMARY, NBA_CARD_MATCH, nbaFetchDay, nbaPhase, nbaSummaryTick, nbaGameTick, nbaCardUrl, nbaParseEvent, nbaSummaryCaption, nbaGameCaption, nbaSeriesLine, cleanTeamAr, LR, feedJob, feedSplitTick, feedSelfUrl, feedCallSelf, feedHasTransport, feedWatchdogStale, feedAuthOk, FEED_SPLIT_STALE_MS, FEED_SPLIT_TIMEOUT_MS, d1On, d1ClaimOne, d1ClaimMany, d1MarkGoal, d1MarkClaim, d1Unclaim, d1BlockDelete, d1BlockHas, d1ClaimGet, d1PostedTriples, d1PostedTriplesAll, d1ClaimGetAny, d1RoundGet, d1RoundPut, d1RoundPutSafe, d1RoundPosted, d1SnapGet, d1GuardInsert, d1GuardRead, d1Cleanup, d1Reconcile, d1Backfill, d1NoteFallback, d1FbAdd, d1FbList, d1FbClear, D1_FB_KEY, guardLogRows, GUARD_LOG_KEEP_ROWS, stNextRoundCheck, stWikiRowsFromText, ftSkippedMark, bannedDropLog, FEED_KO_MAX_AGE_MS };
 export const getCard = () => CARD;
 export const setClaimCrit = (v) => { CLAIM_CRIT = !!v; };
 export const getKvLvl = () => KV_LVL;
