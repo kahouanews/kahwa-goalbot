@@ -307,9 +307,9 @@ console.log("== F. source-level ==");
   check("F4 HT floor at 45 present", src.includes("Math.max(curMin, 45)"));
   check("F5 pub: TTL is 3600 (1h)", src.includes("claimOnce(env, pubK, 3600)"));
   check("F6 no 12h pub: TTL remains", !src.includes("claimOnce(env, pubK, 43200)"));
-  check("F7 tick lock claimed (tick:lock, 180s)", src.includes('claimOnce(env, "tick:lock", 180, "tick")'));
+  check("F7 tick lock claimed (tick:lock, 600s, token)", src.includes('claimOnce(env, "tick:lock", 600, tickToken)')); // 2026-11-27 (P1-14): TTL raised 180->600s and the lock value is now an owner token — the old 180s/token-less pin is superseded
   check("F8 tick_overlap logged", src.includes('"tick_overlap"'));
-  check("F9 tick lock released in finally", src.includes('.finally(() => unclaim(env, "tick:lock")'));
+  check("F9 tick lock released in finally (token-gated)", src.includes('unclaimIf(env, "tick:lock", tickToken)')); // 2026-11-27 (P1-14): release is now token-gated via unclaimIf — a foreign/stale lock is never deleted by this tick
   check("F10 claimMinKeys takes a ttl param", src.includes("async function claimMinKeys(env, kind, ar, actor, ttl = 30 * 60, score = \"\")")); // 2026-11-27 (audit E1): + optional score param (score-aware scorer keys)
   check("F11 run__0 goal ev: uses 6h TTL via evClaimTtl", src.includes('claimOnce(env, evK, evClaimTtl(kind)'));
   check("F12 mcPublish goal evK2 uses 6h TTL via evClaimTtl", src.includes('claimOnce(env, evK2, evClaimTtl(kind)'));
