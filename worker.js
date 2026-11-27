@@ -667,6 +667,9 @@ async function d1Cleanup(env) { // hourly hygiene: chunked DELETEs of expired ro
 // Source of truth is the DO (truth since 27 Oct); KV is not enumerated.
 // Legacy st:<comp>:<day> keys are SKIPPED (no round number in the key — the runtime
 // seal check for them stays as-is). tick:lock and ko: state-machine keys stay in DO.
+// Skips kc_del tombstones (N-P0-7) and expired rows (N-P1-12); a default 24h TTL
+// applies only to live legacy entries with no expiry, and a missing value never
+// becomes a claim.
 async function d1Backfill(env, cursor) {
   const out = { done: false, next: "", inserted: 0, tables: { claims: 0, posted_goals: 0, round_posts: 0, guard_log: 0, mc_matches: 0 } };
   if (!d1On(env)) { out.err = "d1_off"; return out; }
@@ -675,10 +678,13 @@ async function d1Backfill(env, cursor) {
   const entries = (r && r.entries) || [];
   const now = Date.now();
   const stmts = []; // [sql, params, table] — tag tracks inserted counts per table
-  const claimExp = (e) => (e && e > now ? e : now + 86400e3);
-  const pushClaim = (key, v, expMs) => { stmts.push(["DELETE FROM claims WHERE key = ? AND expires_at <= ?", [key, now], "claims"]); stmts.push(["INSERT OR IGNORE INTO claims(key, value, created_at, expires_at) VALUES(?, ?, ?, ?)", [key, String(v ?? "1"), now, expMs], "claims"]); };
+  const claimExp = (e) => (e && e > now ? e : now + 86400e3); // default 24h ONLY for live legacy entries with no expiry (e == 0); expired rows are skipped below (N-P1-12), never renewed
+  const pushClaim = (key, v, expMs) => { if (v == null) return; // N-P0-7: never infer a live claim from a missing value — a row with no value is not a claim
+    stmts.push(["DELETE FROM claims WHERE key = ? AND expires_at <= ?", [key, now], "claims"]); stmts.push(["INSERT OR IGNORE INTO claims(key, value, created_at, expires_at) VALUES(?, ?, ?, ?)", [key, String(v), now, expMs], "claims"]); };
   for (const e of entries) {
     const k = String(e.k || "").replace(/^kc:/, ""); if (!k) continue;
+    if (e.tomb) continue; // N-P0-7: kc_del tombstone — the claim was released; never resurrect it as a live D1 claim
+    if (e.e && e.e <= now) continue; // N-P1-12: expired row (nonzero expiry at or before now) — skip, do not renew with a fresh TTL
     if (k === "guard:log") { let arr = []; try { arr = JSON.parse(e.v || "[]"); } catch {} for (const L of arr) { if (!L || !L.what) continue; stmts.push(["INSERT INTO guard_log(ts, what, text, issues) SELECT ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM guard_log WHERE ts = ? AND what = ? AND text = ?)", [Date.parse(L.t) || now, String(L.what), String(L.text || "").slice(0, 200), JSON.stringify(L.issues || []), Date.parse(L.t) || now, String(L.what), String(L.text || "").slice(0, 200)], "guard_log"]); } continue; }
     if (k.startsWith("mcgoalidx:")) { let arr = []; try { arr = JSON.parse(e.v || "[]"); } catch {} const fmId = k.slice("mcgoalidx:".length), exp = claimExp(e.e); for (const t of arr) { if (!Array.isArray(t) || t.length < 3) continue; stmts.push(["DELETE FROM posted_goals WHERE fm_id = ? AND min_raw = ? AND team_key = ? AND pk = ? AND expires_at <= ?", [fmId, String(t[0]), String(t[1]), String(t[2]), now], "posted_goals"]); stmts.push(["INSERT OR IGNORE INTO posted_goals(fm_id, min_raw, min_true, team_key, pk, posted_at, expires_at) VALUES(?, ?, ?, ?, ?, ?, ?)", [fmId, String(t[0]), goalMin(String(t[0])), String(t[1]), String(t[2]), now, exp], "posted_goals"]); } continue; }
     if (k.startsWith("st:round:")) { const rest = k.slice("st:round:".length).split(":"); const rnd = parseInt(rest[rest.length - 1], 10); if (Number.isNaN(rnd)) continue; const zone = rest.length > 2 ? rest[rest.length - 2] : "", comp = rest.slice(0, rest.length - (rest.length > 2 ? 2 : 1)).join(":"); stmts.push(["INSERT OR IGNORE INTO round_posts(comp, zone, round_no, kind, sig, settled_at, posted_at, expires_at) VALUES(?, ?, ?, 'round', NULL, NULL, ?, ?)", [comp, zone, rnd, now, claimExp(e.e) === now + 86400e3 ? now + 2592000e3 : e.e], "round_posts"]); continue; }
@@ -5222,9 +5228,9 @@ async function kcHandle(st, b) {
     return { ok: true, n: arr.length };
   }
   if (b.op === "kc_del") { await st.put(K(b.k), { tomb: 1, e: now + 30 * 86400000 }); return { ok: true }; }
-  if (b.op === "kc_list") { // D1 backfill (2026-11-26): enumerate the DO's kc: rows, paginated. startAfter = last key returned (full "kc:..." form). Returns live-or-expired entries; the caller filters by expiry.
+  if (b.op === "kc_list") { // D1 backfill (2026-11-26): enumerate the DO's kc: rows, paginated. startAfter = last key returned (full "kc:..." form). Returns live-or-expired entries; the caller filters by expiry. Tombstones are flagged (tomb: 1) so the caller can skip deleted rows (Luna re-audit N-P0-7, 2026-11-27) — kc_del rows carry no value and must never read as live claims.
     const L = await st.list({ prefix: b.prefix || "kc:", limit: Math.min(+b.limit || 500, 2000), ...(b.startAfter ? { startAfter: b.startAfter } : {}) });
-    const entries = []; for (const [k, e] of L) entries.push({ k, v: e && e.v, e: e && e.e });
+    const entries = []; for (const [k, e] of L) entries.push({ k, v: e && e.v, e: e && e.e, tomb: e && e.tomb ? 1 : 0 });
     return { ok: true, entries };
   }
   if (b.op === "kc_stats") { // per UTC day KV op counters + throttle level (self-measured; watchdog reports its own ops as ext.wd)
