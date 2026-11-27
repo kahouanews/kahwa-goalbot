@@ -129,7 +129,7 @@ const KOUL_RED80 = { type: "Card", card: "Red", time: 80, timeStr: "80", player:
   const k0 = mcRedKey(6050103, WAAD_RED, "Al Nassr FC", "Al-Sadd", 0);
   const k5 = mcRedKey(6050103, WAAD_RED, "Al Nassr FC", "Al-Sadd", 5);
   check("R7 mcRedKey is position-independent (idx 0 == idx 5)", k0 === k5, k0 + " vs " + k5);
-  check("R7 mcRedKey has the mcred: shape (minute + credited team + player)", k0 === "mcred:6050103:45+2:al sadd:mwaad", k0);
+  check("R7 mcRedKey has the mcred: shape (minute + credited team + player)", k0 === "mcred:6050103:45+2:السد:mwaad", k0); // 2026-11-27 (P2-29): Arabic team component
   check("R7 mcRedKey differs for a different minute", mcRedKey(6050103, { ...WAAD_RED, timeStr: "51", time: 51 }, "Al Nassr FC", "Al-Sadd", 0) !== k0, k0);
   check("R7 mcRedKey differs for a different player", mcRedKey(6050103, { ...WAAD_RED, player: { name: "Cristiano Ronaldo" } }, "Al Nassr FC", "Al-Sadd", 0) !== k0, k0);
   check("R7 isRedCard: Red true, Yellow false, Goal false", isRedCard(WAAD_RED) === true && isRedCard({ type: "Card", card: "Yellow" }) === false && isRedCard({ type: "Goal" }) === false, JSON.stringify([isRedCard(WAAD_RED), isRedCard({ type: "Card", card: "Yellow" })]));

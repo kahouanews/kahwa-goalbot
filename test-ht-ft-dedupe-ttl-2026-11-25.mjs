@@ -125,7 +125,7 @@ console.log("== A. evClaimTtl values ==");
   check("A4 red -> 6h (21600)", typeof evClaimTtl === "function" && evClaimTtl("red") === 21600, String(typeof evClaimTtl === "function" && evClaimTtl("red")));
   check("A5 goal -> 6h (21600, unchanged)", typeof evClaimTtl === "function" && evClaimTtl("goal") === 21600, String(typeof evClaimTtl === "function" && evClaimTtl("goal")));
   check("A6 ko -> 30 min (1800, unchanged: 6h ko:shared: key covers it)", typeof evClaimTtl === "function" && evClaimTtl("ko") === 1800, String(typeof evClaimTtl === "function" && evClaimTtl("ko")));
-  check("A7 var/pen -> 30 min (1800, unchanged)", typeof evClaimTtl === "function" && evClaimTtl("var") === 1800 && evClaimTtl("pen") === 1800, String(typeof evClaimTtl === "function" && evClaimTtl("var")));
+  check("A7 var/pen -> 6h (21600, P2-28)", typeof evClaimTtl === "function" && evClaimTtl("var") === 21600 && evClaimTtl("pen") === 21600, String(typeof evClaimTtl === "function" && evClaimTtl("var"))); // 2026-11-27 (P2-28): var/pen join the 6h set (same single-instance-per-match rationale as reds)
 }
 
 // ---------- (B) Feed path: HT claim TTL (Ligue 1 Nice fixture, proven harness) ----------
