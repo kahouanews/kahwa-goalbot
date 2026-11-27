@@ -28,7 +28,7 @@
 // Same harness as test-truth-feed-gate-2026-11-26.mjs (Map KV, mock DO,
 // Buffer + Cloudinary stubs, Bluesky feed stub) + the mustCover seed from
 // test-truth-paths-2026-11-26.mjs. Run: node test-truth-false-postponed-2026-11-26.mjs
-import { fixtureTruthDecide, verifyKoDecide, koVerdict, trustGet, isBlocked, truthBlockWrite, truthBlockKeyPair, run as runFeed, mustCoverTick, guardFlush, wrapState, kvFlush, TRUTH_DROP_STATES, TRUTH_HOLD_STATES } from "./worker.js";
+import { fixtureTruthDecide, verifyKoDecide, koVerdict, trustGet, isBlocked, truthBlockWrite, truthBlockKeyFm, truthBlockKeyPair, run as runFeed, mustCoverTick, guardFlush, wrapState, kvFlush, TRUTH_DROP_STATES, TRUTH_HOLD_STATES } from "./worker.js";
 import GOALBOT from "./worker.js";
 
 const ymd = (d) => d.toISOString().slice(0, 10).replace(/-/g, "");
@@ -358,18 +358,22 @@ console.log("== D. /unblock route (manual block clearing) ==");
   // D1: no auth -> 403, nothing deleted.
   const noAuth = await call("https://goalbot/unblock?key=blocked:6112252");
   checkBool("D1 no QUOTA_KEY -> 403", noAuth.status === 403, JSON.stringify(noAuth));
-  checkBool("D1b block still present after refused call", await isBlocked(wrapState(freshReqEnv()), { fmId: 6112252 }));
+  checkBool("D1b block still present after refused call", await isBlocked(wrapState(freshReqEnv()), { fmId: 6112252, day: TODAY }));
   // D2: wrong key -> 403, nothing deleted.
   const wrongKey = await call("https://goalbot/unblock?k=wrong&key=blocked:6112252");
   checkBool("D2 wrong QUOTA_KEY -> 403", wrongKey.status === 403, JSON.stringify(wrongKey));
   // D3: a non-blocked: key is refused (ok:false + per-key error) and NOT deleted.
   const badPrefix = await call("https://goalbot/unblock?k=testkey&key=guard:log");
   checkBool("D3 non-blocked: key -> refused (ok:false, per-key error)", badPrefix.status === 200 && badPrefix.body && badPrefix.body.ok === false && badPrefix.body.results && badPrefix.body.results[0].err === "key must start with blocked:", JSON.stringify(badPrefix.body));
-  checkBool("D3b block still present after refused call", await isBlocked(wrapState(freshReqEnv()), { fmId: 6112252 }));
+  checkBool("D3b block still present after refused call", await isBlocked(wrapState(freshReqEnv()), { fmId: 6112252, day: TODAY }));
   // D4: the two Juventus keys are cleared in one call; the DO entries are gone.
-  const cleared = await call("https://goalbot/unblock?k=testkey&key=blocked:6112252&key=blocked:20261126:juventus:omonia%20nicosia");
+  // 2026-11-27 (P2-37): the pair key is DERIVED from truthBlockKeyPair(TODAY, …),
+  // never hardcoded — the old hardcoded 20261126 never matched the seeded
+  // TODAY key, so D4/D4c failed on any day but 26 Nov. The fmId key is
+  // derived the same way (day-scoped since P1-5: blocked:<day>:fm<id>).
+  const cleared = await call("https://goalbot/unblock?k=testkey&key=" + encodeURIComponent(truthBlockKeyFm(6112252, TODAY)) + "&key=" + encodeURIComponent(truthBlockKeyPair(TODAY, "Juventus", "Omonia Nicosia")));
   checkBool("D4 both keys cleared (ok + gone)", cleared.status === 200 && cleared.body && cleared.body.ok === true && cleared.body.results && cleared.body.results.length === 2 && cleared.body.results.every((r) => r.gone === true && r.wasBlocked === true), JSON.stringify(cleared.body));
-  checkBool("D4b isBlocked false after unblock (fmId key)", !(await isBlocked(wrapState(freshReqEnv()), { fmId: 6112252 })));
+  checkBool("D4b isBlocked false after unblock (fmId key)", !(await isBlocked(wrapState(freshReqEnv()), { fmId: 6112252, day: TODAY })));
   checkBool("D4c isBlocked false after unblock (pair key)", !(await isBlocked(wrapState(freshReqEnv()), { home: "Juventus", away: "Omonia Nicosia", day: TODAY })));
   // D5: clearing an already-absent key reports wasBlocked=false, gone=true (idempotent).
   const again = await call("https://goalbot/unblock?k=testkey&key=blocked:6112252");

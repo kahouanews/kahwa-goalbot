@@ -20,6 +20,8 @@
 // guards marked KEEP which pass on both):
 //   E0 seed: both Juventus keys (fmId + day-derived pair key — NEVER a
 //      hardcoded date) are blocked in D1 and visible via isBlocked.
+//      (P1-5, 2026-11-27: the fmId key is day-scoped — FM_KEY is
+//      truthBlockKeyFm(FMID, TODAY) and fmId isBlocked checks pass day.)
 //   E1 no auth -> 403, block still present (KEEP).
 //   E2 wrong key -> 403 (KEEP).
 //   E3 non-blocked: key -> refused, block still present (KEEP).
@@ -39,14 +41,14 @@
 // production (one fresh env per HTTP request); reusing one env would share
 // the wrapper's memo and prove nothing. Run:
 // node test-p0-2-unblock-d1-2026-11-27.mjs
-import { truthBlockWrite, truthBlockKeyPair, isBlocked, wrapState, kvFlush } from "./worker.js";
+import { truthBlockWrite, truthBlockKeyPair, truthBlockKeyFm, isBlocked, wrapState, kvFlush } from "./worker.js";
 import GOALBOT from "./worker.js";
 
 const ymd = (d) => d.toISOString().slice(0, 10).replace(/-/g, "");
 const TODAY = ymd(new Date());
 const FMID = 6112252, HOME = "Juventus", AWAY = "Omonia Nicosia";
 const PAIR_KEY = truthBlockKeyPair(TODAY, HOME, AWAY);
-const FM_KEY = "blocked:" + FMID;
+const FM_KEY = truthBlockKeyFm(FMID, TODAY); // P1-5 (2026-11-27): the fmId key is day-scoped — the legacy day-less shape "blocked:<fmId>" is only for pre-fix rows, and a day-less isBlocked call checks ONLY that legacy row
 
 let pass = 0, fail = 0;
 const checkBool = (name, cond, extra = "") => { if (cond) { pass++; console.log("  PASS", name); } else { fail++; console.log("  FAIL", name, extra); } };
@@ -147,7 +149,7 @@ console.log("== E0. seed: both Juventus keys blocked in D1 ==");
   checkBool("E0 D1 holds both blocked rows", db.blocked.size === 2 && db.blocked.has(FM_KEY) && db.blocked.has(PAIR_KEY), JSON.stringify([...db.blocked.keys()]));
   checkBool("E0 D1 holds the fmId row (live)", db.blocked.get(FM_KEY)?.expires_at > Date.now());
   checkBool("E0 D1 holds the pair row (live)", db.blocked.get(PAIR_KEY)?.expires_at > Date.now());
-  checkBool("E0 isBlocked via fmId", await blocked({ fmId: FMID }));
+  checkBool("E0 isBlocked via fmId", await blocked({ fmId: FMID, day: TODAY }));
   checkBool("E0 isBlocked via pair", await blocked({ home: HOME, away: AWAY, day: TODAY }));
 }
 
@@ -155,12 +157,12 @@ console.log("== E1/E2/E3. auth + prefix guards (KEEP) ==");
 {
   const noAuth = await call(`https://goalbot/unblock?key=${encodeURIComponent(FM_KEY)}`);
   checkBool("E1 no QUOTA_KEY -> 403", noAuth.status === 403, JSON.stringify(noAuth));
-  checkBool("E1b block still present after refused call", await blocked({ fmId: FMID }));
+  checkBool("E1b block still present after refused call", await blocked({ fmId: FMID, day: TODAY }));
   const wrongKey = await call(`https://goalbot/unblock?k=wrong&key=${encodeURIComponent(FM_KEY)}`);
   checkBool("E2 wrong QUOTA_KEY -> 403", wrongKey.status === 403, JSON.stringify(wrongKey));
   const badPrefix = await call("https://goalbot/unblock?k=testkey&key=guard:log");
   checkBool("E3 non-blocked: key -> refused (ok:false, per-key error)", badPrefix.status === 200 && badPrefix.body && badPrefix.body.ok === false && badPrefix.body.results && badPrefix.body.results[0].err === "key must start with blocked:", JSON.stringify(badPrefix.body));
-  checkBool("E3b block still present after refused call", await blocked({ fmId: FMID }));
+  checkBool("E3b block still present after refused call", await blocked({ fmId: FMID, day: TODAY }));
 }
 
 console.log("== E4. unblock ONLY the fmId key ==");
@@ -174,7 +176,7 @@ console.log("== E4. unblock ONLY the fmId key ==");
   checkBool("E4 result wasBlocked:true", res0 && res0.wasBlocked === true, JSON.stringify(res0));
   checkBool("E4 result wasD1:true (block was in D1)", res0 && res0.wasD1 === true, JSON.stringify(res0));
   checkBool("E4 D1 fmId row is gone", !db.blocked.has(FM_KEY), JSON.stringify([...db.blocked.keys()]));
-  checkBool("E4 isBlocked(fmId) is now false", !(await blocked({ fmId: FMID })));
+  checkBool("E4 isBlocked(fmId) is now false", !(await blocked({ fmId: FMID, day: TODAY })));
   checkBool("E4 pair key STILL blocked (per-key, no over-deletion)", await blocked({ home: HOME, away: AWAY, day: TODAY }) && db.blocked.has(PAIR_KEY), JSON.stringify([...db.blocked.keys()]));
 }
 
@@ -187,7 +189,7 @@ console.log("== E5. unblock the pair key ==");
   checkBool("E5 result wasBlocked:true + wasD1:true", res0 && res0.wasBlocked === true && res0.wasD1 === true, JSON.stringify(res0));
   checkBool("E5 D1 blocked table is empty", db.blocked.size === 0, JSON.stringify([...db.blocked.keys()]));
   checkBool("E5 isBlocked(pair) is now false", !(await blocked({ home: HOME, away: AWAY, day: TODAY })));
-  checkBool("E5 isBlocked(fmId) stays false", !(await blocked({ fmId: FMID })));
+  checkBool("E5 isBlocked(fmId) stays false", !(await blocked({ fmId: FMID, day: TODAY })));
 }
 
 console.log("== E6. re-clear is idempotent ==");
@@ -210,16 +212,16 @@ console.log("== E7. D1-off env: unblock still works via the DO (KEEP) ==");
   // the DO (where the block mirror lives after kvFlush... here the plain put
   // wrote raw KV and the DO tomb after unblock masks it — same as live).
   const checkOffDo = async (q) => { const e = makeEnv({ ...BASE_ENV }, seedOff._store); e.QUOTA = seedEnv.QUOTA; return isBlocked(wrapState(e), q); };
-  checkBool("E7 setup: DO-only block is visible", await checkOffDo({ fmId: 6112359 }));
+  checkBool("E7 setup: DO-only block is visible", await checkOffDo({ fmId: 6112359, day: TODAY }));
   const callOff = async (url, headers) => {
     const e = makeEnv({ ...BASE_ENV }, seedOff._store); e.QUOTA = seedEnv.QUOTA;
     const res = await GOALBOT.fetch(new Request(url, { headers: headers || {} }), e, ctx);
     return { status: res.status, body: await res.json().catch(() => null) };
   };
-  const r = await callOff("https://goalbot/unblock?k=testkey&key=blocked:6112359");
+  const r = await callOff("https://goalbot/unblock?k=testkey&key=" + truthBlockKeyFm(6112359, TODAY) + "");
   const res0 = r.body && r.body.results && r.body.results[0];
   checkBool("E7 D1-off unblock ok:true, gone:true, goneD1:true (vacuous)", r.status === 200 && r.body && r.body.ok === true && res0 && res0.gone === true && res0.goneD1 === true, JSON.stringify(res0));
-  checkBool("E7 D1-off isBlocked false after unblock", !(await checkOffDo({ fmId: 6112359 })));
+  checkBool("E7 D1-off isBlocked false after unblock", !(await checkOffDo({ fmId: 6112359, day: TODAY })));
 }
 
 console.log("== E8. D1 row lifecycle via SQL + route (helpers exercised through /unblock) ==");

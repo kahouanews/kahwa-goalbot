@@ -517,7 +517,9 @@ const CASE5_VARS = { ...TICK_VARS, KV_BUDGET: "false", BUFFER_ON: "true", BUFFER
   await drainChildBuffer();
   const pending = [];
   const ctx0 = { waitUntil: (p) => { pending.push(Promise.resolve(p)); } };
-  const res = await GOALBOT.fetch(new Request("https://goalbot.test/?review=1"), case1.env, ctx0);
+  // 2026-11-27 (P1-22): ?review=1 is QUOTA_KEY-gated now — the case env
+  // carries QUOTA_KEY "test-key", so the key goes on the request.
+  const res = await GOALBOT.fetch(new Request("https://goalbot.test/?review=1", { headers: { "x-kahwa-key": "test-key" } }), case1.env, ctx0);
   await Promise.allSettled(pending);
   const j = await res.json().catch(() => null);
   const guard = (j && j.guard) || [];

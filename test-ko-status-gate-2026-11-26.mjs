@@ -38,6 +38,17 @@
 import { verifyKoDecide, verifyFeedKo, koDropKey, koDropMark, koDroppedFor, parseScore, koSharedKey, koFmKey, postedGoalMinutes, teamKey, run as runFeed, guardFlush, wrapState } from "./worker.js";
 import { readFileSync } from "node:fs";
 
+// 2026-11-27 (P2-37): stub the 45 s scorer-retry sleeps — the worker waits a
+// real 45 s when an FT/HT posts with no scorer list (feed scorers block +
+// mustCover FT retries), which made this file take ~135 s. Only delays >=
+// 45 s are collapsed to 0; the 1.5–6 s publish-leg sleeps are untouched, and
+// the retry logic itself still runs (espnScorersFallback is called after the
+// collapsed wait, exactly as after a real wait). The stub is installed here,
+// after the static imports (the worker looks up the global setTimeout at call
+// time, so a patch applied now still governs every runFeed call below).
+const _realSetTimeout = globalThis.setTimeout;
+globalThis.setTimeout = (fn, ms, ...a) => _realSetTimeout(fn, (ms ?? 0) >= 45000 ? 0 : ms, ...a);
+
 // ymd / ymdShift are internal to worker.js (not exported) — mirrored here exactly:
 // ymd: L4429; ymdShift: L6421 (UTC date arithmetic).
 const ymd = (d) => d.toISOString().slice(0, 10).replace(/-/g, "");
