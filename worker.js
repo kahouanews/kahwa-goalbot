@@ -1127,8 +1127,11 @@ function verifyGoalDecide(det, sc, min, team, scorer) { // PURE decision on fetc
   const hs = +sc.hs || 0, as = +sc.as || 0; // claimed score AFTER the goal
   const homeK = teamKey(sc.home).k, awayK = teamKey(sc.away).k, teamKk = teamKey(team).k;
   // FotMob's home may be sc.away (fmFindMatch matches both orientations) — normalize.
-  const detHomeK = teamKey(det?.header?.teams?.[0]?.name || "").k;
-  const detHomeIsScHome = !detHomeK || detHomeK === homeK;
+  // 2026-11-27 (F-wave P0-A): three-way fmOrient — a short-name header
+  // (Newcastle vs Newcastle United) matches NEITHER sc key and must HOLD
+  // (U6-orientation-unknown), never flip the sides on a "!= home" guess.
+  const detHomeIsScHome = fmOrient(det, sc);
+  if (detHomeIsScHome === null) return { v: "unknown", why: "U6-orientation-unknown" };
   const sideK = (g) => { const fmHome = !!g.isHome; return (detHomeIsScHome ? fmHome : !fmHome) ? homeK : awayK; }; // isHome is the CREDITED side for every goal incl. OGs
   const pre = (g) => { const h = +(g.homeScore ?? 0), a = +(g.awayScore ?? 0); return detHomeIsScHome ? [h, a] : [a, h]; }; // pre-goal scores, in sc orientation
   const hasMatch = goals.some((g) => Math.abs(fmMin(g) - min) <= 1 && sideK(g) === teamKk); // C1 condition (a goal at min ±1 for the claimed team, any scorer name)
@@ -1147,12 +1150,24 @@ function verifyGoalDecide(det, sc, min, team, scorer) { // PURE decision on fetc
   // 2026-11-25 (Leipzig Nusa 90+4' posted as 90'): a claim at the BASE minute of a FotMob stoppage goal is the SAME goal, not a contradiction — the actor truncates stoppage. Confirm it (with the true minute) instead of letting P1 fire on FotMob's own goal. Score arithmetic must agree (FotMob goal's post-score == claimed post-goal score), so a phantom at the base minute cannot ride a real stoppage goal.
   let aliasScorerMismatch = null; // 2026-11-27 (Luna N-P0-2): alias event whose scorer mismatches the claim — remembered, not returned yet: the alias is P1's exception for the stoppage goal itself, so a P1 contradiction still outranks it; the U6 return lands after the P1 loop, before U4.
   if (!hasMatch) {
-    const alias = goals.find((g) => (+g.time || 0) === min && (+g.overloadTime || 0) > 0 && sideK(g) === teamKk && (() => { const p = pre(g); const ph = p[0] + (sideK(g) === homeK ? 1 : 0), pa = p[1] + (sideK(g) === awayK ? 1 : 0); return ph === hs && pa === as; })());
+    // 2026-11-27 (F-wave P1-I): single verified score source — the alias
+    // returns the FotMob-derived post-goal score (pre + 1 on the credited
+    // side), never the CLAIMED hs-as. And the alias confirms ONLY when
+    // FotMob supplies score fields (the C1/N-P0-1 rule): a score-less
+    // event's pre-scores default to 0s, so its "arithmetic" proves nothing
+    // and its score would be the claimed one, not FotMob's. When the
+    // alias-shaped events exist but NONE carries scores, hold as
+    // U6-score-unavailable BEFORE P1 runs — P1's pre-score arithmetic on
+    // defaulted 0s would misfire on the claim's own event and drop a real
+    // stoppage goal.
+    const aliasPost = (g) => { const p = pre(g); return [p[0] + (sideK(g) === homeK ? 1 : 0), p[1] + (sideK(g) === awayK ? 1 : 0)]; }; // FotMob-derived post-goal score for the alias event
+    const aliasShaped = goals.filter((g) => (+g.time || 0) === min && (+g.overloadTime || 0) > 0 && sideK(g) === teamKk);
+    const alias = goals.find((g) => (+g.time || 0) === min && (+g.overloadTime || 0) > 0 && sideK(g) === teamKk && g.homeScore != null && g.awayScore != null && (() => { const ps = aliasPost(g); return ps[0] === hs && ps[1] === as; })());
     // 2026-11-27 (audit E2, Olympiacos–Milan Pirola/Maignan): the matched FotMob goal's scorer rides along (mscorer + og) so run__0 can correct the caption name — the EVENT was verified, never the name, and the feed's wrong scorer was posted. Correction only, never a drop. 2026-11-27 (sports audit E1, Kabongo brace): + the FotMob-verified post-goal scoreline "H-A" (alias verified ph===hs && pa===as), for the score-aware scorer keys in claimMinKeys.
     if (alias) {
       if (scorer && !fmPlayerMatch(alias.player?.name || "", scorer)) { aliasScorerMismatch = alias; }
-      else { const out = { v: "confirmed", why: "C1-stoppage-alias", mmin: fmMinStr(alias), score: hs + "-" + as }; const ms = alias.player?.name || ""; if (ms) out.mscorer = ms; if (alias.ownGoal === true || alias.suffix === "OG") out.og = true; return out; }
-    }
+      else { const ps = aliasPost(alias); const out = { v: "confirmed", why: "C1-stoppage-alias", mmin: fmMinStr(alias), score: ps[0] + "-" + ps[1] }; const ms = alias.player?.name || ""; if (ms) out.mscorer = ms; if (alias.ownGoal === true || alias.suffix === "OG") out.og = true; return out; }
+    } else if (aliasShaped.length && aliasShaped.every((g) => g.homeScore == null || g.awayScore == null)) return { v: "unknown", why: "U6-score-unavailable" };
   }
   // P1: a LATER FotMob goal whose pre-goal score is below the claimed post-goal score
   // (scores only rise — had the claimed goal existed, the later pre-goal score would be >= it)
@@ -1237,12 +1252,12 @@ async function verifyEspnGoal(env, sc, min, team, scorer) { // SECOND SOURCE (20
     const det = await env.__espnGoal.get(ck);
     if (!det) return { v: "unknown", why: "U1-espn-down" };
     const teamKk = teamKey(team).k;
-    const hasMatch = det.some((d) => d && d.scoringPlay !== false && d.clock && d.clock.displayValue && d.team && d.team.displayName
+    const hasMatch = det.some((d) => d && d.scoringPlay === true && d.clock && d.clock.displayValue && d.team && d.team.displayName
       && Math.abs(goalMin(String(d.clock.displayValue).replace(/'/g, "")) - goalMin(min)) <= 1
-      && teamKey(d.team.displayName).k === teamKk);
+      && teamKey(d.team.displayName).k === teamKk); // 2026-11-27 (F-wave P0-D): scoringPlay === true — a missing field is NOT a goal
     // 2026-11-25 DEVIATION from IMPLEMENTATION-SPEC.md E3 (see IMPLEMENTATION.md): the alias MUST be checked BEFORE the hasMatch early-return, not after it. As specified, the alias was dead code: hasMatch computed goalMin("90'+4'") = 90 (goalMin truncates the "4'" part to 0 via +"4'" || 0), so a claim at the base minute 90 already confirmed C4-espn-minute-team and the alias after it could never fire — and B4 (ESPN "90'+4'" vs claim 90 -> C4-espn-stoppage-alias, mmin "90+4") could never pass. 2026-11-25 COORDINATOR FIX (E3b): hasMatch now strips ALL apostrophes (.replace(/'/g, "")) so it compares TRUE minutes — goalMin("90+4") = 94 — which also fixes the mirror case (claim at the true minute 94 vs ESPN "90'+4'" -> C4, B4b). With true-minute comparison the alias-first order is still required, now for the opposite reason: without it a claim at the base minute 90 would FAIL hasMatch (|94-90| = 4) and fall to U4 before ever reaching the alias. A plain "90'" event has over=0, so no alias; hasMatch still confirms C4 as before.
     const espnMinParts = (dv) => { const s = String(dv || "").replace(/'/g, ""); const m = s.match(/^(\d+)\+(\d+)$/); return m ? { base: +m[1], over: +m[2], str: s } : { base: goalMin(s), over: 0, str: s }; };
-    const aliasEv = det.find((d) => d && d.scoringPlay !== false && d.clock && d.clock.displayValue && d.team && d.team.displayName
+    const aliasEv = det.find((d) => d && d.scoringPlay === true && d.clock && d.clock.displayValue && d.team && d.team.displayName
       && teamKey(d.team.displayName).k === teamKk && (() => { const p = espnMinParts(d.clock.displayValue); return p.over > 0 && p.base === goalMin(min); })());
     // 2026-11-27 (audit E2): same as C1 — the matched ESPN goal's scorer rides along (mscorer + og) for the run__0 caption rewrite. Correction only, never a drop.
     const espnScorer = (d) => (d?.participants || [])[0]?.athlete?.displayName || "";
@@ -1259,10 +1274,10 @@ async function verifyEspnGoal(env, sc, min, team, scorer) { // SECOND SOURCE (20
     }
     if (hasMatch) {
       // 2026-11-26 (sports audit, Kaiky OG 83' vs 82'): same as C1 — a plain minute confirm returned no minute, so the actor's minute stood. Return ESPN's minute when it differs, so the caption + card render the verified minute.
-      const hit = det.find((d) => d && d.scoringPlay !== false && d.clock && d.clock.displayValue && d.team && d.team.displayName
+      const hit = det.find((d) => d && d.scoringPlay === true && d.clock && d.clock.displayValue && d.team && d.team.displayName
         && Math.abs(goalMin(String(d.clock.displayValue).replace(/'/g, "")) - goalMin(min)) <= 1
         && teamKey(d.team.displayName).k === teamKk && espnNameOk(d))
-        || det.find((d) => d && d.scoringPlay !== false && d.clock && d.clock.displayValue && d.team && d.team.displayName
+        || det.find((d) => d && d.scoringPlay === true && d.clock && d.clock.displayValue && d.team && d.team.displayName
         && Math.abs(goalMin(String(d.clock.displayValue).replace(/'/g, "")) - goalMin(min)) <= 1
         && teamKey(d.team.displayName).k === teamKk);
       if (hit) {
@@ -1297,8 +1312,8 @@ async function espnPressMinute(env, sc, fotmobMin, team) { // 2026-11-27 (sports
     const fmMin = goalMin(fm);
     let ord = 0; const cands = [];
     for (const d of det) {
-      if (!d || d.scoringPlay === false || !d.clock || !d.clock.displayValue || !d.team || !d.team.displayName) continue;
-      if (teamKey(d.team.displayName).k !== teamKk) continue;
+      if (!d || d.scoringPlay !== true || !d.clock || !d.clock.displayValue || !d.team || !d.team.displayName) continue; // 2026-11-27 (F-wave P0-D): scoringPlay === true — a missing field must not inflate the ordinal
+      if (teamKey(d.team.displayName).k !== teamKk) continue; // (F-wave P1-J DROPPED: d.team already IS the credited team for OGs — see note above; no flip)
       ord++;
       const dv = String(d.clock.displayValue);
       if (dv.includes("+")) continue; // stoppage entries never arbitrate
@@ -1348,9 +1363,12 @@ function verifyFtDecide(det, sc) { // PURE decision on fetched details (null = F
     }
   }
   // No team header: fall back to counting FotMob goals.
+  // 2026-11-27 (F-wave P0-A): three-way fmOrient — an unresolvable
+  // orientation holds (U6-orientation-unknown), never counts goals on
+  // flipped sides.
+  const detHomeIsScHome = fmOrient(det, sc);
+  if (detHomeIsScHome === null) return { v: "unknown", why: "U6-orientation-unknown" };
   const goals = (det?.content?.matchFacts?.events?.events || []).filter((x) => x && x.type === "Goal");
-  const detHomeK = teamKey(det?.header?.teams?.[0]?.name || "").k;
-  const detHomeIsScHome = !detHomeK || detHomeK === homeK;
   const sideK = (g) => { const fmHome = !!g.isHome; return (detHomeIsScHome ? fmHome : !fmHome) ? homeK : awayK; };
   const fh = goals.filter((g) => sideK(g) === homeK).length, fa = goals.filter((g) => sideK(g) === awayK).length;
   if (fh === hs && fa === as) return { v: "confirmed", why: "C3-final-score" };
@@ -1426,11 +1444,14 @@ async function verifyFeedFt(env, sc, actor) { // {v, why, mid} — FT verificati
 // like a score mismatch). A red/pen FotMob has not listed is UNCONFIRMED, never
 // contradicted on absence alone — the Waad lesson (FotMob lagged 15–25 min on a
 // real goal) applies to cards and missed pens too; the item holds until FotMob
-// lists it or the 30-min freshness filter ages it out. The one exception is a
-// FINISHED match, whose event list is complete: an unlisted red/pen then IS a
-// contradiction. VAR is the mirror image: a disallowance claims a goal did NOT
-// stand, so a FotMob goal at that minute contradicts it, and no goal standing
-// there after the settle window is consistent with it (confirmed).
+// lists it or the 30-min freshness filter ages it out. A FINISHED match is
+// NOT an exception (F-wave P0-F): the finished snapshot lags at the whistle
+// too, so an unlisted red/pen in a finished match HOLDS as well. VAR is the
+// mirror image: a disallowance claims a goal did NOT stand, so a FotMob goal
+// at that minute — for the CLAIMED team/player (F-wave F-2) — contradicts
+// it. No goal standing there after the settle window is NOT a confirmation
+// (F-wave F-8): a VAR post needs a positive VAR trace, so absence HOLDS
+// instead of posting an invented VAR.
 function verifyHtDecide(det, sc) { // PURE: FotMob's header score AT HT must equal the claimed HT score; unknown -> hold, never post unverified
   if (!det) return { v: "unknown", why: "U1-fotmob-down" };
   const hs = +sc.hs || 0, as = +sc.as || 0;
@@ -1455,9 +1476,12 @@ function verifyHtDecide(det, sc) { // PURE: FotMob's header score AT HT must equ
   if (!finished && ltRaw !== "HT" && clock < 45) return { v: "unknown", why: "U5-ht-not-yet" }; // FotMob says the first half is not over yet — the HT claim is premature, hold for the next tick
   // HT has passed (finished, at HT without a header, or second half): rebuild
   // the HT score from first-half goal events (time <= 45, stoppage included).
+  // 2026-11-27 (F-wave P0-A): three-way fmOrient — an unresolvable
+  // orientation holds (U6-orientation-unknown), never reconstructs the
+  // HT score on flipped sides.
+  const detHomeIsScHome = fmOrient(det, sc);
+  if (detHomeIsScHome === null) return { v: "unknown", why: "U6-orientation-unknown" };
   const goals = (det?.content?.matchFacts?.events?.events || []).filter((x) => x && x.type === "Goal");
-  const detHomeK = teamKey(det?.header?.teams?.[0]?.name || "").k;
-  const detHomeIsScHome = !detHomeK || detHomeK === homeK;
   const sideK = (g) => { const fmHome = !!g.isHome; return (detHomeIsScHome ? fmHome : !fmHome) ? homeK : awayK; };
   const htH = goals.filter((g) => (+g.time || 0) <= 45 && sideK(g) === homeK).length;
   const htA = goals.filter((g) => (+g.time || 0) <= 45 && sideK(g) === awayK).length;
@@ -1474,10 +1498,20 @@ async function verifyFeedHt(env, sc, actor) { // {v, why, mid} — mirrors verif
   } catch { return { v: "unknown", why: "U1-error", mid: null }; }
 }
 function fmEvMin(x) { return (+x?.time || 0) + (+x?.overloadTime || 0); } // FotMob true minute (90 + overload 8 -> 98)
-function fmSideK2(det, sc, isHome) { // credited-side team key for a FotMob event (isHome is the credited side, as in verifyGoalDecide)
+function fmOrient(det, sc) { // FotMob header orientation (2026-11-27, F-wave P0-A): true = det home is sc home, false = det home is sc away, null = unknown (hold). Three-way — never infer from "!= home": fmFindMatch's prefix fallback (Newcastle -> Newcastle United) leaves detHomeK matching NEITHER sc key, and the old `!detHomeK || detHomeK === homeK` read that as "away", flipping every goal's side. The OTHER header team resolves the short-name case: fmFindMatch matched this fixture, so if det's away team is exactly sc's away team, det's home team is sc's home team (and vice versa). Both teams unmatched (or no header teams at all) -> null: the caller holds instead of attributing sides on a guess.
   const homeK = teamKey(sc.home).k, awayK = teamKey(sc.away).k;
-  const detHomeK = teamKey(det?.header?.teams?.[0]?.name || "").k;
-  const detHomeIsScHome = !detHomeK || detHomeK === homeK;
+  const h0 = teamKey(det?.header?.teams?.[0]?.name || "").k;
+  const h1 = teamKey(det?.header?.teams?.[1]?.name || "").k;
+  if (h0 === homeK) return true;
+  if (h0 === awayK) return false;
+  if (h1 === homeK) return false;
+  if (h1 === awayK) return true;
+  return null;
+}
+function fmSideK2(det, sc, isHome) { // credited-side team key for a FotMob event (isHome is the credited side, as in verifyGoalDecide). 2026-11-27 (F-wave P0-A): three-way fmOrient — null when the orientation is unresolvable; every caller compares against a team key, so null never matches and the item holds instead of attributing the event to the wrong side.
+  const homeK = teamKey(sc.home).k, awayK = teamKey(sc.away).k;
+  const detHomeIsScHome = fmOrient(det, sc);
+  if (detHomeIsScHome === null) return null;
   return (detHomeIsScHome ? !!isHome : !isHome) ? homeK : awayK;
 }
 function fmPlayerMatch(fmName, feedName) { // same player? full playerKey, else surname — sources spell differently ("Ali Lajami" vs "Lajami", accents)
@@ -1512,6 +1546,17 @@ function varInfo(text) { // "VARX 82' — Kaiky Pereira. ..." / "❌⚽ VAR: Goa
   if (m && m[1] !== "?") return { min: m[1], player: null };
   return null;
 }
+function fmSquadSide(det, sc, player) { // credited-side team key of the named player from the FotMob lineup (homeK/awayK), or null when the player is unnamed, the lineup is absent, or the player is in neither squad. 2026-11-27 (F-wave F-2): attributes a VAR claim's team when the feed line carries no team (varInfo parses minute + player only). Same squad scan as fmSquadHas; a surname-only collision can misattribute the side, but the player check in verifyVarDecide still gates the contradiction, and a wrong side fails safe to hold, never to a false confirm.
+  if (!player) return null;
+  const lu = det?.content?.lineup;
+  if (!lu || (!lu.homeTeam && !lu.awayTeam)) return null;
+  const homeK = teamKey(sc.home).k, awayK = teamKey(sc.away).k;
+  for (const [tm, k] of [[lu.homeTeam, homeK], [lu.awayTeam, awayK]]) {
+    if (!tm) continue;
+    for (const p of [...(tm.starters || []), ...(tm.substitutes || []), ...(tm.bench || [])]) if (p?.name && fmPlayerMatch(p.name, player)) return k;
+  }
+  return null;
+}
 function fmSquadHas(det, player) { // true/false/null (null = no lineup data to check) — is the named player in either squad? Used only as a VAR contradiction: a disallowed goal by a player who never played cannot be real
   if (!player) return null;
   const lu = det?.content?.lineup;
@@ -1531,7 +1576,7 @@ function verifyRedDecide(det, sc, min, player, team) { // PURE: FotMob must carr
   const reds = (det?.content?.matchFacts?.events?.events || []).filter((x) => x && x.type === "Card" && (x.card === "Red" || x.card === "YellowRed"));
   const hit = reds.find((r) => Math.abs(fmEvMin(r) - minN) <= 1 && fmSideK2(det, sc, r.isHome) === teamKk && (!player || fmPlayerMatch(r.player?.name || "", player)));
   if (hit) return { v: "confirmed", why: "C6-red-card" };
-  if (!!det?.header?.status?.finished) return { v: "contradicted", why: "P6-red-unlisted" }; // finished: the event list is complete — no red happened
+  if (!!det?.header?.status?.finished) return { v: "unknown", why: "U6-red-unlisted" }; // 2026-11-27 (F-wave P0-F): finished does NOT prove the list complete — FotMob's finished snapshot can predate the second half (ftAllNotLanded exists for exactly this lag), so an unlisted red HOLDS for re-check instead of dropping a real card + trust -10
   const clock = fmClock(det);
   if (clock < minN + 10) return { v: "unknown", why: "U6-red-settle" };
   return { v: "unknown", why: "U6-red-unconfirmed" }; // settle passed and still unlisted: hold (ages out at 30 min), never post unverified
@@ -1541,18 +1586,25 @@ function verifyPenDecide(det, sc, min, player, team) { // PURE: FotMob must carr
   const minN = goalMin(min);
   const teamKk = team ? teamKey(team).k : null;
   const evs = det?.content?.matchFacts?.events?.events || [];
-  const hit = evs.find((x) => x && (x.type === "MissedPenalty" || x.type === "Penalty") && Math.abs(fmEvMin(x) - minN) <= 1 && (!teamKk || fmSideK2(det, sc, x.isHome) === teamKk) && (!player || fmPlayerMatch(x.player?.name || "", player)));
+  const hit = evs.find((x) => x && x.type === "MissedPenalty" && Math.abs(fmEvMin(x) - minN) <= 1 && (!teamKk || fmSideK2(det, sc, x.isHome) === teamKk) && (!player || fmPlayerMatch(x.player?.name || "", player)));
   if (hit) return { v: "confirmed", why: "C6-pen-missed" };
-  if (player && teamKk) { // positive contradiction: the same player SCORED at that minute for that team — the penalty went in, it was not missed
-    const scored = evs.find((x) => x && x.type === "Goal" && Math.abs(fmEvMin(x) - minN) <= 1 && fmSideK2(det, sc, x.isHome) === teamKk && fmPlayerMatch(x.player?.name || "", player));
-    if (scored) return { v: "contradicted", why: "P6-pen-scored" };
-  }
-  if (!!det?.header?.status?.finished) return { v: "contradicted", why: "P6-pen-unlisted" }; // finished: the event list is complete — no missed pen happened
+  // 2026-11-27 (F-wave F-1): a SCORED penalty contradicts "missed" — a
+  // bare Penalty event, or a Goal event carrying FotMob's penalty marker
+  // (goalDescription "Penalty" / suffix "Pen"), at the minute for the
+  // team, WHOEVER took it (the old same-player rule missed a teammate's
+  // scored pen, and an unnamed claim skipped the check entirely). The
+  // same-player rule for an unmarked Goal is kept (U18). A MissedPenalty
+  // at the same minute confirms first (the hit above), so a two-penalty
+  // minute still confirms the miss.
+  const isPenGoal = (x) => x && x.type === "Goal" && (x.goalDescription === "Penalty" || x.suffix === "Pen");
+  const scored = evs.find((x) => x && Math.abs(fmEvMin(x) - minN) <= 1 && (!teamKk || fmSideK2(det, sc, x.isHome) === teamKk) && (x.type === "Penalty" || isPenGoal(x) || (player && x.type === "Goal" && fmPlayerMatch(x.player?.name || "", player))));
+  if (scored) return { v: "contradicted", why: "P6-pen-scored" };
+  if (!!det?.header?.status?.finished) return { v: "unknown", why: "U6-pen-unlisted" }; // 2026-11-27 (F-wave P0-F): finished does NOT prove the list complete — hold, never contradict on absence (same lag as P0-F red)
   const clock = fmClock(det);
   if (clock < minN + 10) return { v: "unknown", why: "U6-pen-settle" };
   return { v: "unknown", why: "U6-pen-unconfirmed" };
 }
-function verifyVarDecide(det, sc, min, player) { // PURE: a VAR goal-disallowance. FotMob shape verified live 27 Nov 2026 (match 6106310): {type:"VAR", time:46, player:{name:"Ayase Ueda"}, VAR:{decision:{key:["var_goal_cancelled","foul"], value:["Goal ruled out","foul"]}}}.
+function verifyVarDecide(det, sc, min, player, team) { // PURE: a VAR goal-disallowance. FotMob shape verified live 27 Nov 2026 (match 6106310): {type:"VAR", time:46, player:{name:"Ayase Ueda"}, VAR:{decision:{key:["var_goal_cancelled","foul"], value:["Goal ruled out","foul"]}}}. team (optional, 2026-11-27 F-wave F-2): the claimed team — the standing goal must match it (and the player, when named) before contradicting; when absent the team is derived from the named player's squad side (fmSquadSide), and an unattributed stood goal never contradicts.
   if (!det) return { v: "unknown", why: "U1-fotmob-down" };
   const minN = goalMin(min);
   const evs = det?.content?.matchFacts?.events?.events || [];
@@ -1564,12 +1616,25 @@ function verifyVarDecide(det, sc, min, player) { // PURE: a VAR goal-disallowanc
     return !player || fmPlayerMatch(x.player?.name || "", player);
   });
   if (varEv) return { v: "confirmed", why: "C6-var-goal-cancelled" };
-  const stood = evs.find((x) => x && x.type === "Goal" && Math.abs(fmEvMin(x) - minN) <= 1); // a goal stood at that minute — the disallowance claim is false
+  // 2026-11-27 (F-wave F-2): the old `stood` contradicted on ANY goal at
+  // the minute — a legitimate goal by the OTHER team (or a teammate)
+  // dropped a real VAR post. Contradict only when the standing goal is
+  // the claimed one: same credited team (fmSideK2; team param when
+  // passed, else the named player's squad side) AND same player when
+  // named. No team and no player -> the goal cannot be attributed to
+  // the claim -> never contradict on it.
+  const teamKk = team ? teamKey(team).k : (player ? fmSquadSide(det, sc, player) : null);
+  // At least one attribution dimension must be present AND match: with
+  // neither a team nor a player, the goal cannot be attributed to the
+  // claim at all, so it never contradicts (the old code contradicted
+  // here on any goal at the minute).
+  const hasTeam = !!teamKk, hasPlayer = !!player;
+  const stood = evs.find((x) => x && x.type === "Goal" && Math.abs(fmEvMin(x) - minN) <= 1 && (hasTeam || hasPlayer) && (!hasTeam || fmSideK2(det, sc, x.isHome) === teamKk) && (!hasPlayer || fmPlayerMatch(x.player?.name || "", player)));
   if (stood) return { v: "contradicted", why: "P6-var-goal-stood" };
   if (player) { const sq = fmSquadHas(det, player); if (sq === false) return { v: "contradicted", why: "P6-var-no-player" }; } // the named scorer never played in this match
   const clock = fmClock(det);
   if (clock < minN + 10 && !det?.header?.status?.finished) return { v: "unknown", why: "U6-var-settle" };
-  return { v: "confirmed", why: "C6-var-no-goal" }; // settle passed (or finished): no goal stands at that minute — consistent with a disallowed goal. Residual, documented: a wholly invented VAR (no incident at all) also passes this step; FotMob carries no positive trace of a non-event.
+  return { v: "unknown", why: "U6-var-unconfirmed" }; // 2026-11-27 (F-wave F-8 / P0-E): absence is NOT a confirmation — a wholly invented VAR (no incident at all) used to confirm here once the settle window passed, and a finished match confirmed on an empty list with NO settle at all (FotMob's finished snapshot lags at the whistle). A VAR post needs a positive VAR trace (the varEv branch above); without one the item HOLDS for re-check and ages out, never posts unverified.
 }
 async function verifyFeedRed(env, sc, ri, actor) { // {v, why, mid} — mirrors verifyFeedFt
   try {
@@ -1592,7 +1657,7 @@ async function verifyFeedVar(env, sc, vi, actor) { // {v, why, mid} — mirrors 
     const mid = await fmFindMatch(env, sc, feedLeagueKey(sc.league, actor));
     if (!mid) return { v: "unknown", why: "U1-no-match", mid: null };
     const det = await fmDetails(env, mid);
-    return { ...verifyVarDecide(det, sc, vi.min, vi.player), mid };
+    return { ...verifyVarDecide(det, sc, vi.min, vi.player, vi.team), mid }; // 2026-11-27 (F-wave F-2): vi.team is undefined today (varInfo parses minute + player only) — the param is plumbed for callers that have one, and verifyVarDecide falls back to the squad side
   } catch { return { v: "unknown", why: "U1-error", mid: null }; }
 }
 // ===== Fixture truth gate (CRB–CSC radical fix, 2026-11-26; design §5) =====
@@ -4207,7 +4272,7 @@ async function run__0(env, dry = false) {
       else if (TRUTH_HOLD_STATES.includes(tG.state)) { await guardLog(env, "truth_" + tG.state, ar, [actor, tG.why]); blockedAny = true; continue; }
       const v = truthOutage ? { v: "confirmed", why: "outage-text-only", mid: tG.fmId } : await verifyFeedGoal(env, sc0, goalMin(gt.min), gt.team, actor, gt.p); goalMid = v.mid || null; if (v.v === "confirmed" && v.mmin) goalVMin = v.mmin; if (v.v === "confirmed" && v.mscorer) goalVScorer = v.mscorer; if (v.v === "confirmed" && v.og) goalVOg = true; if (v.v === "confirmed" && v.score) goalScore = v.score; // 2026-11-21 (class 14): true minute ("90+4" -> 94), not parseInt's 90; 2026-11-27 (sports audit E1): + the verified post-goal score for the score-aware scorer keys; 2026-11-27 (Luna N-P0-2): + the claimed scorer (gt.p) so the verifier can hold a wrong name instead of posting it
       if (v.v === "contradicted") { await guardLog(env, "verify_drop_goal", ar, [actor, v.why]); if (!dry) { try { await trustDec(env, actor, TRUTH_TRUST_DEC_SCORE, "truth_score_mismatch"); } catch {} } continue; }
-      if (v.v === "unknown" && (v.why === "U3-settle" || v.why === "U4-late-unconfirmed" || v.why === "U2-clock-unknown" || v.why === "U6-score-mismatch" || v.why === "U6-score-unavailable" || v.why === "U6-scorer-mismatch")) { // 2026-11-27 (P0-3): U2-clock-unknown HOLDS like U3/U4 — a blind clock at HT (scoreless first half, FotMob shows liveTime "HT" with zero events) is exactly when a phantom 44' goal would land, and the truth gate cannot save it (the fixture IS live). Only U1 (FotMob down / no match — unreachable post-gate, the truth gate already resolved the same match) still fails open, plus the total-outage fail-open above. 2026-11-27 (Luna N-P0-1/N-P0-2): the new U6 score/scorer holds join the same 25-min hold — a goal whose FotMob event disagrees on the scoring-team count or the scorer is held for re-check, never posted on the mismatch.
+      if (v.v === "unknown" && (v.why === "U3-settle" || v.why === "U4-late-unconfirmed" || v.why === "U2-clock-unknown" || v.why === "U6-score-mismatch" || v.why === "U6-score-unavailable" || v.why === "U6-scorer-mismatch" || v.why === "U6-orientation-unknown")) { // 2026-11-27 (P0-3): U2-clock-unknown HOLDS like U3/U4 — a blind clock at HT (scoreless first half, FotMob shows liveTime "HT" with zero events) is exactly when a phantom 44' goal would land, and the truth gate cannot save it (the fixture IS live). Only U1 (FotMob down / no match — unreachable post-gate, the truth gate already resolved the same match) still fails open, plus the total-outage fail-open above. 2026-11-27 (Luna N-P0-1/N-P0-2): the new U6 score/scorer holds join the same 25-min hold — a goal whose FotMob event disagrees on the scoring-team count or the scorer is held for re-check, never posted on the mismatch. 2026-11-27 (F-wave P0-A): U6-orientation-unknown joins them — without this the orientation hold would FAIL OPEN and post the goal unverified.
         const holdK = "hold:" + actor + ":" + (await sha16(evKey("goal", ar)));
         const firstSeen = parseInt((await env.STATE.get(holdK)) || "0") || Date.now();
         if (!((await env.STATE.get(holdK)) || "")) { try { await env.STATE.put(holdK, String(firstSeen), { expirationTtl: 2100 }); } catch {} }
@@ -4498,8 +4563,9 @@ async function run__0(env, dry = false) {
           // gate above only proves the fixture is live/finished. HT: FotMob's
           // header score at HT must equal the claimed score. Red: FotMob must
           // carry a red-card event at minute ±1 for the named player/team.
-          // VAR: FotMob must carry a goal-cancelled VAR event, or no goal at
-          // all stood at that minute after the settle window. Missed pen:
+          // VAR: FotMob must carry a goal-cancelled VAR event (F-wave F-8:
+          // no goal standing at that minute after the settle window HOLDS,
+          // it no longer confirms an invented VAR). Missed pen:
           // FotMob must carry a MissedPenalty event at minute ±1. Unknown
           // HOLDS (blockedAny, re-check next tick); contradicted DROPS +
           // trust −10 like a score mismatch; confirmed bumps trust like a

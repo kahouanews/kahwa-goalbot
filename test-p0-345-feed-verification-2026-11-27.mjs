@@ -125,20 +125,23 @@ console.log("== U. unit deciders ==");
   check("U10 red 50' absent, clock 55' (inside settle) -> unknown U6-red-settle", verifyRedDecide(LIVE55_DET, { ...CRB, hs: "1", as: "0" }, 50, "A. Player", "CR Belouizdad").why === "U6-red-settle", JSON.stringify(verifyRedDecide(LIVE55_DET, { ...CRB, hs: "1", as: "0" }, 50, "A. Player", "CR Belouizdad")));
   check("U11 red 50' absent, clock 65' (settle passed) -> unknown U6-red-unconfirmed (hold, never contradict on absence)", verifyRedDecide(LIVE65_DET, { ...CRB, hs: "1", as: "0" }, 50, "A. Player", "CR Belouizdad").why === "U6-red-unconfirmed", JSON.stringify(verifyRedDecide(LIVE65_DET, { ...CRB, hs: "1", as: "0" }, 50, "A. Player", "CR Belouizdad")));
   check("U12 second-yellow red (Card YellowRed) -> confirmed", verifyRedDecide(det({ cancelled: false, started: true, finished: false, ongoing: true, liveTime: { short: "55'" } }, [{ name: "MC Alger", score: 1 }, { name: "JS Kabylie", score: 0 }], [{ type: "Card", time: 50, overloadTime: 0, isHome: true, card: "YellowRed", player: { name: "E. Player" } }]), { ...MCA, hs: "1", as: "0" }, 50, "E. Player", "MC Alger").v === "confirmed");
-  check("U13 red absent in a FINISHED match -> contradicted P6-red-unlisted (list complete)", verifyRedDecide(FT11_DET, { ...CRB, hs: "1", as: "1" }, 50, "A. Player", "CR Belouizdad").why === "P6-red-unlisted");
+  // 2026-11-27 (F-wave P0-F): a FINISHED match's event list is NOT proven complete (FotMob's finished snapshot lags at the whistle) — an unlisted red HOLDS for re-check instead of dropping a real card + trust -10.
+  check("U13 red absent in a FINISHED match -> unknown U6-red-unlisted (hold, list may lag)", verifyRedDecide(FT11_DET, { ...CRB, hs: "1", as: "1" }, 50, "A. Player", "CR Belouizdad").why === "U6-red-unlisted", JSON.stringify(verifyRedDecide(FT11_DET, { ...CRB, hs: "1", as: "1" }, 50, "A. Player", "CR Belouizdad")));
   check("U14 red for the WRONG team at the same minute -> not confirmed", verifyRedDecide(RED50_DET, { ...MCA, hs: "1", as: "0" }, 50, "E. Player", "JS Kabylie").v === "unknown");
   check("U15 redInfo parses the actor line", JSON.stringify(redInfo("🟥 Red Card 50' — A. Player (CR Belouizdad). CR Belouizdad 1–0 CS Constantine. Ligue 1")) === JSON.stringify({ min: "50", player: "A. Player", team: "CR Belouizdad" }), JSON.stringify(redInfo("🟥 Red Card 50' — A. Player (CR Belouizdad). CR Belouizdad 1–0 CS Constantine. Ligue 1")));
   // P0-5 pen decider
   check("U16 missed pen 50' listed (MissedPenalty) -> confirmed C6-pen-missed", verifyPenDecide(PEN50_DET, { ...MCA, hs: "0", as: "0" }, 50, "E. Player", "MC Alger").v === "confirmed");
   check("U17 missed pen 50' absent, clock 55' -> unknown U6-pen-settle (hold)", verifyPenDecide(LIVE55_DET, { ...CRB, hs: "1", as: "0" }, 50, "A. Player", "CR Belouizdad").why === "U6-pen-settle", JSON.stringify(verifyPenDecide(LIVE55_DET, { ...CRB, hs: "1", as: "0" }, 50, "A. Player", "CR Belouizdad")));
   check("U18 same player SCORED at 50' -> contradicted P6-pen-scored (it went in)", verifyPenDecide(det({ cancelled: false, started: true, finished: false, ongoing: true, liveTime: { short: "55'" } }, [{ name: "CR Belouizdad", score: 1 }, { name: "CS Constantine", score: 0 }], [goalEv(50, "A. Player", true, { goalDescription: "Penalty" })]), { ...CRB, hs: "1", as: "0" }, 50, "A. Player", "CR Belouizdad").why === "P6-pen-scored");
-  check("U19 pen absent in a FINISHED match -> contradicted P6-pen-unlisted", verifyPenDecide(FT11_DET, { ...CRB, hs: "1", as: "1" }, 50, "A. Player", "CR Belouizdad").why === "P6-pen-unlisted");
+  // 2026-11-27 (F-wave P0-F): same as U13 — a finished pen unlisted HOLDS (U6-pen-unlisted), never contradicts on a possibly-lagging list.
+  check("U19 pen absent in a FINISHED match -> unknown U6-pen-unlisted (hold, list may lag)", verifyPenDecide(FT11_DET, { ...CRB, hs: "1", as: "1" }, 50, "A. Player", "CR Belouizdad").why === "U6-pen-unlisted", JSON.stringify(verifyPenDecide(FT11_DET, { ...CRB, hs: "1", as: "1" }, 50, "A. Player", "CR Belouizdad")));
   check("U20 penInfo parses the named form", JSON.stringify(penInfo("PENALTY MISSED! 50' — A. Player's penalty is missed for CR Belouizdad. CR Belouizdad 0–0 CS Constantine. Ligue 1")) === JSON.stringify({ min: "50", player: "A. Player", team: "CR Belouizdad" }), JSON.stringify(penInfo("PENALTY MISSED! 50' — A. Player's penalty is missed for CR Belouizdad. CR Belouizdad 0–0 CS Constantine. Ligue 1")));
   check("U21 penInfo parses the unnamed form (minute-only)", JSON.stringify(penInfo("PENALTY MISSED! 67' — penalty is missed. Egypt 0–0 Morocco. Friendlies")) === JSON.stringify({ min: "67", player: null, team: null }), JSON.stringify(penInfo("PENALTY MISSED! 67' — penalty is missed. Egypt 0–0 Morocco. Friendlies")));
   // P0-5 VAR decider
   check("U22 VAR goal-cancelled 32' listed -> confirmed C6-var-goal-cancelled", verifyVarDecide(VAR32_DET, { ...MCA, hs: "0", as: "0" }, 32, "E. Player").v === "confirmed");
   check("U23 a goal STOOD at 32' -> contradicted P6-var-goal-stood", verifyVarDecide(VAR_STOOD_DET, { ...CRB, hs: "1", as: "0" }, 32, "A. Player").why === "P6-var-goal-stood");
-  check("U24 no goal at 32', clock 55' (settle passed) -> confirmed C6-var-no-goal", verifyVarDecide(NO_GOAL32_DET, { ...CRB, hs: "0", as: "0" }, 32, "B. Player").why === "C6-var-no-goal", JSON.stringify(verifyVarDecide(NO_GOAL32_DET, { ...CRB, hs: "0", as: "0" }, 32, "B. Player")));
+  // 2026-11-27 (F-wave F-8): absence is NOT a confirmation — a wholly invented VAR used to confirm here (C6-var-no-goal). A VAR post needs a positive VAR trace; without one the item HOLDS (U6-var-unconfirmed) and ages out, never posts unverified.
+  check("U24 no goal at 32', clock 55' (settle passed) -> unknown U6-var-unconfirmed (hold, no VAR trace)", verifyVarDecide(NO_GOAL32_DET, { ...CRB, hs: "0", as: "0" }, 32, "B. Player").why === "U6-var-unconfirmed", JSON.stringify(verifyVarDecide(NO_GOAL32_DET, { ...CRB, hs: "0", as: "0" }, 32, "B. Player")));
   check("U25 no goal at 32', clock 35' (settle) -> unknown U6-var-settle", verifyVarDecide(det({ cancelled: false, started: true, finished: false, ongoing: true, liveTime: { short: "35'" } }, [{ name: "CR Belouizdad", score: 0 }, { name: "CS Constantine", score: 0 }], []), { ...CRB, hs: "0", as: "0" }, 32, "A. Player").why === "U6-var-settle");
   check("U26 named scorer absent from both squads -> contradicted P6-var-no-player", verifyVarDecide(det({ cancelled: false, started: true, finished: false, ongoing: true, liveTime: { short: "55'" } }, [{ name: "CR Belouizdad", score: 0 }, { name: "CS Constantine", score: 0 }], [], { homeTeam: { starters: [{ name: "X. One" }], substitutes: [] }, awayTeam: { starters: [{ name: "Y. Two" }], substitutes: [] } }), { ...CRB, hs: "0", as: "0" }, 32, "A. Player").why === "P6-var-no-player");
   check("U27 varInfo parses VARX", JSON.stringify(varInfo("VARX 32' — A. Player. CR Belouizdad 1–0 CS Constantine. Ligue 1")) === JSON.stringify({ min: "32", player: "A. Player" }), JSON.stringify(varInfo("VARX 32' — A. Player. CR Belouizdad 1–0 CS Constantine. Ligue 1")));
@@ -360,18 +363,24 @@ const GOAL30_CSC = "GOAL! 30' — B. Player scores for CS Constantine. CR Beloui
   check("E2b real VAR text is the disallowance (❌)", (posted[mark0] || "").startsWith("❌"), (posted[mark0] || "").slice(0, 60));
 }
 {
-  // E3 (P0-5 VAR settle control): no VAR event in FotMob, but no goal stood at
-  // 32' either and the clock (55') is past the settle window -> consistent
-  // with a disallowance, posts (C6-var-no-goal). A wholly invented VAR (no
-  // incident at all) also passes this step — documented residual, see the
-  // verifyVarDecide comment: FotMob carries no positive trace of a non-event.
+  // E3 (F-wave F-8 — behaviour changed from P0-5): no VAR event in FotMob,
+  // no goal stood at 32', clock (55') past the settle window. The old
+  // C6-var-no-goal CONFIRMED this and posted — an invented VAR with no
+  // incident at all passed the same step. Now the item HOLDS
+  // (verify_hold_var, U6-var-unconfirmed): a VAR post needs a positive
+  // VAR trace, and the HWM does NOT advance, so the next tick re-checks
+  // it while fresh.
   currentDet = NO_GOAL32_DET;
   feedPosts = [{ uri: "e3", at: iso(5), text: "VARX 32' — B. Player. CR Belouizdad 0–0 CS Constantine. Ligue 1" }];
   const env = makeEnv(BASE_ENV);
-  await env.STATE.put("last:algeria.goalbot.dev", iso(10));
+  const seededLast = iso(10);
+  await env.STATE.put("last:algeria.goalbot.dev", seededLast);
   const mark0 = posted.length;
   await runFeed(env, false);
-  check("E3 VAR 32', no goal stood, settle passed: posted (C6-var-no-goal)", posted.length - mark0 === 1, JSON.stringify(posted.slice(mark0).map((t) => t.slice(0, 60))));
+  check("E3 VAR 32', no goal stood, settle passed: NOT posted (holds U6-var-unconfirmed)", posted.length === mark0, JSON.stringify(posted.slice(mark0).map((t) => t.slice(0, 60))));
+  const g = await readGuardLog();
+  check("E3b guard log records verify_hold_var U6-var-unconfirmed", g.some((x) => x.what === "verify_hold_var" && String(x.issues || []).includes("U6-var-unconfirmed")), JSON.stringify(g.map((x) => [x.what, x.issues]).slice(-6)));
+  check("E3c high-water mark did NOT advance", (await env.STATE.get("last:algeria.goalbot.dev")) === seededLast, "mark=" + JSON.stringify(await env.STATE.get("last:algeria.goalbot.dev")) + " seeded=" + seededLast);
 }
 
 // ---------- (G) Source-level: the wiring is present ----------
