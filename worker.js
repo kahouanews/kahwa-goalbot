@@ -6041,7 +6041,8 @@ async function kickoffTick(env, dry = false) { // poll today's popular matches, 
       if (!claimed) { await capUndo(env); out.push({ ...base, skip: "dup" }); continue; } // two isolates racing the same flip: the atomic DO claim lets exactly one through
       let res = null;
       try { res = await koPublish(env, ar, image, top, e, "ko", "detector"); } catch { res = null; }
-      if (!res || res.via === "guard_block" || res.via === "dup_block" || res.via === "quota_skip" || res.via === "make_cap" || res.via === "make_failed" || res.via === "ap_failed") { await capUndo(env); out.push({ ...base, skip: res ? res.via : "publish_fail" }); continue; }
+      // 2026-11-27 P0-9: "budget" (subrequest budget exhausted — nothing went out) is a publish FAILURE, not a post. The old list omitted it, so a budget-exhausted KO was recorded posted:true with all four KO claims held and no retry possible. Release the four claims (same pattern as the feed path :3892 / mcPublish :6983); the ko:<date>:<id> state stays "in", so the next tick re-fires via rescue_no_ko. Other failure vias keep today's behaviour (P1-19 covers the general release).
+      if (!res || res.via === "guard_block" || res.via === "dup_block" || res.via === "quota_skip" || res.via === "make_cap" || res.via === "make_failed" || res.via === "ap_failed" || res.via === "budget") { await capUndo(env); if (res && res.via === "budget") { await unclaim(env, "ev:" + (await sha16(evKey("ko", ar)))); await unclaim(env, koSharedKey(e.home, e.away, ymd(new Date(e.date)))); if (detFm) await unclaim(env, koFmKey(ymd(new Date(e.date)), detFm)); await unclaim(env, "ko:fire:" + ymd(new Date(e.date)) + ":" + e.id); } out.push({ ...base, skip: res ? res.via : "publish_fail" }); continue; }
       if (res.via === "make_accepted" || res.via === "ap_accepted") { out.push({ ...base, posted: false, via: res.via, message: ar, image }); continue; } // webhook accepted (2xx only), Facebook delivery NOT verified — honest record, not posted; no foRecord (the failover must not re-post a handed-off KO); the KO claims stay held so it cannot re-fire
       if (!dry) await foRecord(env, { uri: "espn:" + e.id, actor: "espn", kind: "ko", eventTime: e.date, message: ar.split("\n")[0], full: ar, image, seenAt: new Date().toISOString() }); // failover: same record run__0 keeps for feed KOs
       out.push({ ...base, posted: true, via: res.via, message: ar, image });
@@ -6220,7 +6221,8 @@ async function nbaPost(env, caption, kind, card, evId, dry) { // publish via the
   if (dry) return { posted: false, dry: true, image, caption };
   let res = null;
   try { res = await koPublish(env, caption, image, false, { id: evId || "nba" }); } catch { res = null; }
-  if (!res || res.via === "guard_block" || res.via === "dup_block" || res.via === "quota_skip" || res.via === "make_cap" || res.via === "make_failed" || res.via === "ap_failed") return { posted: false, via: res ? res.via : "publish_fail", image };
+  // 2026-11-27 P0-9: "budget" (subrequest budget exhausted — nothing went out) is a publish FAILURE, not a post. The old list omitted it, so a budget-exhausted NBA post was recorded posted:true and the nba:summary / nba:ft: claim stayed held with no retry. Callers already unclaim on !r.posted.
+  if (!res || res.via === "guard_block" || res.via === "dup_block" || res.via === "quota_skip" || res.via === "make_cap" || res.via === "make_failed" || res.via === "ap_failed" || res.via === "budget") return { posted: false, via: res ? res.via : "publish_fail", image };
   return { posted: true, via: res.via, image };
 }
 async function nbaSummaryTick(env, opts = {}) { // 09:00 CET summary (08:00 UTC slot): the US night that just ended (US date = CET date - 1 at 09:00 CET = UTC date - 1). 0 finished games -> no post. Games already posted per-game (nba:ft:<id>) are skipped. Regular + Round 1 only.
