@@ -10,7 +10,7 @@ const ACTORS = [
   "uefa.goalbot.dev", "conmebol.goalbot.dev", "afc.goalbot.dev", "concacaf.goalbot.dev", "worldcup.goalbot.dev",
 ];
 const GOALS_ONLY = true; // user wants goals + kickoff + full time only (2026-10-25)
-const env_kickoff = true; // kickoffs off to save the daily cap
+const env_kickoff = true; // kickoffs ON (TOP matches only — see the volume-rules comment; the daily cap still applies)
 const MAX_AGE_MS = 30 * 60 * 1000; // ignore events older than 30 min (raised 2026-11-14 from 15: busy-day ticks reach late actors after 15 min; dedupe still blocks re-posts)
 const FEED_KO_MAX_AGE_MS = 90 * 60 * 1000; // P1-16 (audit 2026-11-27): feed-only event classes (cup KOs — kickoffTick never sees cup leagues) get the 90-min recovery window, the playoff-KO precedent (PLAYOFF_KO_MAX_AGE_MS). Goals/FT/HT/reds still age out at 30 min (enforced by the in-loop gate in run__0), so the longer window can never post a stale goal unverified.
 const GOAL_LATE_SLA_MIN = 5; // (2026-11-24, Felix 52'): a goal posting more than 5 min after its minute is LATE — a defect even when it posts. Logged as goal_late_post on both paths; the SLA is a reporting line, never a reason to drop a real goal.
@@ -408,7 +408,20 @@ async function guardFlush(env) {
     const L = JSON.parse((await env.STATE.get("guard:log")) || "[]");
     L.unshift(...lines);
     await env.STATE.putBatched("guard:log", JSON.stringify(L.slice(0, 100)));
-  } catch { GUARD_BUF.unshift(...lines.slice(0, 50)); } // get/queue failed before any durable write: re-queue (cap 50, same as guardLog) so the next tick's flush retries instead of losing the batch. putBatched itself only queues — the durable write is flushBatched (Fix 1b).
+  } catch {
+    // 2026-11-27 (F-wave P2-T): the lines beyond the 50-row re-queue cap
+    // used to vanish uncounted — count them in GUARD_OVERFLOW_N with a
+    // guard_overflow marker (same convention as guardLog's P2-36 cap) so
+    // the loss is visible instead of silent.
+    const dropped = lines.length - 50;
+    GUARD_BUF.unshift(...lines.slice(0, 50));
+    if (dropped > 0) {
+      GUARD_OVERFLOW_N += dropped;
+      const m = GUARD_BUF.find((l) => l.what === "guard_overflow");
+      if (m) m.text = `guard log overflow — ${GUARD_OVERFLOW_N} oldest line(s) dropped (buffer cap 50)`;
+      else GUARD_BUF.push({ t: new Date().toISOString(), what: "guard_overflow", issues: ["guard"], text: `guard log overflow — ${GUARD_OVERFLOW_N} oldest line(s) dropped (buffer cap 50)` });
+    }
+  } // get/queue failed before any durable write: re-queue (cap 50, same as guardLog) so the next tick's flush retries instead of losing the batch. putBatched itself only queues — the durable write is flushBatched (Fix 1b).
 }
 async function guardLog(env, what, text, issues) { // never throws; buffered, flushed by kvFlush (one get + one putBatched per invocation, not per call)
   try {
@@ -824,7 +837,7 @@ function parseScore(text) {
   if (!m) return null;
   const before = text.slice(0, m.index).trimEnd();
   const cut = Math.max(lastSentDot(before), before.lastIndexOf("— "));
-  const home = before.slice(cut + 2).trim();
+  const home = cut < 0 ? before.trim() : before.slice(cut + 2).trim(); // 2026-11-27 (F-wave P2-N): both -1 (text begins directly with the home team) used to slice(1) and eat the first character ("Barcelona" -> "arcelona")
   let after = text.slice(m.index + m[0].length).trimStart();
   const dot = sentDot(after);
   if (dot < 0) return null;
@@ -864,7 +877,7 @@ function scorersBlock(texts, sc, posted) {
     const s2 = parseScore(line.replace(/\s\((?!agg)[^)]*\)/g, "")); if (!s2 || teamKey(s2.home).k !== teamKey(sc.home).k || teamKey(s2.away).k !== teamKey(sc.away).k) continue; // 2026-11-15: teamKey compare — "Bosnia-Herzegovina" vs "Bosnia and Herzegovina" are the same team
     byGoal.set(`${g.min}|${teamKey(g.team).k}|${playerKey(g.p || "")}`, g);
   }
-  const goals = [...byGoal.values()].filter((g) => g).sort((a, b) => eval(a.min) - eval(b.min));
+  const goals = [...byGoal.values()].filter((g) => g).sort((a, b) => goalMin(a.min) - goalMin(b.min)); // 2026-11-27 (F-wave P2-O): eval("+") / eval("90+") threw SyntaxError inside the comparator and took the FT post with it — goalMin() is what every other site uses
   if (!goals.length || goals.length !== +sc.hs + +sc.as) return ""; // never publish an incomplete or wrong list
   applyPostedMinutes(goals, posted); // 2026-11-23 (item 1): posted minutes beat feed minutes
   const per = {};
@@ -1041,8 +1054,14 @@ function fmStatsFrom(det, kind) { // same shape as espnStatsFor {home, away} wit
   const P = det?.content?.stats?.Periods || {};
   const finished = !!det?.header?.status?.finished;
   const wantAll = kind === "ft" || finished;
-  const per = wantAll ? P.All : (P.FirstHalf ?? P.All);
-  const period = wantAll ? "All" : (P.FirstHalf ? "FirstHalf" : "All");
+  // 2026-11-27 (F-wave P2-Q): a LIVE second-half read (kind !== "ft", not
+  // finished, clock past 45') must read Periods.All — FirstHalf is the HT
+  // snapshot only, and a 78' goal card would otherwise show HT numbers as
+  // current. HT keeps FirstHalf (verifyFtStats requires it for kind "ht");
+  // FT and finished already read All above.
+  const live2H = kind !== "ft" && kind !== "ht" && !finished && fmClock(det) > 45;
+  const per = (wantAll || live2H) ? P.All : (P.FirstHalf ?? P.All);
+  const period = (wantAll || live2H) ? "All" : (P.FirstHalf ? "FirstHalf" : "All");
   if (!per) return null;
   const items = (per.stats || []).flatMap((g) => g.stats || []);
   const find = (k) => items.find((x) => x && x.key === k && Array.isArray(x.stats) && typeof x.stats[0] === "number" && typeof x.stats[1] === "number");
@@ -1140,7 +1159,7 @@ async function fmFindMatch(env, sc, wantKey = "") { // FotMob match id for a par
         if (wantKey && fmLgKey(lg.name || "", lg.ccode) !== wantKey) continue;
         for (const m of (lg.matches || [])) {
           const mh = teamKey(m.home?.name || "").k, ma = teamKey(m.away?.name || "").k;
-          if ((pref(mh, hk) && pref(ma, ak)) || (pref(mh, ak) && pref(ma, hk))) cands.push(m.id);
+          if ((pref(mh, hk) && pref(ma, ak)) || (pref(mh, ak) && pref(ma, hk))) { if (!cands.includes(m.id)) cands.push(m.id); } // 2026-11-27 (F-wave P2-M): one fixture in both day bundles pushed the same id twice -> cands.length === 2 -> null -> goal/FT held then aged out
         }
       }
     }
@@ -1167,7 +1186,14 @@ function fmClock(det) { // current match minute: liveTime short, else latest eve
 // re-rendered as an own goal ("هدف عكسي … يسجل خطأ في مرماه"); team + minute are kept from the line
 // goalVMin already corrected. No-op when the name matches and the OG-ness agrees.
 function goalScorerRewrite(ar, card, gt, mscorer, isOg) {
-  if (!ar || !gt || !gt.p || !mscorer) return ar;
+  if (!ar || !gt) return ar;
+  if (!gt.p || !mscorer) {
+    // 2026-11-27 (F-wave P1-H): a verified OG with no player name kept the
+    // actor's wrong wording — the caption cannot be re-rendered without a
+    // name, but the card still carries the verified OG-ness.
+    if (card && card.goal && typeof isOg === "boolean") card.goal.own = isOg;
+    return ar;
+  }
   const sameName = playerKey(mscorer) === playerKey(gt.p);
   const actorOg = !!gt.og;
   if (sameName && !!isOg === actorOg) return ar;
@@ -1197,12 +1223,34 @@ function goalScorerRewrite(ar, card, gt, mscorer, isOg) {
       }
       return lines.join("\n");
     }
-    // Unparseable first line: fall through to a plain name swap (never drop the post).
+    // Unparseable first line: fall through to a plain name swap (never drop the post) — the card still gets the verified OG-ness below.
+  }
+  if (!isOg && actorOg) {
+    // 2026-11-27 (F-wave P1-H): INVERSE direction — the actor posted an own
+    // goal, FotMob/ESPN confirm a normal goal by the same player. The old
+    // code had no branch here: only swapName ran (a no-op for the same name),
+    // so the caption published verbatim "هدف عكسي" for a legitimate goal and
+    // card.goal.own stayed true. Re-render as a normal goal.
+    const mO = lines[0].match(/^⚽ هدف عكسي! .+? يسجل خطأ في مرماه لصالح (.+?) في الدقيقة (\d+(?:\+\d+)?)/)
+      || lines[0].match(/^⚽ هدف عكسي! هدف عكسي لصالح (.+?) في الدقيقة (\d+(?:\+\d+)?)/);
+    if (mO) {
+      lines[0] = `⚽ هدف! ${verifiedAr} يسجل لـ${mO[1]} في الدقيقة ${mO[2]}`;
+      if (card) {
+        if (card.goal) { card.goal.player = verifiedAr; card.goal.own = false; }
+        if (typeof card.sub === "string") card.sub = `${verifiedAr} (${mO[1]}) في الدقيقة ${mO[2]}`;
+      }
+      return lines.join("\n");
+    }
+    // Unparseable first line: fall through to a plain name swap (never drop the post) — the card still gets the verified OG-ness below.
   }
   lines[0] = swapName(lines[0]);
   if (card) {
     if (card.goal && typeof card.goal.player === "string") card.goal.player = swapName(card.goal.player);
     if (typeof card.sub === "string") card.sub = swapName(card.sub);
+    // 2026-11-27 (F-wave P1-H): the verified OG-ness is authoritative in
+    // BOTH directions — the fall-through (unparseable first line) used to
+    // leave card.goal.own at the actor's value.
+    if (card.goal && typeof isOg === "boolean") card.goal.own = isOg;
   }
   return lines.join("\n");
 }
@@ -4703,7 +4751,7 @@ async function run__0(env, dry = false) {
         const okb = await bufferPost(env, ar, image);
         if (okb === true && storyable) STORY_AFTER.push({ kind, text: ar.split("\n")[0], card: image });
         if (okb === true) { try { const psc = parseScore(ar); await postFixtureRecord(env, { fmId: kind === "goal" ? goalMid : kind === "ft" ? ftMid : kind === "ht" ? htMid : kind === "ko" ? koMid : null, home: (card && card.homeEn) || (psc && psc.home) || "", away: (card && card.awayEn) || (psc && psc.away) || "", day: ymd(new Date(p.indexedAt)), league: (card && card.lgEn) || (psc && psc.league) || "", kind, score: psc ? psc.hs + "-" + psc.as : "", postId: "", actor, via: "feed" }); } catch {} } // DESIGN §7.1: every published post gets a posted-fixture row (the phantom audit's input)
-        if (okb) { if (okb !== true) { await capUndo(env); if (evK) await unclaim(env, evK); await unclaimAll(env, evgK); if (skK) await unclaim(env, skK); if (skFmK) await unclaim(env, skFmK); if (okb === "quota_skip" || okb === "budget") blockedAny = true; } else { if ((kind === "ht" && !htMid) || (kind === "ft" && !ftMid)) { try { await guardLog(env, kind + "_text_key_only", ar, [actor, "no-fm-id"]); } catch {} } if (kind === "goal") { await feedGoalMark(env, goalMid, goalSc, goalGtV, goalScore); if (postAgeMin > GOAL_LATE_SLA_MIN + 3) await guardLog(env, "goal_late_post", ar, [actor, "age_min=" + Math.round(postAgeMin)]); } } continue; } // 2026-11-17 v78: release the shared KO key too; guard_block / dup_block / quota_skip: nothing went out; release the ev claim so a later retry can post. 2026-11-22: "budget" (subrequest limit) must ALSO hold the high-water mark — without it the next tick never re-fetches the item and the goal is swallowed (Bellingham 66').
+        if (okb) { if (okb !== true) { await capUndo(env); if (evK) await unclaim(env, evK); await unclaimAll(env, evgK); if (skK) await unclaim(env, skK); if (skFmK) await unclaim(env, skFmK); if (okb === "quota_skip" || okb === "budget" || okb === "guard_block") blockedAny = true; } else { if ((kind === "ht" && !htMid) || (kind === "ft" && !ftMid)) { try { await guardLog(env, kind + "_text_key_only", ar, [actor, "no-fm-id"]); } catch {} } if (kind === "goal") { await feedGoalMark(env, goalMid, goalSc, goalGtV, goalScore); if (postAgeMin > GOAL_LATE_SLA_MIN + 3) await guardLog(env, "goal_late_post", ar, [actor, "age_min=" + Math.round(postAgeMin)]); } } continue; } // 2026-11-17 v78: release the shared KO key too; guard_block / dup_block / quota_skip: nothing went out; release the ev claim so a later retry can post. 2026-11-22: "budget" (subrequest limit) must ALSO hold the high-water mark — without it the next tick never re-fetches the item and the goal is swallowed (Bellingham 66'). 2026-11-27 (F-wave P1-K): guard_block holds the mark too — the same swallow, via the guard instead of the budget.
         const mon = "count:" + new Date().toISOString().slice(0, 7);
         const n = parseInt((await env.STATE.get(mon)) || "0");
         const apk = "apcount:" + new Date().toISOString().slice(0, 7);
