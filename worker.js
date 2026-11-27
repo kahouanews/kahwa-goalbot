@@ -421,6 +421,15 @@ async function guardLog(env, what, text, issues) { // never throws; buffered, fl
     }
   } catch {}
 }
+function guardBufRestore(lines) { // N-P1-13 (Luna 2026-11-27): failed guard lines go back to the cross-invocation GUARD_BUF instead of dying at tick end. Input is newest-first, as stored in guard:log; lines are re-queued oldest-first so the 50-line cap drops the oldest, never the newest. Same countable overflow marker as guardLog.
+  try {
+    const arr = (lines || []).filter((L) => L && typeof L === "object");
+    for (let i = arr.length - 1; i >= 0; i--) {
+      GUARD_BUF.push(arr[i]);
+      if (GUARD_BUF.length > 50) { GUARD_BUF.shift(); GUARD_OVERFLOW_N++; const m = GUARD_BUF.find((l) => l.what === "guard_overflow"); if (m) m.text = `guard log overflow — ${GUARD_OVERFLOW_N} oldest line(s) dropped (buffer cap 50)`; else GUARD_BUF.push({ t: new Date().toISOString(), what: "guard_overflow", issues: ["guard"], text: `guard log overflow — ${GUARD_OVERFLOW_N} oldest line(s) dropped (buffer cap 50)` }); }
+    }
+  } catch {}
+}
 
 // ===== D1 AS PRIMARY STATE STORE (2026-11-26, PR d1-primary) =====
 // Design (sections/migration.md + characteristics.md + limits.md):
@@ -490,7 +499,7 @@ async function d1ClaimMany(env, items) { // same atomic claim for N keys; ≤20 
   }
   return out;
 }
-async function d1Unclaim(env, key) { try { await d1Run(env, "DELETE FROM claims WHERE key = ?", [key]); } catch {} } // best-effort release (mirrors the DO release in unclaim)
+async function d1Unclaim(env, key) { try { await d1Run(env, "DELETE FROM claims WHERE key = ?", [key]); } catch {} try { await d1CancelFallbacks(env, key); } catch {} } // best-effort release (mirrors the DO release in unclaim). N-P1-2/N-P1-3: also cancel any queued d1:fb replay marker and pending DO-mirror retry for the key, so a released claim can never be resurrected by a later reconcile.
 // P0-2 (2026-11-27, goalbot deep audit): /unblock used to release ONLY the
 // claims row (via d1Unclaim above) — but truthBlockWrite writes the block to
 // the blocked_fixtures table first and isBlocked reads D1 first, so a cleared
@@ -560,7 +569,7 @@ async function d1RoundPut(env, comp, zone, roundNo, kind, sig, settledAt, ttlSec
 }
 async function d1RoundPutSafe(env, comp, suf, roundNo, kind, sig, settledAt) { // never throws; a D1 failure logs d1_fallback and the DO/KV write (done by the caller) is the emergency store
   if (!d1On(env)) return;
-  try { await d1RoundPut(env, comp, (suf || "").replace(/^:/, ""), roundNo, kind, sig, settledAt); } catch (e) { try { await guardLog(env, "d1_fallback", "round_put " + comp + " r" + roundNo, ["d1"]); } catch {} }
+  try { await d1RoundPut(env, comp, (suf || "").replace(/^:/, ""), roundNo, kind, sig, settledAt); } catch (e) { try { await guardLog(env, "d1_fallback", "round_put " + comp + " r" + roundNo, ["d1"]); } catch {} try { await d1FbRemove(env, `st:${kind === "snap" ? "snap" : "round"}:${comp}${suf || ""}${kind === "snap" ? "" : ":" + roundNo}`); await d1FbAdd(env, { k: `st:${kind === "snap" ? "snap" : "round"}:${comp}${suf || ""}${kind === "snap" ? "" : ":" + roundNo}`, v: JSON.stringify({ comp, zone: (suf || "").replace(/^:/, ""), roundNo, kind, sig: sig || null, settledAt: settledAt || null }), exp: Date.now() + Math.max(60, (kind === "snap" ? 604800 : 2592000)) * 1000, fb: "round" }); } catch {} } // N-P1-7 (Luna 2026-11-27): a failed D1 round/snap write is now queued for the reconciler like claims (the old code only logged d1_fallback, so the write was never replayed). Remove-then-add so a newer snap payload replaces a stale one for the same key.
 }
 async function d1SnapGet(env, comp, suf, roundNo) { // {rnd, sig, t} or null; never throws
   if (!d1On(env)) return null;
@@ -572,6 +581,9 @@ async function d1RoundPosted(env, comp, suf, roundNo) { // true = round already 
     let d1err = false;
     try { if (await d1RoundGet(env, comp, zone, roundNo, "round")) return true; } catch { d1err = true; }
     try { if (await env.STATE.get(rk)) return true; } catch (e) { if (d1err) { try { await guardLog(env, "d1_read_fail", "round_posts " + comp + " r" + roundNo + " skipped=1", ["d1"]); } catch {} return true; } }
+    if (d1err) { // N-P1-7 (Luna 2026-11-27): D1 missed AND the KV mirror is absent — the KV mirror write may have failed too, so "absent" is not proof the round is unposted. A queued round fallback entry IS proof it posted; an unreadable fallback list is unknown, not "not posted" — fail closed either way. (Read the list directly, not via d1FbList — that helper swallows read errors and would turn "unreadable" into "absent".)
+      try { const raw = d1RawKv(env); let has = false; if (raw && typeof raw.get === "function") { const arr = JSON.parse((await raw.get(D1_FB_KEY)) || "[]"); if (Array.isArray(arr)) has = arr.some((e) => e && e.k === rk); } if (has) return true; } catch { try { await guardLog(env, "d1_read_fail", "round_posts " + comp + " r" + roundNo + " fb_unreadable skipped=1", ["d1"]); } catch {} return true; }
+    }
     return false;
   }
   try { return !!(await env.STATE.get(rk)); } catch { return false; }
@@ -600,9 +612,39 @@ const d1RawKv = (env) => (env && env.STATE && env.STATE.raw) || (env && env.STAT
 async function d1FbAdd(env, entry) { try { const raw = d1RawKv(env); if (!raw || typeof raw.get !== "function" || typeof raw.put !== "function") return; let arr = []; try { arr = JSON.parse((await raw.get(D1_FB_KEY)) || "[]"); if (!Array.isArray(arr)) arr = []; } catch {} if (!arr.some((e) => e && e.k === entry.k)) arr.push(entry); const dropped = Math.max(0, arr.length - 200); if (dropped > 0) { // P2-36 (audit 2026-11-27): the 200-cap used to slice markers away silently — count them and log at most one d1_fb_overflow line per hour per isolate.
     D1_FB_OVERFLOW_N += dropped;
     if (Date.now() - D1_FB_OVERFLOW_AT > 3600e3) { D1_FB_OVERFLOW_AT = Date.now(); try { await guardLog(env, "d1_fb_overflow", `d1:fb fallback list capped at 200 — ${D1_FB_OVERFLOW_N} oldest marker(s) dropped in this isolate`, ["d1"]); } catch {} }
-  } await raw.put(D1_FB_KEY, JSON.stringify(arr.slice(-200)), { expirationTtl: 86400 }); } catch {} }
+  } await raw.put(D1_FB_KEY, JSON.stringify(arr.slice(-200)), { expirationTtl: 86400 }); D1_FB_DIRTY = true; } catch {} } // N-P1-7: every queued fallback marks the reconciler dirty (round fallbacks queue through here, not through d1NoteFallback).
 async function d1FbList(env) { try { const raw = d1RawKv(env); if (!raw || typeof raw.get !== "function") return []; const arr = JSON.parse((await raw.get(D1_FB_KEY)) || "[]"); return Array.isArray(arr) ? arr : []; } catch { return []; } }
 async function d1FbClear(env) { try { const raw = d1RawKv(env); if (raw && typeof raw.delete === "function") await raw.delete(D1_FB_KEY); } catch {} }
+async function d1FbRemove(env, key) { // N-P1-2 (Luna 2026-11-27): cancel one queued fallback marker (release tombstone) — read-modify-write of the one-key list; never throws. A reconcile running in the SAME tick may still replay a marker queued before the release (narrow race); a release followed by a later tick's reconcile can no longer resurrect the claim.
+  try { const raw = d1RawKv(env); if (!raw || typeof raw.get !== "function" || typeof raw.put !== "function") return; let arr = []; try { arr = JSON.parse((await raw.get(D1_FB_KEY)) || "[]"); if (!Array.isArray(arr)) arr = []; } catch {} const next = arr.filter((e) => !e || e.k !== key); if (next.length === arr.length) return; if (next.length) await raw.put(D1_FB_KEY, JSON.stringify(next), { expirationTtl: 86400 }); else if (typeof raw.delete === "function") await raw.delete(D1_FB_KEY); } catch {}
+}
+const D1_MIRROR_KEY = "d1:mirror"; // N-P1-3 (Luna 2026-11-27): [{k, v, exp}] D1-winning claims whose DO mirror call THREW (only r2.ok === false vetoes today). Retried by d1MirrorReconcile until the DO accepts; cancelled on unclaim so a released claim is never re-mirrored. Same one-key raw-KV list shape as d1:fb.
+async function d1MirrorAdd(env, key, v, ttlSec) { // queue a failed D1→DO mirror for durable retry; never throws. Sets D1_FB_DIRTY so the next flush runs the reconciler promptly.
+  try { const raw = d1RawKv(env); if (!raw || typeof raw.get !== "function" || typeof raw.put !== "function") return; let arr = []; try { arr = JSON.parse((await raw.get(D1_MIRROR_KEY)) || "[]"); if (!Array.isArray(arr)) arr = []; } catch {} if (!arr.some((e) => e && e.k === key)) arr.push({ k: key, v: String(v ?? "1"), exp: Date.now() + Math.max(60, ttlSec || 43200) * 1000 }); await raw.put(D1_MIRROR_KEY, JSON.stringify(arr.slice(-200)), { expirationTtl: 86400 }); D1_FB_DIRTY = true; } catch {}
+}
+async function d1MirrorList(env) { try { const raw = d1RawKv(env); if (!raw || typeof raw.get !== "function") return []; const arr = JSON.parse((await raw.get(D1_MIRROR_KEY)) || "[]"); return Array.isArray(arr) ? arr : []; } catch { return []; } }
+async function d1MirrorRemove(env, key) { // cancel a pending mirror retry (release tombstone); never throws.
+  try { const raw = d1RawKv(env); if (!raw || typeof raw.get !== "function" || typeof raw.put !== "function") return; let arr = []; try { arr = JSON.parse((await raw.get(D1_MIRROR_KEY)) || "[]"); if (!Array.isArray(arr)) arr = []; } catch {} const next = arr.filter((e) => !e || e.k !== key); if (next.length === arr.length) return; if (next.length) await raw.put(D1_MIRROR_KEY, JSON.stringify(next), { expirationTtl: 86400 }); else if (typeof raw.delete === "function") await raw.delete(D1_MIRROR_KEY); } catch {}
+}
+async function d1MirrorReconcile(env) { // N-P1-3: retry failed D1→DO claim mirrors until the DO accepts (ok true) or already holds the claim (ok false — already mirrored). Never throws; returns #resolved. Expired entries are dropped, still-failing ones kept for the next attempt (≤10-min cadence via d1Reconcile's throttle).
+  try {
+    const list = await d1MirrorList(env);
+    if (!list.length) return 0;
+    const now = Date.now(); let resolved = 0; const keep = [];
+    for (const e of list) {
+      if (!e || !e.k || !e.exp || e.exp <= now) continue;
+      try { await quotaDO(env, { op: "kc_claim", k: e.k, ttl: Math.max(60, Math.floor((e.exp - now) / 1000)), v: String(e.v ?? "1") }); resolved++; }
+      catch { keep.push(e); }
+    }
+    try { const raw = d1RawKv(env); if (raw && typeof raw.put === "function") { if (keep.length) await raw.put(D1_MIRROR_KEY, JSON.stringify(keep), { expirationTtl: 86400 }); else if (typeof raw.delete === "function") await raw.delete(D1_MIRROR_KEY); } } catch {}
+    if (resolved) { try { await guardLog(env, "d1_mirror_recovered", `mirrored ${resolved} D1 claim(s) into the DO after a failed mirror`, ["d1"]); } catch {} }
+    return resolved;
+  } catch { return 0; }
+}
+async function d1CancelFallbacks(env, key) { // N-P1-2 + N-P1-3: a released claim must never be resurrected — cancel its d1:fb replay marker AND any pending DO-mirror retry for the same key. Never throws.
+  try { await d1FbRemove(env, key); } catch {}
+  try { await d1MirrorRemove(env, key); } catch {}
+}
 async function d1NoteFallback(env, kind, key, ttlSec, value, isGoal, fb) { // record a D1 write that fell back to KV/DO: guard-log d1_fallback + reconciler queue. Never throws. The fallback entry carries an ABSOLUTE expiry (no extension past the original TTL). fb (P2-36): a table marker — "block" (blocked_fixtures payload) or "trust" (actor_trust payload) — so the reconciler can replay non-claim tables too.
   try { D1_FB_DIRTY = true; await guardLog(env, "d1_fallback", kind + " " + key, ["d1"]); } catch {}
   try { await d1FbAdd(env, { k: key, v: String(value ?? "1"), exp: Date.now() + Math.max(60, ttlSec || 86400) * 1000, ...(isGoal ? { goal: 1 } : {}), ...(fb ? { fb } : {}) }); } catch {}
@@ -616,11 +658,19 @@ async function d1Reconcile(env) { // copy KV-fallback markers back into D1 (INSE
     if (!D1_FB_DIRTY && now - D1_FB_CHECK_AT < 600e3) return 0;
     D1_FB_CHECK_AT = now;
     const list = await d1FbList(env);
-    if (!list.length) { D1_FB_DIRTY = false; return 0; }
+    if (!list.length) { D1_FB_DIRTY = false; try { await d1MirrorReconcile(env); } catch {} return 0; }
     await d1First(env, "SELECT 1 AS one", []); // probe: D1 must answer before we replay
     const stmts = [];
     for (const e of list) {
       if (!e || !e.k || !e.exp || e.exp <= Date.now()) continue;
+      if (e.fb === "round") { // N-P1-7: a round/snap post whose D1 write failed (queued by d1RoundPutSafe) — replay the round_posts row, not a claims entry.
+        let p = null; try { p = JSON.parse(e.v || "{}"); } catch {}
+        if (p && p.comp != null && p.roundNo != null) {
+          if (p.kind === "snap") stmts.push(["INSERT OR REPLACE INTO round_posts(comp, zone, round_no, kind, sig, settled_at, posted_at, expires_at) VALUES(?, ?, ?, 'snap', ?, ?, ?, ?)", [p.comp, p.zone || "", p.roundNo, p.sig || null, p.settledAt || null, Date.now(), e.exp]]);
+          else { stmts.push(["DELETE FROM round_posts WHERE comp = ? AND zone = ? AND round_no = ? AND kind = 'round' AND expires_at <= ?", [p.comp, p.zone || "", p.roundNo, Date.now()]]); stmts.push(["INSERT OR IGNORE INTO round_posts(comp, zone, round_no, kind, sig, settled_at, posted_at, expires_at) VALUES(?, ?, ?, 'round', NULL, NULL, ?, ?)", [p.comp, p.zone || "", p.roundNo, Date.now(), e.exp]]); }
+        }
+        continue;
+      }
       if (e.fb === "block") { // P2-36: a blocked_fixtures payload that fell back to KV — replay it as its own row (reason/actor parsed from the payload JSON), not as a claims entry.
         let p = null; try { p = JSON.parse(e.v || "{}"); } catch {}
         stmts.push(["INSERT OR REPLACE INTO blocked_fixtures(fixture_key, reason, actor, payload, created_at, expires_at) VALUES(?, ?, ?, ?, ?, ?)", [e.k, (p && p.reason) || "postponed", (p && p.actor) || "", e.v || "{}", Date.now(), e.exp]]);
@@ -637,6 +687,7 @@ async function d1Reconcile(env) { // copy KV-fallback markers back into D1 (INSE
     }
     for (let i = 0; i < stmts.length; i += 40) await d1Batch(env, stmts.slice(i, i + 40));
     await d1FbClear(env); D1_FB_DIRTY = false;
+    try { await d1MirrorReconcile(env); } catch {} // N-P1-3: retry any failed D1→DO mirrors on the same reconcile pass
     await guardLog(env, "d1_recovered", `reconciled ${list.length} KV-fallback markers into D1`, ["d1"]);
     return list.length;
   } catch { return 0; }
@@ -5147,7 +5198,10 @@ function wrapState(env) {
         try { await DO({ op: "kc_mput", items: chunk.map((it) => ({ k: it.k, v: it.v, ttl: it.ttl })) }); }
         catch { doDown = true; for (const it of chunk) { let ok = false; try { await DO({ op: "kc_put", k: it.k, v: it.v, ttl: it.ttl }); ok = true; } catch {} if (!ok && !noRaw(it.k)) { try { await kvPut(it.k, it.v, { expirationTtl: it.ttl || undefined }); ok = true; } catch {} } if (!ok) failed.push(it); } } // per-key put failed too (DO down): same legacy-KV fallback as put — except diagnostics/caches, which fail into the re-queue instead of raw KV
       }
-      for (const it of failed) if (!it.rq) putBatch.set(it.k, { v: it.v, ttl: it.ttl, rq: true }); // re-queue once: the exactly-once guard is kc_claim, never the batch; a re-queued guard:log is retried by the next kvFlush. Items already re-queued once are dropped, so a permanently-dead DO cannot grow the batch without bound (putBatch is per-invocation).
+      for (const it of failed) { // N-P1-13 (Luna 2026-11-27): a guard batch whose durable write AND every fallback failed survives in the cross-invocation GUARD_BUF instead of dying at tick end — even after its one re-queue, the batch is evidence, not state to re-derive. Clearing the doDown latch here is load-bearing: the old re-queue's rq flag is what cleared the latch so the next flush actually re-attempted the DO (without it the latched fast-path would fail the retry forever and the restored lines would never land). One kc_mput re-probe per flush while a guard retry is pending — the same bounded cost the rq handshake already paid.
+        if (it.k === "guard:log") { try { const arr = JSON.parse(it.v || "[]"); if (Array.isArray(arr)) guardBufRestore(arr); } catch {} doDown = false; continue; }
+        if (!it.rq) putBatch.set(it.k, { v: it.v, ttl: it.ttl, rq: true }); // re-queue once: the exactly-once guard is kc_claim, never the batch; a re-queued guard:log is retried by the next kvFlush. Items already re-queued once are dropped, so a permanently-dead DO cannot grow the batch without bound (putBatch is per-invocation).
+      }
     },
     async idxAppend(k, rec, ttl) { // KV LIST FIX (2026-11-26): atomic per-match index append via the DO (kc_idxappend) — one DO call per posted goal, no worker-side read-modify-write. Memo is dropped on success so the next get() in this invocation re-reads the fresh index. DO down / level-2 shed: best-effort raw-KV read-modify-write of the same key/shape (union of the memo copy + the raw copy, so no entry is lost), so the S.get() fallback path still finds it; a lost append only fails open to feed minutes (same as the old rawMark best-effort). Never throws.
       try {
@@ -5252,9 +5306,43 @@ async function kcHandle(st, b) {
   return { ok: false };
 }
 let KC_PUTS = 0;
-async function kcPrune(st, now) { // drop expired cache rows/tombstones (rows read are cheap on SQLite DOs)
-  try { const L = await st.list({ prefix: "kc:", limit: 2000 }); const dead = []; for (const [k, e] of L) if (e && e.e && e.e < now) dead.push(k);
-    for (let i = 0; i < dead.length; i += 128) await st.delete(dead.slice(i, i + 128)); } catch {}
+const KC_PRUNE_BUDGET = 5000; // N-P2-6 (Luna 2026-11-27): max kc: rows examined per prune call (bounded per-call work); the persisted cursor below resumes the sweep on the next call so the tail of the keyspace is eventually reached instead of re-examining the first page forever.
+const KC_PRUNE_CURSOR_KEY = "kcprune:cursor"; // persisted sweep cursor (DO-storage key, NOT under the kc: prefix — it must never be enumerated as a claim row). Keys inserted before the cursor between calls are caught on the next full cycle after the cursor clears.
+const KC_USAGE_KEEP_MS = 7 * 86400000; // N-P2-5 (Luna 2026-11-27): daily usage rows (wc:<date> from countStore, kvc:<date> from kc_stats) are diagnostics only — keep 7 days.
+function kcPruneEntries(L) { // normalize a DO-storage list() result (a Map in production) to [key, value] pairs; tolerates array/object shapes from test doubles.
+  try {
+    if (!L) return [];
+    if (typeof L.entries === "function") return [...L.entries()];
+    if (Array.isArray(L)) return L.map((e) => (Array.isArray(e) ? e : [e && e.k, e && e.v]));
+    if (typeof L === "object") return Object.entries(L);
+  } catch {}
+  return [];
+}
+async function kcPrune(st, now) { // drop expired cache rows/tombstones + aged daily usage rows; never throws. Paginated to completion across calls via a persisted cursor (N-P2-6); dated wc:/kvc: rows pruned by date (N-P2-5 — DO storage has no TTL, so retention is by sweep, not expiry).
+  try {
+    let startAfter = null;
+    try { const c = await st.get(KC_PRUNE_CURSOR_KEY); if (c) { const p = JSON.parse(typeof c === "string" ? c : JSON.stringify(c)); if (p && p.startAfter) startAfter = p.startAfter; } } catch {}
+    let examined = 0;
+    for (;;) {
+      const L = await st.list({ prefix: "kc:", limit: 1000, ...(startAfter ? { startAfter } : {}) });
+      const entries = kcPruneEntries(L);
+      if (!entries.length) { try { await st.delete(KC_PRUNE_CURSOR_KEY); } catch {} break; }
+      const dead = [];
+      for (const [k, e] of entries) if (e && e.e && e.e < now) dead.push(k);
+      for (let i = 0; i < dead.length; i += 128) await st.delete(dead.slice(i, i + 128));
+      examined += entries.length;
+      startAfter = entries[entries.length - 1][0];
+      if (entries.length < 1000 || examined >= KC_PRUNE_BUDGET) { try { await st.put(KC_PRUNE_CURSOR_KEY, JSON.stringify({ startAfter, at: now })); } catch {} break; }
+    }
+  } catch {}
+  for (const prefix of ["wc:", "kvc:"]) { // N-P2-5: one row per day per prefix, so a single page each is complete; rows older than the 7-day retention go.
+    try {
+      const L = await st.list({ prefix, limit: 1000 });
+      const dead = [];
+      for (const [k] of kcPruneEntries(L)) { const d = Date.parse(String(k).slice(prefix.length)); if (!Number.isNaN(d) && d < now - KC_USAGE_KEEP_MS) dead.push(k); }
+      for (let i = 0; i < dead.length; i += 128) await st.delete(dead.slice(i, i + 128));
+    } catch {}
+  }
 }
 let KV_FLUSH_AT = 0; // DO RADICAL (2026-11-19): the kc_stats report is sent at most once per 5 min per isolate (was once per invocation = ~60 DO calls/hour just for stats); counts accumulate in KV_STATS and stay exact, only delayed
 let KV_FLUSH_CHAIN = Promise.resolve(); // GUARD-LOG RESTORE (2026-11-24): serialize flushes per isolate — guardFlush is read-modify-write on one shared guard:log (get → merge → putBatched → kc_mput); two concurrent flushes (child waitUntil vs parent chain-end, foEvaluate vs chain) both read the same base list and the last kc_mput wins, dropping the other's batch. Chaining costs no KV/DO ops; an empty-buffer flush is a no-op.
@@ -5268,7 +5356,7 @@ async function kvFlushInner(env) { // add this invocation's KV op counts (+ DO r
   const a = KV_STATS; KV_STATS = { r: 0, w: 0, d: 0, l: 0, err: 0, q: 0, lastErr: "" };
   if (!a.r && !a.w && !a.d && !a.l && !a.err && !a.q) return;
   KV_FLUSH_AT = Date.now(); a.q += 1; // this call
-  try { const s = await quotaDO(env, { op: "kc_stats", add: a }); if (s && s.lvl > KV_LVL) { KV_LVL = s.lvl; KV_LVL_AT = Date.now(); KV_LVL_DAY = s.day; } if (s && s.pct && typeof s.pct.q === "number") { DO_Q_PCT = s.pct.q; DO_Q_AT = Date.now(); } } catch {} // DO RADICAL: the stats reply also refreshes the DO-usage signal (no extra call)
+  try { const s = await quotaDO(env, { op: "kc_stats", add: a }); if (s && s.lvl > KV_LVL) { KV_LVL = s.lvl; KV_LVL_AT = Date.now(); KV_LVL_DAY = s.day; } if (s && s.pct && typeof s.pct.q === "number") { DO_Q_PCT = s.pct.q; DO_Q_AT = Date.now(); } } catch (e) { for (const x of ["r", "w", "d", "l", "err", "q"]) KV_STATS[x] = (+KV_STATS[x] || 0) + (+a[x] || 0); if (a.lastErr) KV_STATS.lastErr = a.lastErr; } // N-P2-7 (Luna 2026-11-27): the DO call failed, so the delta was never accepted — merge the counts back instead of discarding them; the next flush (after the 5-min throttle) re-sends the full delta. (DO RADICAL: the stats reply also refreshes the DO-usage signal (no extra call))
 }
 async function kvUsage(env) { try { return await quotaDO(env, { op: "kc_stats" }); } catch (e) { return { err: String(e).slice(0, 80) }; } }
 
@@ -5456,7 +5544,7 @@ async function claimOnce(env, key, ttl = 43200, v = "1") {
   if (key !== "tick:lock" && d1On(env)) {
     try {
       if (await d1ClaimOne(env, key, ttl, v)) {
-        try { const r2 = await quotaDO(env, { op: "kc_claim", k: key, ttl, v: String(v) }); if (r2 && r2.ok === false) { await d1Unclaim(env, key); return false; } } catch {}
+        try { const r2 = await quotaDO(env, { op: "kc_claim", k: key, ttl, v: String(v) }); if (r2 && r2.ok === false) { await d1Unclaim(env, key); return false; } } catch (e) { try { await guardLog(env, "d1_mirror_fail", "mirror " + key, ["d1"]); } catch {} await d1MirrorAdd(env, key, v, ttl); } // N-P1-3 (Luna 2026-11-27): the D1 win stands (publishing never stops) but the DO mirror is NOT confirmed — queue a durable retry instead of silently accepting an unmirrored claim.
         return true;
       }
       return false;
@@ -5483,7 +5571,7 @@ async function claimMany(env, items) { // DO RADICAL (2026-11-19): batch claim �
         try {
           const r2 = await quotaDO(env, { op: "kc_claims", items: winIdx.map((i) => list[i]) });
           if (r2 && Array.isArray(r2.results)) { for (let j = 0; j < winIdx.length; j++) { if (!r2.results[j].ok) { await d1Unclaim(env, list[winIdx[j]].k); won[winIdx[j]] = false; } } }
-        } catch {}
+        } catch (e) { for (const i of winIdx) { try { await guardLog(env, "d1_mirror_fail", "mirror " + list[i].k, ["d1"]); } catch {} await d1MirrorAdd(env, list[i].k, list[i].v, list[i].ttl); } } // N-P1-3: batch mirror threw — queue a durable retry per won key (same as claimOnce).
       }
       return won;
     } catch (e) { for (const it of list) await d1NoteFallback(env, "claim", it.k, it.ttl, it.v); }
@@ -5496,7 +5584,8 @@ async function claimMany(env, items) { // DO RADICAL (2026-11-19): batch claim �
   return out;
 }
 async function unclaim(env, key) { CLAIM_MEM.delete(key); // v98 (restored 2026-11-20 v99: the line was lost from the live-sync file — without it a failed publish's retry stays blocked for the full TTL whenever the DO is down, because claimOnce consults CLAIM_MEM before the store)
-  if (d1On(env)) await d1Unclaim(env, key); // D1 PRIMARY: release the D1 claim row too (mirrors the DO release below)
+  if (d1On(env)) await d1Unclaim(env, key); // D1 PRIMARY: release the D1 claim row too (mirrors the DO release below). d1Unclaim also cancels queued d1:fb/mirror entries for the key (N-P1-2/N-P1-3).
+  else { try { await d1CancelFallbacks(env, key); } catch {} } // D1 off: a marker queued while D1 was on must still be cancelled on release.
   try { const r = await quotaDO(env, { op: "kc_del", k: key }); if (r && r.ok) { /* fall through: the raw-KV copy is deleted below too — the old early return left it claimed for the full TTL (P2-32 (3)) */ } } catch {} try { const raw = (env.STATE && env.STATE.raw) || env.STATE; if (raw && typeof raw.delete === "function") await raw.delete(key); } catch {} try { await env.STATE.delete(key); } catch {} } // 2026-11-27 (P2-32 (3)): ALWAYS delete the raw-KV copy — the old code returned early after a successful kc_del, so a claim written by the KV-fallback path (claimOnce's raw.put) survived its unclaim for the full TTL and blocked the retry. The wrapped STATE.delete only tombstones the DO copy (wrapState returns early after kc_del) and never touches raw KV, so it cannot do this job.
 function evKey(kind, ar, day = new Date().toISOString().slice(0, 10)) { // same match event -> same key, whatever bot/wording ("هدددف" vs "هدف! X يسجل")
   const L = String(ar || "").split("\n"), first = (L[0] || "").replace(/[^\p{L}\p{N}:\s]/gu, "").replace(/\s+/g, " ").trim();
@@ -10846,7 +10935,7 @@ const GOALBOT = {
     if (new URL(req.url).searchParams.get("ztest") === "1") { if (!env.ZERNIO_KEY) return Response.json({ err: "no ZERNIO_KEY" }); const r = await fetch("https://zernio.com/api/v1/accounts", { headers: { authorization: "Bearer " + env.ZERNIO_KEY.trim(), "user-agent": "kahwa-goalbot" } }); const d = await r.json().catch(() => null); return Response.json({ status: r.status, accounts: (d?.accounts || []).map((a) => ({ id: a._id, platform: a.platform, name: a.username, active: a.isActive })) }); }
     if (new URL(req.url).searchParams.get("btest") === "1") { if (!env.BUFFER_KEY) return Response.json({ err: "no BUFFER_KEY" }); const r = await fetch("https://api.buffer.com", { method: "POST", headers: { "content-type": "application/json", authorization: "Bearer " + env.BUFFER_KEY.trim() }, body: JSON.stringify({ query: "query { account { id email organizations { id name } } }" }) }); return Response.json({ status: r.status, len: env.BUFFER_KEY.length, body: await r.json().catch(() => null) }); }
     const tq = new URL(req.url).searchParams.get("tr"); if (tq) return Response.json({ q: tq, team: tr(tq), player: pl(tq) }); // dictionary view only (no MT)
-    if (new URL(req.url).searchParams.get("review") === "1") { let guard = JSON.parse((await env.STATE.get("guard:log")) || "[]"); if (d1On(env)) { try { const d1g = await d1GuardRead(env, 100); const seen = new Set(guard.map((g) => (g.t || "") + "|" + (g.what || "") + "|" + (g.text || ""))); for (const g of d1g) { const k = (g.t || "") + "|" + (g.what || "") + "|" + (g.text || ""); if (!seen.has(k)) { seen.add(k); guard.push(g); } } guard.sort((a, b) => String(b.t || "").localeCompare(String(a.t || ""))); guard = guard.slice(0, 100); } catch {} } return Response.json({ names: JSON.parse((await env.STATE.get("rev:names")) || "[]"), guard, guard_log_rows: await guardLogRows(env) }); } // P1-23: guard_log_rows on the review surface so the retention horizon is visible without a D1 query
+    if (new URL(req.url).searchParams.get("review") === "1") { let guard = JSON.parse((await env.STATE.get("guard:log")) || "[]"); let d1ReadError = false; if (d1On(env)) { try { const d1g = await d1GuardRead(env, 100); const seen = new Set(guard.map((g) => (g.t || "") + "|" + (g.what || "") + "|" + (g.text || ""))); for (const g of d1g) { const k = (g.t || "") + "|" + (g.what || "") + "|" + (g.text || ""); if (!seen.has(k)) { seen.add(k); guard.push(g); } } guard.sort((a, b) => String(b.t || "").localeCompare(String(a.t || ""))); guard = guard.slice(0, 100); } catch { d1ReadError = true; } } return Response.json({ names: JSON.parse((await env.STATE.get("rev:names")) || "[]"), guard, guard_log_rows: await guardLogRows(env), d1ReadError, partial: d1ReadError }); } // P1-23: guard_log_rows on the review surface so the retention horizon is visible without a D1 query. N-P2-8 (Luna 2026-11-27): d1ReadError/partial flag the silent partial log when the D1 guard read fails, instead of presenting the KV/DO subset as complete.
     if (new URL(req.url).searchParams.get("d1backfill") === "1") { if (!env.BULLETIN_TOKEN || new URL(req.url).searchParams.get("t") !== env.BULLETIN_TOKEN) return new Response("no", { status: 403 }); const q = new URL(req.url).searchParams; return Response.json(await d1Backfill(env, q.get("cursor") || "")); } // D1 backfill (2026-11-26): one DO page per call, idempotent; repeat with ?cursor=<next> until done=true
     const nq = new URL(req.url).searchParams.get("name"); // full resolution test (X-Kahwa-Key): ?name=X&kind=P|T&team=Y&nocache=1
     if (nq) { if (!env.QUOTA_KEY || req.headers.get("x-kahwa-key") !== env.QUOTA_KEY.trim()) return new Response("no", { status: 403 });
@@ -11257,7 +11346,7 @@ async function fpReport(env) {
 
 export const setReach = (v) => { REACH_ON = !!v; };
 export const setAfViaRelay = (v) => { AF_VIA_RELAY = !!v; }; // test hook for the AF relay flip (2026-11-21) — live flip is the AF_VIA_RELAY const (flipped true 2026-11-23)
-export { tgNorm, tgChoose, tgRetag, tgSplit, tgIndex, tagsValidate, tagsSelftest, tagsLoad, tagsRoute, tagsState, tagsReset, tagsSet, TAGS_SEED, TG_LATIN_ALLOW, kvbReset, subReset, subCount, hasBait, reachClean, kvFlush, guardFlush, guardLog, foRecord, foEvaluate, kvCacheClear, KV_LIMITS, KV_GW_RESERVE, CAF_LG, CAF_LG_NAMES, CAF_LOGO_KEYS, CAF_OFFICIAL, cafEmbL, cafMarkL, cafLayerId, cxLogoL, xl, xurlBig, csz, CARD_AR_F, CARD_COMP_F, isTopTeam, isTopMatch, isPopTeam, topLine, popular, leagueAr, capUndo, fpPlan, fpMegaFrom, fpFlush, fpNote, fpDaily, fpReport, fpQuiet, fpAlign, fpIsNU, FP, TOP_RE, send2, send2Ok, publishAlbum, albDrain, albQueue, ALB_MAX_TRIES, ALB_RETRY_MS, holdUntil, capAllowed, dayCap, threeClockOk, luKey, goalEvKey, koPostedKey, teamCanon, pruneClaimMem, t2Publish, t2RoundAlbum, scorersCapture, dzHM, asList, crestFor, crestMatch, crestList, crestFotmob, fmBadgeId, FM_BADGE_SEED, FM_BADGE_ALIAS, cardCrests, nmReview, crestLayers, NAT_ISO, sha16, claimOnce, claimMany, unclaim, unclaimIf, unclaimAll, evKey, evClaimTtl, evGoalMinKey, evMinKey, minScorerKey, claimMinKeys, zernioFind, ytRun, fixturesRun, onThisDayRun, spHandle, spDecide, spFresh, postStory, storyDrain, ftStar, playerPk, ppLayers, portraitFor, getLastSc, SP, spDO, isBanned, uaeOk, uaeLive, wrapState, kcHandle, kvUsage, KV_ONLY, _setBanUae, run, bufferPost, bufferPost0, zernioPost, woopPost, shapelessPost, hermosoPost, classifyFbErr, pubHealth, cxSetBudget, cxFmCrest, cupsTick, cxCupJob, cxActive, cxGroupTick, cxRoundTick, cxFinalTick, cxFinalPost, cxRoundTies, cxMatchCard, cxMatchLayers, cxStandings, cxCards, cxGroupLayers, cxChain, cxNames, cxWikiBoxes, cxClinched, cxCrestPrep, cxPrep, cxComps, CX_GROUPS, CX_ROUNDS, CX_FINALS, CUPS_WIN, bracketRun, cupDay, cupRun, cupNote, cupSide, roundAr, table2Tick, standingsRun, stRoundGate, stTableSig, stPlayoffStage, stPlayoffKey, stPlayoffParseLeague, stZoneKey, t2Form, t2Standings, t2Layers, t2Render, t2Caption, t2EspnDone, t2RoundOver, t2TickSummary, t2Stale, t2StaleUnresolved, T2_COMPS, TEAMS, TEAMS_EXTRA, NM_DROP, teamKey, playerKey, toArabic, HT_RESUME_LINE, resolve, resolveCheap, EMERALD_ON, emeraldCardUrl, VAR_CARD, varCardUrl, emeraldStatsCardUrl, emeraldFixtureCard, emeraldLineupLayers, emeraldLineupsUrl, emeraldEndroundCard, endroundZonesFromNotes, endroundPayload, endroundPayloadFromT2, endroundArNames, endroundForm, endroundCrest, t2LeagueGames, ENDROUND_RENDER_URL, ENDROUND_ZONES, ENDROUND_BASE, cardImageFor, xurlSplit, cardUrl, firstGoodImage, scorersBlock, goalInfo, espnScorersFallback, espnFinalCheck, fotmobScorersByTeams, verifyFeedGoal, verifyEspnGoal, espnPressMinute, feedGoalMark, verifyGoalDecide, goalScorerRewrite, verifyFtDecide, verifyFeedFt, verifyHtDecide, verifyFeedHt, verifyRedDecide, verifyPenDecide, verifyVarDecide, verifyFeedRed, verifyFeedPen, verifyFeedVar, redInfo, penInfo, varInfo, fmPlayerMatch, verifyFeedKo, verifyKoDecide, koDropKey, koDropMark, koDroppedFor, fixtureTruthDecide, fixtureTruth, koVerdict, mappingHealth, mappingHealthTick, COVERED_LG_PROBES, postFixtureRecord, phantomAudit, verifyAfGoal, afGoalDecide, afFindFixture, afLeagueForFm, afTeamMatch, afFetch, afFixtures, feedLeagueKey, fmFindMatch, fmClock, goalMin, fmMinStr, fmEventTime, parseScore, fmScorersFrom, tr, pl, teamLookup, playerLookup, guardText, guardImageUrl, translitName, phonOK, resolveNames, goodAr, NON_ARABIC_LETTERS, PLAYERS_AR, isBadScorer, tagify, bigTeam, coachOf, badCoachName, groupedLines, POSRANK, POSGRP_AR, koDtLine, espnStatsFor, fmStatsFrom, verifyFtStats, statsCardUrl, statsScorerLayout, fifaRankingFetch, fifaRankingFetchFifa, fifaRankingFetchWiki, fifaIsoDate, fotmobReferee, refereeLine, fmStartedSet, FM_LG, fmMatchLeagues, fmLgKey, fmLiveRecs, fmFinishedRecs, fmDetails, fmKoEvent, FM_FT_ONLY, fmBundleFinished, rankingCardUrl, rankingCaption, rankingTick, rankingSeed, uefaPotwParse, uefaPotwFetch, fmTotwSlot, fmTotwPick, fmTotwFromDetails, awardsRound, AWARDS_CURSOR_KEY, AWARDS_BACKFILL_MAX, potwCaption, totwCaption, potwCardUrl, totwCardUrl, awardsTick, AWARDS_AR, fifaRowAr, fifaDateStr, kickoffTick, koDecide, koGatePass, koArgPlayoff, PLAYOFF_KO_MAX_AGE_MS, logTickSkips, lineupKoWatch, gateDropReason, koCaption, koFetchDay, t2Day, espnEvents, fotmobDay, fotmobEvents, koKey, koSharedKey, koFmKey, koPublish, fmLineupsFrom, fmLineupType, fmLineupsByTeams, fmUnavailableNames, lineupRun, mustCoverTick, mcPublish, mcGoalKey, mcRedKey, isRedCard, isSecondYellow, postedGoalMinutes, applyPostedMinutes, postedGoalKey, mcRetractCheck, mcGoalIdxAppend, mcGoalKeyParts, mcGoalScore, mcWrite, mcGet, mcDay, truthBlockKeyFm, truthBlockKeyPair, truthBlockWrite, isBlocked, trustGet, trustDec, trustBump, trustReset, TRUTH_BLOCK_TTL, TRUTH_TRUST_START, TRUTH_DROP_STATES, TRUTH_HOLD_STATES, concacafImportantNow, isSauDomestic, sauImportantMatch, isBraDomestic, braImportantMatch, isArgDomestic, argImportantMatch, isEgyDomestic, egyImportantMatch, isNewLeagueCup, isCupFinal, cupFinalRound, isEgyBig, isBraBig, isArgBig, isArgPlayoffRound, isAlgBig7, isSauBig, LG_EN, ESPN_LG, makeAccept, extractFbPostId, bumpOkDay, foPost, manualFtTick, manualRound, AMPUTEE_WC, NBA_AR, NBA_CARD_SUMMARY, NBA_CARD_MATCH, nbaFetchDay, nbaPhase, nbaSummaryTick, nbaGameTick, nbaCardUrl, nbaParseEvent, nbaSummaryCaption, nbaGameCaption, nbaSeriesLine, cleanTeamAr, LR, feedJob, feedSplitTick, feedSelfUrl, feedCallSelf, feedHasTransport, feedWatchdogStale, feedAuthOk, FEED_SPLIT_STALE_MS, FEED_SPLIT_TIMEOUT_MS, d1On, d1ClaimOne, d1ClaimMany, d1MarkGoal, d1MarkClaim, d1Unclaim, d1BlockDelete, d1BlockHas, d1ClaimGet, d1PostedTriples, d1PostedTriplesAll, d1ClaimGetAny, d1RoundGet, d1RoundPut, d1RoundPutSafe, d1RoundPosted, d1SnapGet, d1GuardInsert, d1GuardRead, d1Cleanup, d1Reconcile, d1Backfill, d1NoteFallback, d1FbAdd, d1FbList, d1FbClear, D1_FB_KEY, guardLogRows, GUARD_LOG_KEEP_ROWS, stNextRoundCheck, stWikiRowsFromText, ftSkippedMark, bannedDropLog, FEED_KO_MAX_AGE_MS };
+export { tgNorm, tgChoose, tgRetag, tgSplit, tgIndex, tagsValidate, tagsSelftest, tagsLoad, tagsRoute, tagsState, tagsReset, tagsSet, TAGS_SEED, TG_LATIN_ALLOW, kvbReset, subReset, subCount, hasBait, reachClean, kvFlush, guardFlush, guardLog, foRecord, foEvaluate, kvCacheClear, KV_LIMITS, KV_GW_RESERVE, CAF_LG, CAF_LG_NAMES, CAF_LOGO_KEYS, CAF_OFFICIAL, cafEmbL, cafMarkL, cafLayerId, cxLogoL, xl, xurlBig, csz, CARD_AR_F, CARD_COMP_F, isTopTeam, isTopMatch, isPopTeam, topLine, popular, leagueAr, capUndo, fpPlan, fpMegaFrom, fpFlush, fpNote, fpDaily, fpReport, fpQuiet, fpAlign, fpIsNU, FP, TOP_RE, send2, send2Ok, publishAlbum, albDrain, albQueue, ALB_MAX_TRIES, ALB_RETRY_MS, holdUntil, capAllowed, dayCap, threeClockOk, luKey, goalEvKey, koPostedKey, teamCanon, pruneClaimMem, t2Publish, t2RoundAlbum, scorersCapture, dzHM, asList, crestFor, crestMatch, crestList, crestFotmob, fmBadgeId, FM_BADGE_SEED, FM_BADGE_ALIAS, cardCrests, nmReview, crestLayers, NAT_ISO, sha16, claimOnce, claimMany, unclaim, unclaimIf, unclaimAll, evKey, evClaimTtl, evGoalMinKey, evMinKey, minScorerKey, claimMinKeys, zernioFind, ytRun, fixturesRun, onThisDayRun, spHandle, spDecide, spFresh, postStory, storyDrain, ftStar, playerPk, ppLayers, portraitFor, getLastSc, SP, spDO, isBanned, uaeOk, uaeLive, wrapState, kcHandle, kvUsage, KV_ONLY, _setBanUae, run, bufferPost, bufferPost0, zernioPost, woopPost, shapelessPost, hermosoPost, classifyFbErr, pubHealth, cxSetBudget, cxFmCrest, cupsTick, cxCupJob, cxActive, cxGroupTick, cxRoundTick, cxFinalTick, cxFinalPost, cxRoundTies, cxMatchCard, cxMatchLayers, cxStandings, cxCards, cxGroupLayers, cxChain, cxNames, cxWikiBoxes, cxClinched, cxCrestPrep, cxPrep, cxComps, CX_GROUPS, CX_ROUNDS, CX_FINALS, CUPS_WIN, bracketRun, cupDay, cupRun, cupNote, cupSide, roundAr, table2Tick, standingsRun, stRoundGate, stTableSig, stPlayoffStage, stPlayoffKey, stPlayoffParseLeague, stZoneKey, t2Form, t2Standings, t2Layers, t2Render, t2Caption, t2EspnDone, t2RoundOver, t2TickSummary, t2Stale, t2StaleUnresolved, T2_COMPS, TEAMS, TEAMS_EXTRA, NM_DROP, teamKey, playerKey, toArabic, HT_RESUME_LINE, resolve, resolveCheap, EMERALD_ON, emeraldCardUrl, VAR_CARD, varCardUrl, emeraldStatsCardUrl, emeraldFixtureCard, emeraldLineupLayers, emeraldLineupsUrl, emeraldEndroundCard, endroundZonesFromNotes, endroundPayload, endroundPayloadFromT2, endroundArNames, endroundForm, endroundCrest, t2LeagueGames, ENDROUND_RENDER_URL, ENDROUND_ZONES, ENDROUND_BASE, cardImageFor, xurlSplit, cardUrl, firstGoodImage, scorersBlock, goalInfo, espnScorersFallback, espnFinalCheck, fotmobScorersByTeams, verifyFeedGoal, verifyEspnGoal, espnPressMinute, feedGoalMark, verifyGoalDecide, goalScorerRewrite, verifyFtDecide, verifyFeedFt, verifyHtDecide, verifyFeedHt, verifyRedDecide, verifyPenDecide, verifyVarDecide, verifyFeedRed, verifyFeedPen, verifyFeedVar, redInfo, penInfo, varInfo, fmPlayerMatch, verifyFeedKo, verifyKoDecide, koDropKey, koDropMark, koDroppedFor, fixtureTruthDecide, fixtureTruth, koVerdict, mappingHealth, mappingHealthTick, COVERED_LG_PROBES, postFixtureRecord, phantomAudit, verifyAfGoal, afGoalDecide, afFindFixture, afLeagueForFm, afTeamMatch, afFetch, afFixtures, feedLeagueKey, fmFindMatch, fmClock, goalMin, fmMinStr, fmEventTime, parseScore, fmScorersFrom, tr, pl, teamLookup, playerLookup, guardText, guardImageUrl, translitName, phonOK, resolveNames, goodAr, NON_ARABIC_LETTERS, PLAYERS_AR, isBadScorer, tagify, bigTeam, coachOf, badCoachName, groupedLines, POSRANK, POSGRP_AR, koDtLine, espnStatsFor, fmStatsFrom, verifyFtStats, statsCardUrl, statsScorerLayout, fifaRankingFetch, fifaRankingFetchFifa, fifaRankingFetchWiki, fifaIsoDate, fotmobReferee, refereeLine, fmStartedSet, FM_LG, fmMatchLeagues, fmLgKey, fmLiveRecs, fmFinishedRecs, fmDetails, fmKoEvent, FM_FT_ONLY, fmBundleFinished, rankingCardUrl, rankingCaption, rankingTick, rankingSeed, uefaPotwParse, uefaPotwFetch, fmTotwSlot, fmTotwPick, fmTotwFromDetails, awardsRound, AWARDS_CURSOR_KEY, AWARDS_BACKFILL_MAX, potwCaption, totwCaption, potwCardUrl, totwCardUrl, awardsTick, AWARDS_AR, fifaRowAr, fifaDateStr, kickoffTick, koDecide, koGatePass, koArgPlayoff, PLAYOFF_KO_MAX_AGE_MS, logTickSkips, lineupKoWatch, gateDropReason, koCaption, koFetchDay, t2Day, espnEvents, fotmobDay, fotmobEvents, koKey, koSharedKey, koFmKey, koPublish, fmLineupsFrom, fmLineupType, fmLineupsByTeams, fmUnavailableNames, lineupRun, mustCoverTick, mcPublish, mcGoalKey, mcRedKey, isRedCard, isSecondYellow, postedGoalMinutes, applyPostedMinutes, postedGoalKey, mcRetractCheck, mcGoalIdxAppend, mcGoalKeyParts, mcGoalScore, mcWrite, mcGet, mcDay, truthBlockKeyFm, truthBlockKeyPair, truthBlockWrite, isBlocked, trustGet, trustDec, trustBump, trustReset, TRUTH_BLOCK_TTL, TRUTH_TRUST_START, TRUTH_DROP_STATES, TRUTH_HOLD_STATES, concacafImportantNow, isSauDomestic, sauImportantMatch, isBraDomestic, braImportantMatch, isArgDomestic, argImportantMatch, isEgyDomestic, egyImportantMatch, isNewLeagueCup, isCupFinal, cupFinalRound, isEgyBig, isBraBig, isArgBig, isArgPlayoffRound, isAlgBig7, isSauBig, LG_EN, ESPN_LG, makeAccept, extractFbPostId, bumpOkDay, foPost, manualFtTick, manualRound, AMPUTEE_WC, NBA_AR, NBA_CARD_SUMMARY, NBA_CARD_MATCH, nbaFetchDay, nbaPhase, nbaSummaryTick, nbaGameTick, nbaCardUrl, nbaParseEvent, nbaSummaryCaption, nbaGameCaption, nbaSeriesLine, cleanTeamAr, LR, feedJob, feedSplitTick, feedSelfUrl, feedCallSelf, feedHasTransport, feedWatchdogStale, feedAuthOk, FEED_SPLIT_STALE_MS, FEED_SPLIT_TIMEOUT_MS, d1On, d1ClaimOne, d1ClaimMany, d1MarkGoal, d1MarkClaim, d1Unclaim, d1BlockDelete, d1BlockHas, d1ClaimGet, d1PostedTriples, d1PostedTriplesAll, d1ClaimGetAny, d1RoundGet, d1RoundPut, d1RoundPutSafe, d1RoundPosted, d1SnapGet, d1GuardInsert, d1GuardRead, d1Cleanup, d1Reconcile, d1Backfill, d1NoteFallback, d1FbAdd, d1FbList, d1FbClear, d1FbRemove, d1CancelFallbacks, d1MirrorAdd, d1MirrorList, d1MirrorRemove, d1MirrorReconcile, D1_MIRROR_KEY, guardBufRestore, kcPrune, D1_FB_KEY, guardLogRows, GUARD_LOG_KEEP_ROWS, stNextRoundCheck, stWikiRowsFromText, ftSkippedMark, bannedDropLog, FEED_KO_MAX_AGE_MS };
 export const getCard = () => CARD;
 export const setClaimCrit = (v) => { CLAIM_CRIT = !!v; };
 export const getKvLvl = () => KV_LVL;
