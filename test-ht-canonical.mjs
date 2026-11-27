@@ -296,7 +296,7 @@ console.log("== G. source-level ==");
   check("G5 evK3 released when the minute keys fail", src.includes("if (evK3) await unclaim(env, evK3); return false;"));
   check("G6 evK3 released on publish failure", src.includes("if (evK3) await unclaim(env, evK3); await unclaimAll(env, evgK2);"));
   check("G7 FT canonical key untouched", src.includes('"ev:ft:" + ev.id'));
-  check("G8 goal ev: key still text-based (no canonical goal key)", src.includes('evK2 = (kind === "ft" && ev && ev.id) ? ("ev:ft:" + ev.id) : (kind === "ht" && ev && ev.id) ? ("ev:ht:" + ev.id) : ("ev:" + (await sha16(evKey(kind, ar))))'));
+  check("G8 goal ev: key is canonical (P1-18 goalEvKey, not the text key)", src.includes('goalEvKey(fmId, goalMinStr)') && !src.includes('evK2 = (kind === "ft" && ev && ev.id) ? ("ev:ft:" + ev.id) : (kind === "ht" && ev && ev.id) ? ("ev:ht:" + ev.id) : ("ev:" + (await sha16(evKey(kind, ar))))'));
 }
 
 globalThis.fetch = realFetch;
