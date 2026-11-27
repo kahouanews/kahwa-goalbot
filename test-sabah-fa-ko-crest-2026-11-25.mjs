@@ -36,8 +36,8 @@ ok("teamLookup Sabah FA == صباح", teamLookup("Sabah FA") === "صباح");
 // (b) the shared key: feed spelling vs ESPN spelling coincide
 ok("shared key feed==detector",
   koSharedKey("Sabah FA", "Barcelona", DAY) === koSharedKey("Sabah FK", "Barcelona", DAY));
-ok("shared key is ko:shared:20261125:barcelona:sabah",
-  koSharedKey("Sabah FA", "Barcelona", DAY) === "ko:shared:20261125:barcelona:sabah");
+ok("shared key is ko:shared:20261125:برشلونة:صباح",
+  koSharedKey("Sabah FA", "Barcelona", DAY) === "ko:shared:20261125:برشلونة:صباح"); // 2026-11-27 (P2-29): the shared key's team components are teamCanon (Arabic) now — "Sabah FA" vs "Sabah FK" still coincide (both صباح), which is what this test guards
 // (c) end-to-end on the real inputs: the actor's score line vs the ESPN event
 const sc = parseScore("⚽ KICKOFF — Sabah FA 0–0 Barcelona. UEFA Champions League");
 ok("parseScore home is Sabah FA", sc && sc.home === "Sabah FA");

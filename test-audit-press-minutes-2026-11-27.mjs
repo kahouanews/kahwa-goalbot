@@ -342,9 +342,9 @@ const NASSR_WAAD = () => SC("GOAL! 22' — Mohammed Waad scores for Al-Sadd. Al 
 {
   const env = makeEnv(BASE_ENV);
   const key = await feedGoalMark(env, 6112252, JUVE_BOGA(), { min: "73", p: "Jérémie Boga", team: "Juventus" });
-  check("D1 feedGoalMark writes the rendered minute: key mcgoal:6112252:73:juventus:jboga", key === "mcgoal:6112252:73:juventus:jboga" && (await env.STATE.get(key)) === "1", key);
+  check("D1 feedGoalMark writes the rendered minute: key mcgoal:6112252:73:يوفنتوس:jboga", key === "mcgoal:6112252:73:يوفنتوس:jboga" && (await env.STATE.get(key)) === "1", key); // 2026-11-27 (P2-29): the team component is canonical Arabic now; the minute (73') is what this check pins
   const pm = await postedGoalMinutes(env, 6112252);
-  check("D2 postedGoalMinutes reads 73' back for jboga", (pm.get("juventus:jboga") || []).includes("73"), JSON.stringify([...pm]));
+  check("D2 postedGoalMinutes reads 73' back for jboga", (pm.get("يوفنتوس:jboga") || []).includes("73"), JSON.stringify([...pm])); // 2026-11-27 (P2-29): Arabic team component
 }
 
 // ---------- E. End-to-end: Boga goal post renders 73' and records 73' ----------
@@ -357,9 +357,9 @@ const NASSR_WAAD = () => SC("GOAL! 22' — Mohammed Waad scores for Al-Sadd. Al 
   const out = await runFeed(env);
   const cap = posted[0] || "";
   check("E1 end-to-end: Boga goal post renders the press minute 73'", cap.includes("في الدقيقة 73") && !cap.includes("في الدقيقة 72"), cap.slice(0, 160));
-  check("E2 end-to-end: posted marker carries 73' (not the actor's 72')", (await env.STATE.get("mcgoal:6112252:73:juventus:jboga")) === "1", [...env._store.keys()].filter((k) => k.startsWith("mcgoal:")).join(","));
+  check("E2 end-to-end: posted marker carries 73' (not the actor's 72')", (await env.STATE.get("mcgoal:6112252:73:يوفنتوس:jboga")) === "1", [...env._store.keys()].filter((k) => k.startsWith("mcgoal:")).join(",")); // 2026-11-27 (P2-29): Arabic team component
   const pm = await postedGoalMinutes(env, 6112252);
-  check("E3 end-to-end: posted index carries 73' so the FT inherits it", (pm.get("juventus:jboga") || []).includes("73"), JSON.stringify([...pm]));
+  check("E3 end-to-end: posted index carries 73' so the FT inherits it", (pm.get("يوفنتوس:jboga") || []).includes("73"), JSON.stringify([...pm])); // 2026-11-27 (P2-29): Arabic team component
   void out;
 }
 

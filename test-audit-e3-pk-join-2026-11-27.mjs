@@ -36,10 +36,10 @@ function makeEnv(vars = {}) {
   const env = makeEnv();
   const FM_ID = "6112277";
   const key = mcGoalKey(FM_ID, { timeStr: "29", time: 29, isHome: true, player: { name: "Gouiri" } }, "Marseille", "Levski Sofia", null);
-  check("Gouiri: feed marker key carries the surname-only pk ggouiri", key === `mcgoal:${FM_ID}:29:marseille:ggouiri`, key);
+  check("Gouiri: feed marker key carries the surname-only pk ggouiri", key === `mcgoal:${FM_ID}:29:مارسيليا:ggouiri`, key); // 2026-11-27 (P2-29): the team component is canonical Arabic now; the pk ggouiri is what this check pins
   await mcGoalIdxAppend(env, key, 86400);
   const pm = await postedGoalMinutes(env, FM_ID);
-  check("Gouiri: posted index holds marseille:ggouiri -> [29]", JSON.stringify(pm.get("marseille:ggouiri")) === JSON.stringify(["29"]), JSON.stringify([...pm]));
+  check("Gouiri: posted index holds مارسيليا:ggouiri -> [29]", JSON.stringify(pm.get("مارسيليا:ggouiri")) === JSON.stringify(["29"]), JSON.stringify([...pm])); // 2026-11-27 (P2-29): Arabic team component
   // The FT path reads FotMob: full name, feed minute 28', penalty.
   const det = { content: { matchFacts: { events: { events: [
     { type: "Goal", time: 28, timeStr: 28, suffix: "Pen", player: { name: "Amine Gouiri" }, isHome: true, overloadTime: 28 },
@@ -107,10 +107,10 @@ function makeEnv(vars = {}) {
 
 // ---------- (f) exact-match behaviour unchanged (regression anchor) ----------
 {
-  check("postedGoalKey unchanged: full name -> agouiri, surname-only -> ggouiri",
-    postedGoalKey("Marseille", "Amine Gouiri") === "marseille:agouiri" &&
-    postedGoalKey("Marseille", "Gouiri") === "marseille:ggouiri",
-    postedGoalKey("Marseille", "Amine Gouiri") + " / " + postedGoalKey("Marseille", "Gouiri"));
+  check("postedGoalKey canonical (P2-29): full name -> agouiri, surname-only -> ggouiri",
+    postedGoalKey("Marseille", "Amine Gouiri") === "مارسيليا:agouiri" &&
+    postedGoalKey("Marseille", "Gouiri") === "مارسيليا:ggouiri",
+    postedGoalKey("Marseille", "Amine Gouiri") + " / " + postedGoalKey("Marseille", "Gouiri")); // 2026-11-27 (P2-29): postedGoalKey is canonicalised through teamCanon now — the pk (agouiri/ggouiri) is unchanged, only the team component is Arabic. The hand-built Latin maps below still pass: applyPostedMinutes accepts the legacy Latin form for 24h.
   const pm = new Map([["inter:fesposito", ["32", "16"]]]);
   const goals = [
     { team: "Inter", p: "Francesco Pio Esposito", min: "33" },
