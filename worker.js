@@ -7695,6 +7695,8 @@ async function standingsRun(env, dry = false, force = false) {
       // kahwa_table card. Leagues with no ENDROUND_ZONES config (bra/sau/egy/…) keep the old
       // text-only + emerald_endround_blocked behaviour. The round key rk is still sealed below
       // (see the `if (!dry) await env.STATE.put(rk...)` after send2), so the round is not re-posted.
+      // P0-8 (2026-11-27): seal ONLY on confirmed publish — send2 returns silently when the caption is banned, the three-clock line is missing, or the daily cap is hit, so the round key must not be written unless out grew. Mirrors the playoff branch above (out.length === n0 -> skip without sealing, next :05 tick retries).
+      const n0 = out.length;
       if (EMERALD_ON(env)) {
         let image = "";
         if (!ENDROUND_ZONES[L.k]) { await guardLog(env, "emerald_endround_blocked", msg, [L.k, "round " + rnd]); }
@@ -7717,6 +7719,7 @@ async function standingsRun(env, dry = false, force = false) {
           xl(IL, part, cols === 3 ? 22 : cols > 1 ? Math.min(fs, 30) : fs, "FFFFFF", "north_east", cols === 3 ? 55 + c * 335 : cols > 1 ? 70 + c * 500 : 110, 290, `_left_line_spacing_${cols === 3 ? 4 : cols > 1 ? Math.round(fs * 0.25) : -2}`); }
         await send2(env, "standings", msg, dry, out, await xurlBig("table", IL));
       }
+      if (out.length === n0) { out.push({ id: L.k, skip: "send2 refused (round table)" }); continue; } // P0-8 (2026-11-27): refused (banned word / three-clock line / day cap) — the round key is NOT sealed, so the next tick retries
       if (!dry) { await d1RoundPutSafe(env, L.k, tb.suf, rnd, "round"); await env.STATE.put(rk, "1", { expirationTtl: 2592000 }); }
       posted = true;
     }
@@ -8518,7 +8521,7 @@ async function table2Tick(env, o = {}) {
         if (now - seen < 8 * 60000 && !(C.uefa && snap)) { out.push({ lg: C.lg, wait: "settle", secs: Math.ceil((8 * 60000 - (now - seen)) / 1000) }); continue; }
         const roundEnds = !evN.length;
         if (!roundEnds && (C.uefa || env.TABLE_MIDROUND === "false" || doneT.length < 4)) { if (!dry || o.sim) await env.STATE.put(dayKey, "midround-skip", { expirationTtl: 172800 }); out.push({ lg: C.lg, skip: "midround-skip" }); continue; }
-        const T = await t2Standings(env, C); if (T.err) { out.push({ lg: C.lg, skip: T.err }); if (!dry || o.sim) await env.STATE.put(dayKey, "err:" + T.err, { expirationTtl: 172800 }); continue; }
+        const T = await t2Standings(env, C); if (T.err) { out.push({ lg: C.lg, skip: T.err }); continue; } // P0-6 (2026-11-27): NEVER seal on a transient standings error ("standings fetch" / "no table" / "unverified name" are all retryable) — the next tick retries, same as the t2day-null branch above; sealing here killed the round table for 48h on one failed ESPN fetch
         if (snap) { const stale = t2Stale(doneT, T, snap); // snap read above (settle decision) — reused, not re-read
           if (stale) { if (now - seen > 3 * 3600000) { if (!dry || o.sim) await env.STATE.put(dayKey, "espn-not-updated", { expirationTtl: 172800 }); out.push({ lg: C.lg, skip: "ESPN table never reflected today's games" }); } else out.push({ lg: C.lg, wait: "espn-table-stale" }); continue; } }
         if (hist.some((h) => h.sig === T.sig)) { if (!dry || o.sim) await env.STATE.put(dayKey, "same-sig", { expirationTtl: 172800 }); out.push({ lg: C.lg, skip: "same-sig" }); continue; } // never an identical repost
@@ -8528,13 +8531,17 @@ async function table2Tick(env, o = {}) {
         let F = { fetched: 0, bad: [] };
         if (!C.uefa && !o.sim) { F = await t2Form(env, C, T, { max: 8 }); if (F.bad.length && now - seen < 2 * 3600000) { out.push({ lg: C.lg, wait: "form not complete yet", bad: F.bad }); break; } } // next tick fetches the rest
         if (kind === "round" && env.ROUND_ALBUM !== "false" && !o.sim) { // table + scorers = ONE album post (daily calendar v1)
-          if (!dry) await env.STATE.put(dayKey, kind, { expirationTtl: 172800 });
-          await t2RoundAlbum(env, C, T, kind, dry, out, `${doneT.length} match(es) finished ${today}`, F, now);
+          // P0-7 (2026-11-27): seal ONLY on confirmed publish — t2RoundAlbum returns false on a banned caption, render error or send2 refusal (day cap); sealing before the call lost the round table for 48h on any of those
+          if (await t2RoundAlbum(env, C, T, kind, dry, out, `${doneT.length} match(es) finished ${today}`, F, now)) {
+            if (!dry) await env.STATE.put(dayKey, kind, { expirationTtl: 172800 });
+          }
           break;
         }
-        await t2Publish(env, C, T, kind, dry, out, `${doneT.length} match(es) finished ${today}`, o.sim, now);
-        if (!dry || o.sim) await env.STATE.put(dayKey, kind, { expirationTtl: 172800 });
-        if (kind === "round" && LG_LOGO[C.lg]) { if (F.fetched <= 4) { try { await scorersCard(env, { k: C.lg, ar: C.ar }, dry, out); } catch {} } else if (!dry || o.sim) await env.STATE.put("t2scp", C.lg, { expirationTtl: 7200 }); } // scorers card now, or next tick (subrequest budget)
+        // P0-7 (2026-11-27): seal ONLY when t2Publish returns success — it returns false on a send2 refusal / render error, and the old unconditional seal lost the round table for 48h (the cap resets at midnight; the next tick retries). The scorers companion rides the confirmed post only.
+        if (await t2Publish(env, C, T, kind, dry, out, `${doneT.length} match(es) finished ${today}`, o.sim, now)) {
+          if (!dry || o.sim) await env.STATE.put(dayKey, kind, { expirationTtl: 172800 });
+          if (kind === "round" && LG_LOGO[C.lg]) { if (F.fetched <= 4) { try { await scorersCard(env, { k: C.lg, ar: C.ar }, dry, out); } catch {} } else if (!dry || o.sim) await env.STATE.put("t2scp", C.lg, { expirationTtl: 7200 }); } // scorers card now, or next tick (subrequest budget)
+        }
         break; // one card per tick (subrequest budget)
       }
       // no match today (or not started): data-only changes (deduction, ESPN correction) at most every 6 h
@@ -9275,14 +9282,17 @@ async function t2RoundAlbum(env, C, T, kind, dry, out, why, F, now) {
   if (isBanned(msg)) { out.push({ lg: C.lg, skip: "banned" }); return false; }
   const key = `t2r:${C.lg}:${T.n}:${String(T.sig || "").slice(0, 24)}`;
   const item = { key, images: [R.card], message: msg, story: R.story, made: now, due: holdUntil(now), scorersLg: LG_LOGO[C.lg] ? C.lg : "" };
-  // mark the table as posted BEFORE publishing (a crash can lose a post, never duplicate it)
-  if (!dry) {
-    const hist = JSON.parse((await env.STATE.get(`t2hist:${C.lg}`)) || "[]"); hist.unshift({ t: now, sig: T.sig, psig: T.psig, n: T.n, kind, album: 1 });
-    await env.STATE.put(`t2hist:${C.lg}`, JSON.stringify(hist.slice(0, 12)), { expirationTtl: 86400 * 300 });
-    await env.STATE.put(`t2snap:${C.lg}`, JSON.stringify(Object.fromEntries(T.rows.map((r) => [r.id, r.P]))), { expirationTtl: 86400 * 300 });
-  }
+  // P0-7 (2026-11-27): mark hist/snap ONLY on a confirmed handoff (queued or published). The old code marked BEFORE publishing ("a crash can lose a post, never duplicate it") — but on a publishAlbum refusal that early mark poisoned the retry two ways: the snap's P equalled the fresh table's P so the next tick waited "espn-table-stale" (then sealed "espn-not-updated"), and the hist entry tripped the same-sig guard. Duplicate protection on a crash between publish and mark still holds: publishAlbum's own `alb:` claim (30d) makes the retry return "dup", which counts as posted below.
+  const markHistSnap = async () => {
+    if (!dry) {
+      const hist = JSON.parse((await env.STATE.get(`t2hist:${C.lg}`)) || "[]"); hist.unshift({ t: now, sig: T.sig, psig: T.psig, n: T.n, kind, album: 1 });
+      await env.STATE.put(`t2hist:${C.lg}`, JSON.stringify(hist.slice(0, 12)), { expirationTtl: 86400 * 300 });
+      await env.STATE.put(`t2snap:${C.lg}`, JSON.stringify(Object.fromEntries(T.rows.map((r) => [r.id, r.P]))), { expirationTtl: 86400 * 300 });
+    }
+  };
   if (item.due || (F && F.fetched > 4) || dry) { // held to 10:30, or no subrequest budget left for scorers + publishing in this tick
     if (!dry) await albQueue(env, item);
+    await markHistSnap(); // queued = confirmed handoff (albDrain posts it); the round is handled
     out.push({ lg: C.lg, kind: "round_album", queued: true, due: item.due ? new Date(item.due).toISOString() : "next tick", why, card: R.card, story: R.story, message: msg });
     return true;
   }
@@ -9290,7 +9300,9 @@ async function t2RoundAlbum(env, C, T, kind, dry, out, why, F, now) {
   if (S) { item.images.push(S.image); item.message = msg.replace("\n\n#", `\n${S.lead}\n\n#`); }
   const res = await publishAlbum(env, { key, images: item.images, message: item.message, story: R.story, storyKind: "table2", tier: "R" });
   out.push({ lg: C.lg, kind: "round_album", why, images: item.images, message: item.message, ...res });
-  return true;
+  // P0-7 (2026-11-27): the caller seals the day ONLY when this returns true — a publishAlbum refusal (cap / fail / guard_block / banned / three_clock_missing / bad_images) must return false, or the seal fires on a post that never went out. "dup" counts as posted: the album was already claimed once, so the round is not lost.
+  if (res.via === "chain" || res.via === "make_first_card" || res.via === "dry" || res.via === "dup") { await markHistSnap(); return true; }
+  return false;
 }
 // lineup published for a match -> its kickoff card is not needed (TOP matches)
 const luKey = (a, b) => "luk:" + [a, b].map((x) => teamLookup(x) || teamKey(x).k).sort().join("|");
