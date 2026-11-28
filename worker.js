@@ -2061,6 +2061,7 @@ function koVerdict(state) {
 // never write a block. Only a reason-based postponed drops.
 const TRUTH_DROP_STATES = ["postponed", "cancelled"]; // (chunk04 P0-1) suspended/abandoned are NOT proven-dead — a resumed match must keep coverage; they HOLD, like postponed-late
 const TRUTH_HOLD_STATES = ["not-started", "absent", "unknown", "postponed-late", "suspended", "abandoned"];
+const TRUTH_SOFT_HOLD = ["not-started", "postponed-late", "absent", "unknown"]; // 2026-11-28 (Yanga–MCA follow-up, Opus Fix 2): the hold states that are INFERRED or silence — never a proven death. A live ESPN signal beats them once the hold has outlived FotMob's normal lag (8 min). suspended/abandoned stay HARD holds (reason-based facts); reason-based postponed/cancelled DROP above, never hold. Note postponed-late can only exist when the KO is >15 min old (fixtureTruthDecide's inference rule), so the 8-min threshold is already implied there — PR #95's immediate override for it stands unchanged.
 const TRUTH_BLOCK_STATES = ["postponed", "cancelled"]; // the only states that may write a 7-day truth block
 
 // emitted a complete phantom half (KO 1–0, GOAL 32', HT 1–1) for a Ligue 1
@@ -7594,6 +7595,9 @@ async function kickoffTick(env, dry = false) { // poll today's popular matches, 
           // untouched); the other hold states still hold.
           if (tKo.state === "postponed-late" && e.st === "in") {
             try { await guardLog(env, "ko_truth_override", `${e.home} vs ${e.away} — ${e.lgName || L.k} :: detector KO proceeds, live signal beats inferred postponed-late (${tKo.why || "U5-postponed-late"})`, ["espn", "fm" + (tKo.fmId || "?")]); } catch {}
+          } else if (tKo.state !== "postponed-late" && TRUTH_SOFT_HOLD.includes(tKo.state) && e.st === "in" && !/suspend|abandon|postpon|cancel/i.test(`${e.stName || ""} ${e.stDetail || ""}`) && !Number.isNaN(Date.parse(e.date)) && (now - Date.parse(e.date)) >= 8 * 60000) {
+            // 2026-11-28 (Yanga–MCA follow-up, Opus Fix 2): the soft-hold override — FotMob's snapshot is stale/pre-KO (not-started/absent/unknown), but ESPN has said "in" for 8+ min, past FotMob's normal lag, so the live signal wins and the KO proceeds. suspended/abandoned never reach here (not in TRUTH_SOFT_HOLD); reason-based postponed/cancelled dropped above. This is the gap PR #95 left: it overrode postponed-late only, so a stale pre-KO snapshot held the KO with no override at all for the first 15 min.
+            try { await guardLog(env, "ko_truth_override", `${e.home} vs ${e.away} — ${e.lgName || L.k} :: detector KO proceeds, ESPN live 8+ min beats FotMob ${tKo.state} (${tKo.why || "?"})`, ["espn", "fm" + (tKo.fmId || "?")]); } catch {}
           } else {
             d = { fire: false, next: prev, why: "truth_" + tKo.state };
             const hkDay = ymd(new Date(e.date));
