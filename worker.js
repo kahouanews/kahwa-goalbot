@@ -8335,8 +8335,10 @@ function nbaParseEvent(e) { // ESPN scoreboard event -> flat game record; null w
 // 200, 28 Nov 2026) -> ALT1: ESPN site.api.espn.com via the existing
 // nbaFetchDay -> ALT2: 365Scores comp 103 current. Every leg maps to the
 // SAME flat game record nbaParseEvent returns, so the tick cannot tell which
-// leg fed it. Flag SRC_NBA, default OFF; activation is a separate step on
-// Momo's order. Every fetch never throws; every parser is pure, never throws.
+// leg fed it. Flag SRC_NBA, default ON since activation 2026-11-28 on
+// Momo's order ("فعل كل شي"); only an explicit "0"/"false" disables it.
+// No new Worker variable was added (64-var cap headroom preserved).
+// Every fetch never throws; every parser is pure, never throws.
 // S3 is "today" only (no date parameter): it is skipped when the requested
 // day is not today (UTC) and ESPN/365 cover other days. An S3 empty board
 // is authoritative (no games today) and does NOT fall through; an empty ESPN
@@ -8344,7 +8346,7 @@ function nbaParseEvent(e) { // ESPN scoreboard event -> flat game record; null w
 // suspicious), and two agreeing empty boards report ok via "espn".
 const SRC_NBA_S3_URL = "https://nba-prod-us-east-1-mediaops-stats.s3.amazonaws.com/NBA/liveData/scoreboard/todaysScoreboard_00.json";
 const SRC_NBA_365_URL = "https://webws.365scores.com/web/games/current/?appTypeId=5&langId=27&competitions=103";
-const SRC_NBA_ON = (env) => FLAG_ON(env.SRC_NBA);
+const SRC_NBA_ON = (env) => { const v = env.SRC_NBA; if (v === undefined || v === null || String(v).trim() === "") return true; return FLAG_ON(v); }; // ACTIVATION 2026-11-28: unset/null/"" = ON; only explicit "0"/"false" = OFF
 function srcNbaNum(v) { // score -> finite number; null/undefined/"" or negative (365Scores -1 = no score yet) -> NaN, like parseInt(undefined) in nbaParseEvent
   if (v === null || v === undefined || v === "") return NaN;
   const n = Number(v);
@@ -8593,7 +8595,7 @@ async function nbaSummaryTick(env, opts = {}) { // 09:00 CET summary (08:00 UTC 
     if (phase === "off") { if (!dry) await nbaSeasonStaleGuard(env, day); out.push({ day, skip: "off" }); return; }
     if (NBA_PER_GAME.has(phase)) { out.push({ day, phase, skip: "per_game_phase" }); return; }
     let games = [];
-    try { games = await nbaFetchDay(env, day); } catch { games = []; }
+    try { const r = await srcNbaDay(env, day); games = (r && r.games) || []; } catch { games = []; } // ACTIVATION 2026-11-28: S3 -> ESPN (nbaFetchDay) -> 365Scores via srcNbaDay; same flat shape, same tick logic below
     const finals = (games || []).filter((g) => g && g.st === "post" && Number.isFinite(g.hs) && Number.isFinite(g.as));
     if (!finals.length) { out.push({ day, phase, skip: "no_games" }); return; }
     const fresh = [];
@@ -8833,7 +8835,7 @@ async function nbaGameTick(env, opts = {}) { // per-game FT trigger (Cup knockou
   const seen = new Set();
   for (const d of days) {
     let games = [];
-    try { games = await nbaFetchDay(env, d); } catch { games = []; }
+    try { const r = await srcNbaDay(env, d); games = (r && r.games) || []; } catch { games = []; } // ACTIVATION 2026-11-28: S3 -> ESPN (nbaFetchDay) -> 365Scores via srcNbaDay; same flat shape, same tick logic below
     if (!dry && nbaPhase(d) === "off") await nbaSeasonStaleGuard(env, d); // (chunk04 P2-19) the phase gate below skips every game on an off day — the stale-table line must fire even when the day has no games
     for (const g of (games || [])) {
       if (!g || seen.has(g.id)) continue; seen.add(g.id);
