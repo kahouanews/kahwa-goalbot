@@ -8630,8 +8630,11 @@ async function nbaSummaryTick(env, opts = {}) { // 09:00 CET summary (08:00 UTC 
 // 23,020 B). ALT1 IHF is a VERIFIER ONLY (script-rendered, no JSON —
 // never yields games). ALT2 TheSportsDB is schedule/ID map ONLY (never
 // scores), sparse + KV-cached + silent fallback (a 429 skips, never throws).
-// Flag SRC_HANDBALL, default OFF. This section only fetches + normalizes;
-// it posts nothing — the tick wiring comes in a later step.
+// Flag SRC_HANDBALL, default ON since activation (2026-11-28): UNSET/null
+// means ON; only an explicit "0"/"false" means OFF. No new Worker variable
+// (64-var cap headroom preserved). This section only fetches + normalizes;
+// handballTick below is fetch-only too — it posts nothing; the per-minute
+// chain wiring comes in a separate final PR.
 // Normalized game: { id, home, away, hs, as, st, min, ko, lg }
 //   st: "pre" | "in" | "post"; min: live minute or null; ko: ISO start;
 //   lg: competition/league id; hs/as: null when not started / schedule-only.
@@ -8643,7 +8646,9 @@ const SRC_HB_TSDB_LEAGUES_URL = "https://www.thesportsdb.com/api/v1/json/123/sea
 const SRC_HB_TSDB_LEAGUES_TTL = 86400; // league list barely changes
 const SRC_HB_TSDB_TTL = 3600; // per-league next-events cache (sparse polling)
 const SRC_HB_TSDB_MAX_LEAGUES = 3; // sparse: at most 3 league event-fetches per call
-const SRC_HANDBALL_ON = (env) => FLAG_ON(env.SRC_HANDBALL);
+// Activation 2026-11-28: default ON — UNSET/null/"" means ON, only an explicit
+// "0" or "false" means OFF (FLAG_ON's default-OFF semantics do not apply here).
+const SRC_HANDBALL_ON = (env) => { const s = String((env && env.SRC_HANDBALL) ?? "").trim().toLowerCase(); return !(s === "0" || s === "false"); };
 
 function srcHbParse365(json) { // pure, never throws. 365Scores games[] shape (fixtures s365_hand_ehf542.json / s365_hand_wc644.json).
   try {
@@ -8822,7 +8827,24 @@ async function srcHandballDay(env, ymd) { // PRIMARY -> ALT1(verify) -> ALT2. Ne
   }
 }
 
-export { srcHandballDay, srcHbVerifyIhf, srcHbParse365, srcHbParseTsdb, srcHbFetch365, srcHbFetchTsdb, SRC_HANDBALL_ON };
+export { srcHandballDay, srcHbVerifyIhf, srcHbParse365, srcHbParseTsdb, srcHbFetch365, srcHbFetchTsdb, SRC_HANDBALL_ON, handballTick };
+
+async function handballTick(env, o = {}) { // activation tick (2026-11-28): fetch-only summary for today's Algiers day; posts nothing, claims nothing, no KV writes beyond the leg's own caches + the guard line. Never throws.
+  let ymdDZ = "";
+  try {
+    ymdDZ = (o && o.ymd) || t2ymdDZ((o && o.now) || Date.now()); // Algiers calendar day (UTC+1, no DST) — same helper as kickoffTick/table2
+    const out = await srcHandballDay(env, ymdDZ);
+    const games = (out && Array.isArray(out.games)) ? out.games : [];
+    const live = games.filter((g) => g.st === "in").length;
+    const fin = games.filter((g) => g.st === "post").length;
+    const summary = { ok: !!(out && out.ok), via: (out && out.via) || "none", games: games.length, live, final: fin, ymd: ymdDZ };
+    await guardLog(env, "src_hb_tick", `via=${summary.via} games=${games.length} live=${live} final=${fin}`, ["src", "handball"]);
+    return summary;
+  } catch (e) {
+    try { await guardLog(env, "src_hb_tick", "handballTick failed: " + String((e && e.message) || e).slice(0, 120), ["src", "handball"]); } catch {}
+    return { ok: false, via: "error", games: 0, live: 0, final: 0, ymd: ymdDZ };
+  }
+}
 async function nbaGameTick(env, opts = {}) { // per-game FT trigger (Cup knockout / Play-In / conf semis / conf finals / Finals): Final status only, claimOnce "nba:ft:<id>", caption = result + series standing + top scorer. Runs on the per-minute tick; never posts live/quarter scores.
   const out = [];
   const dry = !!opts.dry;
