@@ -3507,10 +3507,13 @@ function emeraldLineupLayers(d) { // PURE: d = {lg, home:{en,ar,formation,coach,
   }
   return L;
 }
-async function emeraldLineupsUrl(env, d) { // -> Cloudinary URL (chained via xurlBig when >5.8K chars); throws on build/upload failure
+async function emeraldLineupsUrl(env, d, opts = {}) { // -> Cloudinary URL (chained via xurlBig when >5.8K chars); throws on build/upload failure; opts.noCrests skips crest resolution (PR #5 crestless retry — a dead crest URL can poison the whole chained upload)
   const data = { ...d, home: { ...d.home }, away: { ...d.away } };
-  try { data.home.hcr = await crestFor(env, d.home.en); } catch { data.home.hcr = null; }
-  try { data.away.hcr = await crestFor(env, d.away.en); } catch { data.away.hcr = null; }
+  if (opts && opts.noCrests) { data.home.hcr = null; data.away.hcr = null; }
+  else {
+    try { data.home.hcr = await crestFor(env, d.home.en); } catch { data.home.hcr = null; }
+    try { data.away.hcr = await crestFor(env, d.away.en); } catch { data.away.hcr = null; }
+  }
   return xurlBig("lineups", emeraldLineupLayers(data), "kahwa_emerald_lineups", "w_1080");
 }
 // ===== Emerald end-round table card (2026-11-24, Momo order: the end-round card MUST exist like the others) =====
@@ -10273,11 +10276,16 @@ async function xurlBig(type, L, baseOverride, pre) { // baseOverride: full base 
   for (let ci = 0; ci < chunks.length; ci++) {
     const url = mk(base, chunks[ci]);
     if (ci === chunks.length - 1) return url;
-    const id = `${type}_${h.toString(36)}_${ci + 1}`, fd = new FormData();
-    fd.append("upload_preset", "kahwa_br"); fd.append("public_id", `kahwa_br/${id}`); fd.append("file", url); // explicit kahwa_br/ folder in the id: the preset does NOT force it (verified 24 Nov 2026: a bare id uploads root-level, so the old bare-id + kahwa_br/ reference 404d every chained card)
+    const id = `${type}_${h.toString(36)}_${ci + 1}`; // explicit kahwa_br/ folder in the id: the preset does NOT force it (verified 24 Nov 2026: a bare id uploads root-level, so the old bare-id + kahwa_br/ reference 404d every chained card)
     // F-WAVE chunk05 P2-17: an upload failure THROWS (never silently falls back to the previous base — that produced a card with missing layers, which Cloudinary 404s). Callers degrade to text-only; the message carries the xurl_chain_fail tag for the guard log.
-    const r = await fetch("https://api.cloudinary.com/v1_1/l7scqr2u/image/upload", { method: "POST", body: fd }); const j = await r.json().catch(() => ({}));
-    if (!r.ok || !j.public_id) throw new Error("xurl_chain_fail: cloudinary upload failed" + (r && r.status ? " status=" + r.status : ""));
+    // 2026-11-28 (cards radical fix #5): ONE retry of a failed chunk upload — a transient Cloudinary failure no longer kills the whole card on the first attempt. No retry on subrequest-budget errors (isPreSendErr): the budget does not recover inside the tick. The upload POST is idempotent (same public_id, overwrite), so the retry is safe; the FormData is rebuilt per attempt.
+    let r, j, okUpload = false;
+    for (let attempt = 0; attempt < 2 && !okUpload; attempt++) {
+      const fd = new FormData(); fd.append("upload_preset", "kahwa_br"); fd.append("public_id", `kahwa_br/${id}`); fd.append("file", url);
+      try { r = await fetch("https://api.cloudinary.com/v1_1/l7scqr2u/image/upload", { method: "POST", body: fd }); j = await r.json().catch(() => ({})); okUpload = !!(r.ok && j.public_id); }
+      catch (e) { if (isPreSendErr(e) || attempt === 1) throw e; }
+    }
+    if (!okUpload) throw new Error("xurl_chain_fail: cloudinary upload failed" + (r && r.status ? " status=" + r.status : ""));
     base = j.public_id;
   }
 }
@@ -10788,7 +10796,16 @@ async function lineupRun__0(env, dry = false) {
           let url;
           try { url = await emeraldLineupsUrl(env, luData); } catch (e) { luFailWhy = "chain_fail"; throw e; } // URL build / chained Cloudinary upload failed
           try { luImage = dry ? url : await firstGoodImage([url]); } catch (e) { luFailWhy = isPreSendErr(e) ? "budget" : "validate_fail"; throw e; } // firstGoodImage rethrows budget errors on the first attempt (unrun check, not a failed image)
-          if (!dry && !luImage) { luFailWhy = "validate_empty"; await guardLog(env, "emerald_card_fail", msg, ["lineup", "firstGoodImage-empty"]); }
+          if (!dry && !luImage) {
+            luFailWhy = "validate_empty"; await guardLog(env, "emerald_card_fail", msg, ["lineup", "firstGoodImage-empty"]);
+            // 2026-11-28 (cards radical fix #5): ONE crestless rebuild — a dead crest URL can poison the whole chained upload, so retry without crests before giving up on the card. Inside the existing try/catch, so a failure here can only keep the card text-only (the status quo), never break a working card.
+            try {
+              const url2 = await emeraldLineupsUrl(env, luData, { noCrests: true });
+              const img2 = await firstGoodImage([url2]);
+              if (img2) { luImage = img2; luFailWhy = ""; await guardLog(env, "lineup_crestless_retry", msg, ["lineup", "ok"]); }
+              else await guardLog(env, "lineup_crestless_retry", msg, ["lineup", "fail"]);
+            } catch (e2) { await guardLog(env, "lineup_crestless_retry", msg, ["lineup", isPreSendErr(e2) ? "budget" : "throw"]); }
+          }
         } catch (err) { await guardLog(env, "emerald_card_fail", msg, ["lineup", luFailWhy || "unknown", String(err && err.message || err).slice(0, 80)]); luImage = ""; } // loud fail: text-only post, never the legacy lineup card
       } else {
         const IL = [];
