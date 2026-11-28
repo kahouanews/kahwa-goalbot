@@ -10,8 +10,9 @@
 // Run: node test-ufc-src-2026-11-28.mjs (exit 1 on any FAIL)
 import {
   srcUfcEvent, srcUfcParseFightcenter, srcUfcParseSherdog, srcUfcParseTsdb,
-  SRC_UFC_ON, subReset, subCount,
+  SRC_UFC_ON, SRC_UFC_NEXT_EVENT_ID, ufcTick, guardFlush, subReset, subCount,
 } from "./worker.js";
+import { readFileSync } from "node:fs";
 
 let pass = 0, fail = 0;
 const ok = (name, cond, extra = "") => { if (cond) { pass++; console.log("PASS —", name); } else { fail++; console.log("FAIL —", name, extra); } };
@@ -112,20 +113,23 @@ function fakeEnv(initial = {}) {
     SRC_UFC: "1", _store: store,
     STATE: {
       get: async (k, fmt) => {
-        if (k === "guard:log") return "[]";
+        if (k === "guard:log") return store.has(k) ? store.get(k) : "[]";
         if (!store.has(k)) return null;
         const v = store.get(k);
         if (fmt === "json" && typeof v === "string") { try { return JSON.parse(v); } catch { return v; } }
         return v;
       },
       put: async (k, v) => { store.set(k, String(v)); },
+      putBatched: async (k, v) => { store.set(k, String(v)); },
       delete: async (k) => { store.delete(k); },
     },
   };
 }
 
 // ---------- (0) flag ----------
-ok("F0 SRC_UFC_ON: 1/true on, 0/unset off", SRC_UFC_ON({ SRC_UFC: "1" }) && SRC_UFC_ON({ SRC_UFC: "true" }) && !SRC_UFC_ON({ SRC_UFC: "0" }) && !SRC_UFC_ON({}));
+// ACTIVATION (2026-11-28): UNSET/null/empty = ON; only explicit "0"/"false" = OFF.
+// No new Worker variable is added (64-var cap headroom preserved).
+ok("F0 SRC_UFC_ON: 1/true/unset/null/empty on, 0/false off", SRC_UFC_ON({ SRC_UFC: "1" }) && SRC_UFC_ON({ SRC_UFC: "true" }) && SRC_UFC_ON({}) && SRC_UFC_ON({ SRC_UFC: undefined }) && SRC_UFC_ON({ SRC_UFC: null }) && SRC_UFC_ON({ SRC_UFC: "" }) && SRC_UFC_ON(null) && !SRC_UFC_ON({ SRC_UFC: "0" }) && !SRC_UFC_ON({ SRC_UFC: "false" }) && !SRC_UFC_ON({ SRC_UFC: "FALSE" }));
 
 // ---------- (1) fightcenter parse: finished bouts ----------
 {
@@ -171,7 +175,7 @@ ok("T2 parse garbage -> null", srcUfcParseTsdb(null) === null && srcUfcParseTsdb
   resetModes();
   const env = fakeEnv(); delete env.SRC_UFC;
   const out = await srcUfcEvent(env, "600062700");
-  ok("E2 flag unset -> via off, no fetch", out.ok === false && out.via === "off" && calls.espn === 0, JSON.stringify(out));
+  ok("E2 flag unset (activation default ON) -> fetches ESPN", out.ok === true && out.via === "espn" && calls.espn === 1, JSON.stringify({ out, calls }));
 }
 
 // ---------- (5) entry: ESPN primary ----------
@@ -255,6 +259,56 @@ ok("T2 parse garbage -> null", srcUfcParseTsdb(null) === null && srcUfcParseTsdb
   let out = null, threw = false;
   try { out = await srcUfcEvent(env, ""); } catch { threw = true; }
   ok("U2 empty event id -> ok false, via none, no fetch, no throw", !threw && out.ok === false && out.via === "none" && calls.espn === 0 && calls.sherdog === 0 && calls.tsdb === 0, JSON.stringify({ out, calls }));
+}
+
+// ---------- (9) LIVE payloads (coordinator-verified 28 Nov 2026, HTTP 200) ----------
+// Files copied from wiring-activation/verify/ next to this test.
+const LIVE_SCHED = JSON.parse(readFileSync(new URL("./ufc_fightcenter_600062700.json", import.meta.url), "utf8"));
+const LIVE_FIN = JSON.parse(readFileSync(new URL("./ufc_fightcenter_600061400_finished.json", import.meta.url), "utf8"));
+{
+  const ev = srcUfcParseFightcenter(LIVE_SCHED);
+  ok("L1 live scheduled 600062700: 14 bouts, all pre, winner null", !!ev && ev.id === "600062700" && ev.name === "UFC Fight Night: Adesanya vs Magomedov" && ev.date === "2026-12-05T15:00:00.000+00:00" && ev.bouts.length === 14 && ev.bouts.every((b) => b.winner === null && b.loser === null && b.method === null && b.round === null && b.time === null && b.state === "pre"), "bouts=" + (ev && ev.bouts.length));
+  ok("L2 live scheduled main event fighters", ev.bouts[0].fighters.join("|") === "Shara Magomedov|Israel Adesanya" && ev.bouts[0].weight === "Middleweight", JSON.stringify(ev.bouts[0]));
+}
+{
+  const ev = srcUfcParseFightcenter(LIVE_FIN);
+  ok("L3 live finished 600061400: 13 bouts, all post", !!ev && ev.id === "600061400" && ev.name === "UFC 334: Gane vs. Hokit" && ev.bouts.length === 13 && ev.bouts.every((b) => b.state === "post"), "bouts=" + (ev && ev.bouts.length));
+  const gane = ev.bouts[0];
+  ok("L4 live finished main: Gane UD round 5 5:00", gane.winner === "Ciryl Gane" && gane.loser === "Josh Hokit" && gane.method === "Decision - Unanimous" && gane.round === 5 && gane.time === "5:00", JSON.stringify(gane));
+  const harrison = ev.bouts[1];
+  ok("L5 live finished co-main: Harrison Submission/RNC round 4 1:29", harrison.winner === "Kayla Harrison" && harrison.loser === "Amanda Nunes" && harrison.method === "Submission" && harrison.detail === "Rear Naked Choke" && harrison.round === 4 && harrison.time === "1:29", JSON.stringify(harrison));
+  const thompson = ev.bouts.find((b) => b.winner === "Stephen Thompson");
+  ok("L6 live finished KO: Thompson KO/TKO Kick round 3 2:54", !!thompson && thompson.method === "KO/TKO" && thompson.detail === "Kick" && thompson.round === 3 && thompson.time === "2:54", JSON.stringify(thompson));
+  const draw = ev.bouts.find((b) => b.method === "Draw");
+  ok("L7 live finished draw bout: method Draw, winner/loser null (no winner flag)", !!draw && draw.winner === null && draw.loser === null && draw.round === 3 && draw.time === "5:00" && draw.fighters.join("|") === "Kevin Holland|Uroš Medić", JSON.stringify(draw));
+}
+
+// ---------- (10) activation tick ----------
+const guardWhats = async (env) => { await guardFlush(env); return JSON.parse((await env.STATE.get("guard:log")) || "[]"); };
+{
+  resetModes();
+  const env = fakeEnv(); delete env.SRC_UFC; // default ON, no flag set
+  ok("A0 next-event constant is 600062700 (Adesanya vs Magomedov, 5 Dec Riyadh)", SRC_UFC_NEXT_EVENT_ID === "600062700", String(SRC_UFC_NEXT_EVENT_ID));
+  const out = await ufcTick(env);
+  ok("A1 ufcTick default-ON -> summary ok/espn + event (mock fixture: 1 bout)", out.ok === true && out.via === "espn" && !!out.event && out.event.id === "600062700" && out.event.bouts.length === 1 && calls.espn === 1, JSON.stringify({ ok: out.ok, via: out.via, bouts: out.event && out.event.bouts.length, calls }));
+  const lines = await guardWhats(env);
+  const tick = lines.find((l) => l.what === "src_ufc_tick");
+  ok("A2 ufcTick guard-logs src_ufc_tick (via/bouts/finished)", !!tick && /via=espn/.test(tick.text) && /bouts=1/.test(tick.text) && /finished=0/.test(tick.text), JSON.stringify(tick));
+}
+{
+  resetModes();
+  const env = fakeEnv(); env.SRC_UFC = "0";
+  const out = await ufcTick(env);
+  ok("A3 ufcTick flag 0 -> ok false, via off, zero fetches", out.ok === false && out.via === "off" && out.event === null && calls.espn === 0 && calls.sherdog === 0 && calls.tsdb === 0, JSON.stringify({ out, calls }));
+}
+{
+  resetModes(); espnMode = "throw"; sherdogMode = "throw"; tsdbMode = "throw";
+  const env = fakeEnv(); // flag unset = ON
+  let out = null, threw = false;
+  try { out = await ufcTick(env); } catch { threw = true; }
+  ok("A4 ufcTick all legs down -> ok false, via none, NEVER throws", !threw && out.ok === false && out.via === "none" && out.event === null, JSON.stringify(out));
+  const lines = await guardWhats(env);
+  ok("A5 ufcTick all-down still guard-logs src_ufc_tick via=none bouts=0", lines.some((l) => l.what === "src_ufc_tick" && /via=none/.test(l.text) && /bouts=0/.test(l.text)), JSON.stringify(lines.map((l) => l.what + ":" + l.text)));
 }
 
 console.log(`\nufc-src: ${pass} passed, ${fail} failed`);

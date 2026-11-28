@@ -12680,8 +12680,17 @@ async function feedJob(env, opts = {}) { // the /?job=feed endpoint body. dry: r
 // winner}], officials[] (referee). NOTE: competition.details is null even for
 // finished bouts — method/round/time come from status.result / status.period /
 // status.displayClock, NOT from a details object (task brief corrected live).
-// Brand-new sport: no existing function is modified. Flag SRC_UFC, default OFF.
-const SRC_UFC_ON = (env) => FLAG_ON(env.SRC_UFC);
+// Brand-new sport: no existing function is modified. Flag SRC_UFC, default ON
+// (activation 2026-11-28): UNSET/null/empty means ON — no new Worker variable
+// is added (64-var cap headroom preserved; live settings cannot be reliably
+// read with the guard token and a settings PATCH risks dropping bindings).
+// Only an explicit "0" or "false" turns the leg OFF.
+const SRC_UFC_ON = (env) => { const v = env ? env.SRC_UFC : undefined; if (v === undefined || v === null || String(v).trim() === "") return true; const s = String(v).toLowerCase().trim(); return s !== "0" && s !== "false"; };
+// Next UFC event, tracked by ufcTick below: UFC Fight Night: Adesanya vs
+// Magomedov, 5 Dec 2026, ANB Arena Riyadh (ESPN event id 600062700, live-
+// verified 28 Nov 2026: 14 bouts, all scheduled). Event discovery via
+// ESPN/TheSportsDB is a follow-up, not this PR.
+const SRC_UFC_NEXT_EVENT_ID = "600062700";
 const SRC_UFC_FC_URL = (id) => "https://site.api.espn.com/apis/common/v3/sports/mma/ufc/fightcenter/" + encodeURIComponent(String(id));
 const SRC_UFC_SHERDOG_URL = "https://www.sherdog.com/events";
 const SRC_UFC_TSDB_URL = "https://www.thesportsdb.com/api/v1/json/123/eventsnextleague.php?id=4443";
@@ -12817,7 +12826,20 @@ async function srcUfcEvent(env, eventId) {
     return { ok: false, via: "none", event: null };
   } catch (e) { try { await guardLog(env, "src_ufc_fail", "srcUfcEvent err " + String(e && e.message || e).slice(0, 100), ["src", "ufc"]); } catch {} return { ok: false, via: "none", event: null }; }
 }
-export { srcUfcEvent, srcUfcParseFightcenter, srcUfcParseSherdog, srcUfcParseTsdb, SRC_UFC_ON };
+// Tick: fetch the next UFC event via srcUfcEvent and guard-log a one-line
+// summary. Never throws; posts nothing, claims nothing, writes no KV beyond
+// the leg's own caches. NOT wired into scheduled() or the per-minute chain
+// here — the coordinator wires the chain in a separate final PR.
+async function ufcTick(env) {
+  try {
+    const res = await srcUfcEvent(env, SRC_UFC_NEXT_EVENT_ID);
+    const bouts = (res && res.event && Array.isArray(res.event.bouts)) ? res.event.bouts : [];
+    const finished = bouts.filter((b) => b && (b.state === "post" || b.winner)).length;
+    try { await guardLog(env, "src_ufc_tick", "via=" + (res ? res.via : "none") + " bouts=" + bouts.length + " finished=" + finished + " event=" + SRC_UFC_NEXT_EVENT_ID, ["src", "ufc"]); } catch {}
+    return { ok: !!(res && res.ok), via: (res && res.via) || "none", event: (res && res.event) || null };
+  } catch (e) { try { await guardLog(env, "src_ufc_fail", "ufcTick err " + String(e && e.message || e).slice(0, 100), ["src", "ufc"]); } catch {} return { ok: false, via: "none", event: null }; }
+}
+export { srcUfcEvent, srcUfcParseFightcenter, srcUfcParseSherdog, srcUfcParseTsdb, SRC_UFC_ON, SRC_UFC_NEXT_EVENT_ID, ufcTick };
 
 async function feedSplitTick(env) { // scheduled-side: run the feed in its own invocation; NEVER inline on a split failure (2026-11-25 subrequest-budget fix). A stale lastrun still ATTEMPTS the split (the callee may be healthy even though it has not completed recently); on any split failure the tick is SKIPPED — the feed HWM does not advance, events are picked up later inside the 30-min MAX_AGE window (cup KOs: 90 min, FEED_KO_MAX_AGE_MS — P1-16), and mustCover (FotMob-first) still posts goals/FTs in the meantime. The inline run inside the loaded scheduled invocation is the proven budget bomb (2026-11-25 05:53Z: feed_inline_err "Too many subrequests"; 2026-11-24 23:06Z, same). The only inline path left is no-transport (no FEED_SELF binding and no SELF_URL): there the inline run IS the feed. Returns "split" | "skipped" | "inline-nouserlf" (+ "-err" when the inline run itself throws).
   const t0 = Date.now();
