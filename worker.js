@@ -2851,6 +2851,22 @@ const FM_BADGE_SEED = {
   "velez sarsfield": 10079, // Vélez Sarsfield
   // Brazil Serie A
   "vitoria": 7733, // Vitória
+  // CAF Champions League + CAF Confederation Cup (2026-11-28 cards radical
+  // fix #1): ESPN lists these clubs with NO logo (logos "" on the 28 Nov
+  // scoreboard), FM_BADGE_SEED had no CAF club at all, and the FotMob bundle
+  // scan needs exact teamKey equality — the ESPN spelling keys differently
+  // from the FotMob spelling (wiliete ≠ wiliete benguela, maghreb fes ≠
+  // mas fes, rsb berkane ≠ rs berkane, colombe ≠ colombe sportiv du dja et
+  // lobo). Ids verified live 28 Nov from FotMob's own 20261128 day bundle
+  // (matches 6530889 Espérance–Wiliete, 6530926 Pyramids–MAS Fès, 6530913
+  // RS Berkane–Colombe) + each logo PNG fetched HTTP 200. Collision checks
+  // in the same bundle: "colombe" → only Colombe 822400; "mas " → only
+  // MAS Fès 102043; "wiliete" → only Wiliete Benguela; "berkane" → only
+  // RS Berkane.
+  "wiliete": 1799393, // ESPN "Wiliete SC" (FotMob "Wiliete Benguela")
+  "maghreb fes": 102043, // ESPN "Maghreb As De Fès" (FotMob "MAS Fès")
+  "rsb berkane": 316652, // ESPN "RSB Berkane" (FotMob "RS Berkane")
+  "colombe sportiv du dja et lobo": 822400, // FotMob "Colombe Sportiv Du Dja Et Lobo" (ESPN bare "Colombe")
 };
 // Aliases: worker/feed names whose teamKey differs from FotMob's short name (verified 2026-11-20 via teamKey()).
 const FM_BADGE_ALIAS = {
@@ -2910,6 +2926,14 @@ const FM_BADGE_ALIAS = {
   "kups kuopio": 1693,
   "sint truidense": 9997,
   "red star belgrade": 8687,
+  // 2026-11-28 (cards radical fix #1): the FotMob spellings of the 4 CAF
+  // clubs — belt-and-braces for when the bundle scan cannot run (bundle
+  // fetch fails). The scan exact-matches these already; the alias keeps them
+  // resolving without it. Ids verified live 28 Nov, see the seed block above.
+  "wiliete benguela": 1799393, // FotMob "Wiliete Benguela" (ESPN "Wiliete SC")
+  "mas fes": 102043, // FotMob "MAS Fès" (ESPN "Maghreb As De Fès")
+  "rs berkane": 316652, // FotMob "RS Berkane" (ESPN "RSB Berkane")
+  "colombe": 822400, // ESPN bare "Colombe" (FotMob "Colombe Sportiv Du Dja Et Lobo")
 };
 const NAT_ISO = Object.fromEntries(("algeria:dz,morocco:ma,tunisia:tn,egypt:eg,libya:ly,sudan:sd,mauritania:mr,senegal:sn,mali:ml,ivory coast:ci,cote d ivoire:ci,ghana:gh,nigeria:ng,cameroon:cm,"
   + "south africa:za,dr congo:cd,congo dr:cd,congo:cg,burkina faso:bf,guinea:gn,gabon:ga,togo:tg,benin:bj,niger:ne,zambia:zm,angola:ao,kenya:ke,uganda:ug,tanzania:tz,ethiopia:et,cape verde:cv,cabo verde:cv,"
