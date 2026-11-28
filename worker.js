@@ -8887,6 +8887,277 @@ const AMPUTEE_WC = { comp: "Amputee World Cup", rounds: { QF: ["ft"], SF: ["ko",
 // "SF" / "Semi-final", "F" / "Final" — all map to the AMPUTEE_WC key.
 // Unknown round -> falls back to ["ft"] (FT only), like the old code.
 const manualRound = (r) => { const s0 = String(r || "QF").trim().toUpperCase(); if (s0 === "3P" || s0 === "3RD PLACE" || s0 === "THIRD PLACE") return "3P"; const s = s0.replace(/[^A-Z]/g, ""); if (s === "FINAL" || s === "F") return "F"; if (s === "SEMIFINAL" || s === "SF") return "SF"; if (s === "QUARTERFINAL" || s === "QF") return "QF"; return s; };
+// ============================================================================
+// BOXING sources — wiring Phase 2 (28 Nov 2026). Brand-new sport; no existing
+// function touched. Phase 1 verdicts (WORKER-ORIGIN-PROOF-2026-11-28.md):
+//   PRIMARY FightMag WP REST — READY (Worker 200, 370 ms)
+//   ALT1    BoxingScene RSS  — READY (Worker 200, 101 ms; /rss, NOT /rss.xml)
+//   ALT2    Wikipedia mobile — READY (records/lineage only, never a result)
+// Boxing has NO structured JSON source anywhere — prose only. Every parser
+// below is CONSERVATIVE: a line that does not match a result pattern yields
+// null — a winner is NEVER guessed. Live blog for tonight: FightMag post
+// 87852 (Kabayel–Hysa); at wiring time it is still preview-only, so the
+// parser correctly returns null on it until the result line lands.
+// Failover: FightMag -> BoxingScene -> Wikipedia. A leg that FAILS (fetch
+// error / non-200 / unparseable payload) falls through; a leg that SUCCEEDS
+// with zero parseable results is UP and stops failover (the caller polls
+// FightMag's modified_gmt for live-blog updates). Flag SRC_BOXING, OFF by
+// default; activation is a separate step on Momo's order.
+// ============================================================================
+const SRC_BX_FIGHTMAG_URL = "https://www.fightmag.com/wp-json/wp/v2/posts?categories=11&per_page=5";
+const SRC_BX_BOXINGSCENE_URL = "https://www.boxingscene.com/rss";
+const SRC_BX_WIKI_URL = "https://en.m.wikipedia.org/wiki/Agit_Kabayel";
+const SRC_BX_CACHE_KEY = "srcbx:fightmag";
+const SRC_BX_CACHE_TTL = 60; // seconds — FightMag live blog, poll modified_gmt
+const SRC_BOXING_ON = (env) => FLAG_ON(env.SRC_BOXING);
+
+// --- prose helpers (pure, never throw) -------------------------------------
+function srcBxStripHtml(s) {
+  try {
+    if (!s || typeof s !== "string") return "";
+    return s.replace(/<script[\s\S]*?<\/script>/gi, " ").replace(/<style[\s\S]*?<\/style>/gi, " ")
+      .replace(/<[^>]+>/g, " ").replace(/&nbsp;/gi, " ").replace(/&amp;/gi, "&")
+      .replace(/&#0?39;/g, "'").replace(/&rsquo;|&#8217;/g, "'").replace(/&ldquo;|&rdquo;/g, '"')
+      .replace(/&hellip;/g, "...").replace(/\s+/g, " ").trim();
+  } catch { return ""; }
+}
+// Leading division words ("Heavyweight Emanuel Odiase ...") would otherwise
+// be swallowed into the winner name group; strip them before parsing.
+const SRC_BX_DIVISION_RE = /^(?:heavyweight|cruiserweight|light heavyweight|super middleweight|middleweight|super welterweight|welterweight|super lightweight|lightweight|super featherweight|featherweight|super bantamweight|bantamweight|super flyweight|flyweight|light flyweight|minimumweight|strawweight)\s+/i;
+function srcBxCleanLine(s) {
+  try {
+    let t = srcBxStripHtml(s).replace(/\s+/g, " ").trim();
+    t = t.replace(/^live results:\s*/i, "").replace(SRC_BX_DIVISION_RE, "");
+    return t;
+  } catch { return ""; }
+}
+function srcBxNormMethod(m) {
+  if (!m) return null;
+  const s = String(m).trim().toLowerCase();
+  if (s === "ko") return "KO";
+  if (s === "tko") return "TKO";
+  return s; // "unanimous decision" | "majority decision" | "split decision" | "technical decision" | "retirement" | "disqualification"
+}
+// Round/time/scores tail after a matched result verb: "in round 5 at 1:23",
+// "at 2:41 of round 3", "(116-112, 118-110, 116-112)".
+function srcBxTail(tail) {
+  const out = { round: null, time: null, scores: null };
+  try {
+    const r = tail.match(/(?:in|of)\s+(?:the\s+)?round\s+(\d{1,2})/i);
+    if (r) out.round = parseInt(r[1], 10);
+    const t = tail.match(/(\d{1,2}:\d{2})/);
+    if (t) out.time = t[1];
+    const sc = tail.match(/\(\s*(\d{2,3}\s*-\s*\d{2,3}(?:\s*,\s*\d{2,3}\s*-\s*\d{2,3}){1,2})\s*\)/);
+    if (sc) out.scores = sc[1].replace(/\s+/g, "");
+  } catch {}
+  return out;
+}
+// One fighter name: 1-3 capitalised words (handles "Agit Kabayel",
+// "Juan Francisco Estrada", "Floyd Mayweather Jnr").
+const SRC_BX_NAME = "([A-Z][A-Za-z'\\u2019\\-]+(?: [A-Z][A-Za-z'\\u2019\\-]+){0,2})";
+const SRC_BX_METHOD = "(KO|TKO|[Uu]nanimous [Dd]ecision|[Mm]ajority [Dd]ecision|[Ss]plit [Dd]ecision|[Tt]echnical [Dd]ecision|[Rr]etirement|[Dd]isqualification)";
+
+// All result-line patterns, tried in order. Each returns {winner, loser,
+// method, round, time, scores} or null. Patterns are anchored on a result
+// verb between two names — a preview ("defends title against ..."), a
+// weigh-in line, or a headline without an opponent NEVER matches.
+function srcBxParseAllResults(text) {
+  const found = [];
+  try {
+    const clean = srcBxCleanLine(text);
+    if (!clean) return found;
+    const push = (winner, loser, method, tail) => {
+      if (!winner || !loser) return;
+      // Sanitise matched names: a division word ("Heavyweight Emanuel
+      // Odiase") or a nationality possessive ("Cuba's Mike Perez") that the
+      // name group swallowed is stripped; an all-caps dateline/acronym
+      // ("GERMANY", "RUST") is not a fighter and is rejected outright.
+      const cleanName = (n) => String(n || "").trim().replace(SRC_BX_DIVISION_RE, "").replace(/^[A-Z][a-z]+'s\s+/, "");
+      const w = cleanName(winner), l = cleanName(loser);
+      if (!w || !l || w === l || w.length < 2 || l.length < 2) return;
+      if ((w === w.toUpperCase() && w.length > 3) || (l === l.toUpperCase() && l.length > 3)) return;
+      if (found.some((r) => r.winner === w && r.loser === l)) return;
+      const t = srcBxTail(tail || "");
+      found.push({ winner: w, loser: l, method: srcBxNormMethod(method), round: t.round, time: t.time, scores: t.scores });
+    };
+    let m;
+    // 1. "X def. Y by KO/TKO/unanimous decision ..." (+ round/time/scores)
+    const reDef = new RegExp(SRC_BX_NAME + "\\s+[Dd]ef\\.\\s+" + SRC_BX_NAME + "\\s+[Bb]y\\s+" + SRC_BX_METHOD, "g");
+    while ((m = reDef.exec(clean)) !== null) push(m[1], m[2], m[3], clean.slice(m.index + m[0].length, m.index + m[0].length + 120));
+    // 2. "X defeats/beats Y by ..." (same method set)
+    const reBeat = new RegExp(SRC_BX_NAME + "\\s+(?:[Dd]efeats|[Bb]eats)\\s+" + SRC_BX_NAME + "\\s+[Bb]y\\s+" + SRC_BX_METHOD, "g");
+    while ((m = reBeat.exec(clean)) !== null) push(m[1], m[2], m[3], clean.slice(m.index + m[0].length, m.index + m[0].length + 120));
+    // 3. "X outpoints Y" — points win; method is "decision" (unanimity is NOT
+    //    claimed unless the text says so — see pattern 1/2 or a scores tail).
+    const reOut = new RegExp(SRC_BX_NAME + "\\s+[Oo]utpoints\\s+" + SRC_BX_NAME, "g");
+    while ((m = reOut.exec(clean)) !== null) push(m[1], m[2], "decision", clean.slice(m.index + m[0].length, m.index + m[0].length + 120));
+    // 4. "X stops/stopped Y (in round N)" / "X KOs/knocks out Y (in round N)"
+    const reStop = new RegExp(SRC_BX_NAME + "\\s+(?:[Ss]tops|[Ss]topped)\\s+" + SRC_BX_NAME, "g");
+    while ((m = reStop.exec(clean)) !== null) push(m[1], m[2], "TKO", clean.slice(m.index + m[0].length, m.index + m[0].length + 120));
+    const reKo = new RegExp(SRC_BX_NAME + "\\s+(?:[Kk][Oo]s|[Kk]nocks out|[Kk]nocked out)\\s+" + SRC_BX_NAME, "g");
+    while ((m = reKo.exec(clean)) !== null) push(m[1], m[2], "KO", clean.slice(m.index + m[0].length, m.index + m[0].length + 120));
+    // 5. "X drops Y twice, claims (the) vacant ... title" — the win is
+    //    certain (a title is claimed) but the method is NOT stated, so
+    //    method stays null rather than guessed.
+    const reDrop = new RegExp(SRC_BX_NAME + "\\s+[Dd]rops\\s+" + SRC_BX_NAME + "[^.;]{0,60}?[Cc]laims\\s+(?:the\\s+)?(?:vacant\\s+)?", "g");
+    while ((m = reDrop.exec(clean)) !== null) push(m[1], m[2], null, "");
+    // 6. "X ... unanimous/majority/split decision victory/win over Y"
+    //    (BoxingScene description style: "... unanimous decision victory over ...")
+    const reDec = new RegExp(SRC_BX_NAME + "[^.;]{0,50}?\\b([Uu]nanimous [Dd]ecision|[Mm]ajority [Dd]ecision|[Ss]plit [Dd]ecision)\\b[^.;]{0,30}?\\b[Oo]ver\\s+" + SRC_BX_NAME, "g");
+    while ((m = reDec.exec(clean)) !== null) push(m[1], m[2], m[2].toLowerCase(), clean.slice(m.index + m[0].length, m.index + m[0].length + 120));
+  } catch {}
+  return found;
+}
+// Prose -> single result or null. First match wins; no match -> null, NEVER
+// a guessed winner.
+function srcBxParseFightmagText(text) {
+  try {
+    const all = srcBxParseAllResults(text);
+    return all.length ? all[0] : null;
+  } catch { return null; }
+}
+
+// --- FightMag WP REST (PRIMARY) --------------------------------------------
+// Parses a WP REST posts array (live shape verified 28 Nov 2026 17:00 CET:
+// [{id, modified_gmt, slug, link, title:{rendered}, content:{rendered}}]).
+// Returns [{winner, loser, method, round, time, scores, event, date,
+// source_post}]. A post with no result line contributes nothing (the caller
+// polls via the fetcher's posts[].modified_gmt). Pure, never throws.
+function srcBxParseFightmag(json) {
+  const out = [];
+  try {
+    const posts = Array.isArray(json) ? json : (json && Array.isArray(json.posts) ? json.posts : []);
+    for (const p of posts) {
+      if (!p || typeof p !== "object") continue;
+      const title = srcBxCleanLine((p.title && p.title.rendered) || p.title || "");
+      const link = typeof p.link === "string" ? p.link : "";
+      const date = typeof p.modified_gmt === "string" ? p.modified_gmt : (typeof p.date_gmt === "string" ? p.date_gmt : null);
+      const body = srcBxStripHtml((p.content && p.content.rendered) || p.content || "");
+      const hits = srcBxParseAllResults(body);
+      if (!hits.length) { // a result line may live in the title alone
+        const t = srcBxParseFightmagText(title);
+        if (t) hits.push(t);
+      }
+      for (const h of hits) out.push({ winner: h.winner, loser: h.loser, method: h.method, round: h.round, time: h.time, scores: h.scores, event: title || null, date, source_post: link || null });
+    }
+  } catch {}
+  return out;
+}
+async function srcBxFetchFightmag(env) {
+  // -> { posts: [{id, modified_gmt, link, title}], results: [...] } | null.
+  // KV cache TTL 60 s (live blog). Never throws.
+  try {
+    let posts = null;
+    try {
+      const cached = await env.STATE.get(SRC_BX_CACHE_KEY);
+      if (cached) { const parsed = JSON.parse(cached); if (Array.isArray(parsed)) posts = parsed; }
+    } catch {}
+    if (!posts) {
+      if (SUB_N >= SUB_LIM) return null;
+      SUB_N++;
+      const r = await fetch(SRC_BX_FIGHTMAG_URL, { ...EH, signal: AbortSignal.timeout(10000) });
+      if (!r.ok) { try { await guardLog(env, "src_bx_fail", "fightmag http " + r.status, ["src", "boxing"]); } catch {} return null; }
+      const j = await r.json();
+      if (!Array.isArray(j)) { try { await guardLog(env, "src_bx_fail", "fightmag non-array payload", ["src", "boxing"]); } catch {} return null; }
+      posts = j;
+      try { await env.STATE.put(SRC_BX_CACHE_KEY, JSON.stringify(posts), { expirationTtl: SRC_BX_CACHE_TTL }); } catch {}
+    }
+    const meta = posts.map((p) => ({ id: p && p.id, modified_gmt: p && p.modified_gmt, link: p && p.link, title: srcBxCleanLine((p && p.title && p.title.rendered) || "") }));
+    return { posts: meta, results: srcBxParseFightmag(posts) };
+  } catch (e) {
+    try { await guardLog(env, "src_bx_fail", "fightmag " + String((e && e.message) || e).slice(0, 80), ["src", "boxing"]); } catch {}
+    return null;
+  }
+}
+
+// --- BoxingScene RSS (ALT1) -------------------------------------------------
+// Defensive regex parse — no DOM parser in Workers. Item fields are CDATA-
+// wrapped (<title><![CDATA[...]]></title>); the extractor unwraps CDATA.
+// Returns results array (same shape as FightMag). Titles that do not match
+// a result pattern are skipped, never guessed. Pure, never throws.
+function srcBxRssField(block, tag) {
+  try {
+    const re = new RegExp("<" + tag + "(?:\\s[^>]*)?>([\\s\\S]*?)</" + tag + ">", "i");
+    const m = block.match(re);
+    if (!m) return "";
+    return m[1].replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, "$1").replace(/\s+/g, " ").trim();
+  } catch { return ""; }
+}
+function srcBxParseRss(xmlText) {
+  const out = [];
+  try {
+    if (!xmlText || typeof xmlText !== "string") return out;
+    const items = xmlText.match(/<item>([\s\S]*?)<\/item>/gi) || [];
+    for (const item of items) {
+      const title = srcBxRssField(item, "title");
+      const desc = srcBxRssField(item, "description");
+      const link = srcBxRssField(item, "link");
+      const pubDate = srcBxRssField(item, "pubDate");
+      let hit = srcBxParseFightmagText(title);
+      if (!hit && desc) hit = srcBxParseFightmagText(desc);
+      if (!hit) continue; // unparseable title/description: skipped, never guessed
+      out.push({ winner: hit.winner, loser: hit.loser, method: hit.method, round: hit.round, time: hit.time, scores: hit.scores, event: title || null, date: pubDate || null, source_post: link || null });
+    }
+  } catch {}
+  return out;
+}
+async function srcBxFetchBoxingscene(env) {
+  // -> { results: [...] } | null. Never throws.
+  try {
+    if (SUB_N >= SUB_LIM) return null;
+    SUB_N++;
+    const r = await fetch(SRC_BX_BOXINGSCENE_URL, { ...EH, signal: AbortSignal.timeout(10000) });
+    if (!r.ok) { try { await guardLog(env, "src_bx_fail", "boxingscene http " + r.status, ["src", "boxing"]); } catch {} return null; }
+    const xml = await r.text();
+    if (!xml || !/<rss[\s>]/.test(xml)) { try { await guardLog(env, "src_bx_fail", "boxingscene non-rss payload", ["src", "boxing"]); } catch {} return null; }
+    return { results: srcBxParseRss(xml) };
+  } catch (e) {
+    try { await guardLog(env, "src_bx_fail", "boxingscene " + String((e && e.message) || e).slice(0, 80), ["src", "boxing"]); } catch {}
+    return null;
+  }
+}
+
+// --- Wikipedia mobile (ALT2) ------------------------------------------------
+// Records/lineage ONLY, never a result alone. This leg extracts NOTHING
+// decisive: it only proves the page is reachable and returns a note. The
+// caller must never treat a Wikipedia hit as a fight result.
+async function srcBxFetchWikipedia(env) {
+  // -> { ok: true, via: "wikipedia", note } | null. Never throws.
+  try {
+    if (SUB_N >= SUB_LIM) return null;
+    SUB_N++;
+    const r = await fetch(SRC_BX_WIKI_URL, { ...EH, signal: AbortSignal.timeout(8000) });
+    if (!r.ok) { try { await guardLog(env, "src_bx_fail", "wikipedia http " + r.status, ["src", "boxing"]); } catch {} return null; }
+    const html = await r.text();
+    if (!html || !/Kabayel/.test(html)) { try { await guardLog(env, "src_bx_fail", "wikipedia unexpected body", ["src", "boxing"]); } catch {} return null; }
+    return { ok: true, via: "wikipedia", note: "records/lineage only — never a result alone; no result extracted" };
+  } catch (e) {
+    try { await guardLog(env, "src_bx_fail", "wikipedia " + String((e && e.message) || e).slice(0, 80), ["src", "boxing"]); } catch {}
+    return null;
+  }
+}
+
+// --- entry: failover PRIMARY -> ALT1 -> ALT2 -------------------------------
+async function srcBoxingResults(env) {
+  // -> { ok, via: "fightmag"|"boxingscene"|"wikipedia"|"none"|"off",
+  //      results: [...], posts?, note? }. Never throws.
+  try {
+    if (!SRC_BOXING_ON(env)) return { ok: false, via: "off", results: [] };
+    const fm = await srcBxFetchFightmag(env);
+    if (fm) return { ok: true, via: "fightmag", results: fm.results, posts: fm.posts };
+    const bs = await srcBxFetchBoxingscene(env);
+    if (bs) return { ok: true, via: "boxingscene", results: bs.results };
+    const wk = await srcBxFetchWikipedia(env);
+    if (wk) return { ok: true, via: "wikipedia", results: [], note: wk.note };
+    return { ok: false, via: "none", results: [] };
+  } catch (e) {
+    try { await guardLog(env, "src_bx_fail", "entry " + String((e && e.message) || e).slice(0, 80), ["src", "boxing"]); } catch {}
+    return { ok: false, via: "none", results: [] };
+  }
+}
+
+export { srcBoxingResults, srcBxParseFightmag, srcBxParseRss, srcBxParseFightmagText, SRC_BOXING_ON };
+
 async function manualFtTick(env, dry = false) {
   const out = [];
   const postedKeys = new Set(); // 2026-11-24 (sports audit, duplicate Amputee final FT): keys posted this tick, pruned from the list below
