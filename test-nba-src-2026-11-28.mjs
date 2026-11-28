@@ -6,7 +6,7 @@
 // Run: node test-nba-src-2026-11-28.mjs (exit 1 on any FAIL)
 import {
   srcNbaDay, srcNbaParseS3, srcNbaParse365, srcNbaFetchS3, srcNbaFetch365,
-  SRC_NBA_ON, nbaParseEvent,
+  SRC_NBA_ON, nbaParseEvent, nbaSummaryTick, nbaGameTick,
 } from "./worker.js";
 
 let pass = 0, fail = 0;
@@ -100,10 +100,16 @@ function fakeEnv(flagOn) {
 }
 const TODAY = new Date().toISOString().slice(0, 10).replace(/-/g, "");
 const TOMORROW = new Date(Date.now() + 86400000).toISOString().slice(0, 10).replace(/-/g, "");
+// ACTIVATION 2026-11-28: env with SRC_NBA set to an exact value, or deleted (unset) when v === undefined
+function fakeEnvRaw(v) { const e = fakeEnv(true); if (v === undefined) delete e.SRC_NBA; else e.SRC_NBA = v; return e; }
 const reset = (m) => { mode = m; fetchCalls = []; };
 
 // ---------- (0) flag ----------
-ok("SRC_NBA_ON reads the flag", SRC_NBA_ON({ SRC_NBA: "1" }) && !SRC_NBA_ON({ SRC_NBA: "0" }) && !SRC_NBA_ON({}));
+// ACTIVATION 2026-11-28: unset/null/"" = ON (default); only explicit "0"/"false" = OFF.
+ok("SRC_NBA_ON: unset/null/\"\" default ON, \"0\"/\"false\" OFF, \"1\"/\"true\" ON",
+  SRC_NBA_ON({}) && SRC_NBA_ON({ SRC_NBA: undefined }) && SRC_NBA_ON({ SRC_NBA: null }) && SRC_NBA_ON({ SRC_NBA: "" })
+  && !SRC_NBA_ON({ SRC_NBA: "0" }) && !SRC_NBA_ON({ SRC_NBA: "false" })
+  && SRC_NBA_ON({ SRC_NBA: "1" }) && SRC_NBA_ON({ SRC_NBA: "true" }));
 
 // ---------- (1) S3 parse -> SAME shape as nbaParseEvent, field by field ----------
 {
@@ -216,6 +222,43 @@ ok("SRC_NBA_ON reads the flag", SRC_NBA_ON({ SRC_NBA: "1" }) && !SRC_NBA_ON({ SR
   const out = await srcNbaDay(fakeEnv(true), TOMORROW);
   ok("tomorrow -> S3 skipped, via espn", out.ok === true && out.via === "espn" && out.games.length === 1, JSON.stringify(out));
   ok("no S3 URL was fetched for a non-today date", !fetchCalls.some((u) => u.includes("s3.amazonaws.com")), fetchCalls.join(","));
+}
+
+// ---------- (13) ACTIVATION 2026-11-28: flag defaults ON, ticks fetch via srcNbaDay ----------
+{
+  // (13a) unset flag -> leg ON: S3 today, 1 game
+  reset({ s3: "ok", espn: "ok", b365: "ok" });
+  const out = await srcNbaDay(fakeEnvRaw(undefined), TODAY);
+  ok("ACTIVATION flag unset -> leg ON, via s3, 1 game", out.ok === true && out.via === "s3" && out.games.length === 1 && out.games[0].id === "0022600064", JSON.stringify(out));
+  ok("ACTIVATION flag unset -> fetches happened", fetchCalls.length === 1, fetchCalls.join(","));
+  // (13b) explicit "false" -> off, zero fetches
+  reset({ s3: "ok", espn: "ok", b365: "ok" });
+  const outF = await srcNbaDay(fakeEnvRaw("false"), TODAY);
+  ok("ACTIVATION flag \"false\" -> { ok:false, via:'off', games:[] }", outF.ok === false && outF.via === "off" && eq(outF.games, []), JSON.stringify(outF));
+  ok("ACTIVATION flag \"false\" makes zero fetches", fetchCalls.length === 0, fetchCalls.join(","));
+  // (13c) summary tick (dry) flows through srcNbaDay: ESPN leg for a past US date, nbaParseEvent shape
+  reset({ s3: "ok", espn: "ok", b365: "ok" });
+  const sum = await nbaSummaryTick(fakeEnvRaw(undefined), { dry: true, day: "20261127" });
+  ok("ACTIVATION summary tick dry: 1 entry, 1 game, Arabic caption", sum.length === 1 && sum[0].games === 1 && sum[0].dry === true && typeof sum[0].caption === "string" && sum[0].caption.includes("نتائج كرة السلة"), JSON.stringify(sum));
+  ok("ACTIVATION summary caption names winner Miami over New York", sum[0].caption.includes("ميامي") && sum[0].caption.includes("نيويورك"), JSON.stringify(sum[0].caption));
+  ok("ACTIVATION summary tick fetched ESPN (S3 is today-only)", fetchCalls.some((u) => u.includes("site.api.espn.com")) && !fetchCalls.some((u) => u.includes("s3.amazonaws.com")), fetchCalls.join(","));
+  // (13d) game tick (dry) flows through srcNbaDay on a per-game phase day (cup-qf 20261204)
+  reset({ s3: "ok", espn: "ok", b365: "ok" });
+  const gt = await nbaGameTick(fakeEnvRaw(undefined), { dry: true, day: "20261204" });
+  ok("ACTIVATION game tick dry: 1 entry, cup-qf, dry caption", gt.length === 1 && gt[0].id === "0022600064" && gt[0].phase === "cup-qf" && gt[0].dry === true && typeof gt[0].caption === "string", JSON.stringify(gt));
+  ok("ACTIVATION game caption is the Cup QF result line", gt[0].caption.includes("ربع نهائي الكأس") && gt[0].caption.includes("ميامي"), JSON.stringify(gt[0].caption));
+  // (13e) flag "0" -> both ticks see no games (off), never throws, zero fetches
+  reset({ s3: "ok", espn: "ok", b365: "ok" });
+  const sumOff = await nbaSummaryTick(fakeEnvRaw("0"), { dry: true, day: "20261127" });
+  ok("ACTIVATION flag \"0\" -> summary tick no_games, zero fetches", sumOff.length === 1 && sumOff[0].skip === "no_games" && fetchCalls.length === 0, JSON.stringify(sumOff) + " | " + fetchCalls.join(","));
+  reset({ s3: "ok", espn: "ok", b365: "ok" });
+  const gtOff = await nbaGameTick(fakeEnvRaw("0"), { dry: true, day: "20261204" });
+  ok("ACTIVATION flag \"0\" -> game tick empty, zero fetches", gtOff.length === 0 && fetchCalls.length === 0, JSON.stringify(gtOff) + " | " + fetchCalls.join(","));
+  // (13f) ticks never throw when every leg fails
+  reset({ s3: "throw", espn: "throw", b365: "throw" });
+  let threw = false;
+  try { await nbaSummaryTick(fakeEnvRaw(undefined), { dry: true, day: "20261127" }); await nbaGameTick(fakeEnvRaw(undefined), { dry: true, day: "20261204" }); } catch { threw = true; }
+  ok("ACTIVATION ticks never throw when all legs fail", threw === false);
 }
 
 console.log(`\nnba-src: ${pass} passed, ${fail} failed`);
