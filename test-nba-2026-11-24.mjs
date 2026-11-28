@@ -335,7 +335,7 @@ console.log("== wiring — scheduled() + exports ==");
   for (const name of ["NBA_AR", "NBA_CARD_SUMMARY", "NBA_CARD_MATCH", "nbaFetchDay", "nbaPhase", "nbaSummaryTick", "nbaGameTick", "nbaCardUrl"])
     check("exported: " + name, expAt >= 0 && src.indexOf(name, expAt) !== -1, "not in export block");
   check("scheduled() wires the 09:00 CET summary (08:00 UTC)", src.includes("nbaSummaryTick") && src.includes("hU === 8"), "no hU === 8 + nbaSummaryTick wiring");
-  const chainAt = src.indexOf("kickoffTick(env).catch");
+  const chainAt = src.indexOf("kickoffTick(env, false, tickToken).catch"); // 2026-11-28 (tick_overlap PR 1): chain passes the owner token for renewal (a)
   check("per-minute tick chain calls nbaGameTick (FT-only)", chainAt >= 0 && src.indexOf("nbaGameTick(env)", chainAt) !== -1, "nbaGameTick not in the minute chain");
   // The only "quarter" mention in the NBA block is the nbaGameTick header
   // comment stating it NEVER posts live/quarter scores — the old regex

@@ -146,7 +146,7 @@ globalThis.fetch = realFetch;
 // is what this check guards; assert it by position, not by exact text.
 import { readFileSync } from "node:fs";
 const src = readFileSync("./worker.js", "utf8");
-const chainAt = src.indexOf("kickoffTick(env).catch(() => null).then(async (ko)");
+const chainAt = src.indexOf("kickoffTick(env, false, tickToken).catch(() => null).then(async (ko)"); // 2026-11-28 (tick_overlap PR 1): chain passes the owner token for renewal (a)
 check("minute tick calls manualFtTick after mustCoverTick", chainAt >= 0 && src.indexOf("mustCoverTick(env)", chainAt) !== -1 && src.indexOf("manualFtTick(env)", chainAt) !== -1 && src.indexOf("mustCoverTick(env)", chainAt) < src.indexOf("manualFtTick(env)", chainAt));
 check("dry handler includes manualFtTick", src.includes("manualFtTick(env, true)"));
 check("/manual endpoint exists (QUOTA_KEY auth)", src.includes('pathname === "/manual"'));
