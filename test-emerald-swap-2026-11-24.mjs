@@ -88,7 +88,8 @@ check("(d) lineups: mm -> g_center (comp y=-485 on 1350 canvas)", luLayers.some(
 check("(d) lineups: rm -> g_east (left-team player name right edge 452 -> x_628)", luLayers.some((l) => l.includes("g_east,x_628")), luLayers.filter((l) => l.includes("g_east")).slice(0, 3).join(" | "));
 check("(d) lineups: 4 group labels per side (8 total)", luLayers.filter((l) => dec(l).includes("حراسة") || dec(l).includes("دفاع") || dec(l).includes("وسط") || dec(l).includes("هجوم")).length === 8, "got " + luLayers.filter((l) => dec(l).includes("حراسة")).length);
 const luNoCrest = emeraldLineupLayers({ ...luData, home: { ...luData.home, hcr: null }, away: { ...luData.away, hcr: null } });
-check("(d) lineups: 65 layers without crests", luNoCrest.length === 65, "got " + luNoCrest.length);
+check("(d) lineups: 67 layers without crests (65 text + 2 monograms)", luNoCrest.length === 67, "got " + luNoCrest.length); // 2026-11-28 (cards radical fix #8): a missing crest no longer drops its layer — it renders a monogram instead, so the crestless count is 67 (65 + 2 monograms), the same as the crested count
+check("(d) lineups: crestless sides get monograms (SA + GR)", luNoCrest.some((l) => l.includes(":SA,co_rgb:F2FBF7")) && luNoCrest.some((l) => l.includes(":GR,co_rgb:F2FBF7")), luNoCrest.filter((l) => l.includes("co_rgb:F2FBF7")).join(" | "));
 const luNums = [...luLayers.join("/").matchAll(/Cairo@google_24_700:(\d+),co_rgb:35E5A0/g)].map((m) => Number(m[1]));
 check("(d) lineups: within-group order kept (trial defence 14,23,42,6 — NOT jersey-sorted)", JSON.stringify(luNums.slice(0, 11)) === JSON.stringify([1, 14, 23, 42, 6, 8, 11, 15, 7, 10, 9]), luNums.join(","));
 
