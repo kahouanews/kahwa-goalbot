@@ -7,7 +7,7 @@
 // Run: node test-handball-src-2026-11-28.mjs (exit 1 on any FAIL)
 import {
   srcHandballDay, srcHbVerifyIhf, srcHbParse365, srcHbParseTsdb,
-  srcHbFetch365, srcHbFetchTsdb, SRC_HANDBALL_ON,
+  srcHbFetch365, srcHbFetchTsdb, SRC_HANDBALL_ON, handballTick, guardFlush,
 } from "./worker.js";
 
 let pass = 0, fail = 0;
@@ -88,6 +88,7 @@ function fakeEnv(extra = {}) {
         return v;
       },
       put: async (k, v) => { store.set(k, String(v)); },
+      putBatched: async (k, v) => { store.set(k, String(v)); }, // activation tests: lets guardFlush persist the src_hb_tick line to guard:log
       delete: async (k) => { store.delete(k); },
     },
   };
@@ -114,7 +115,7 @@ const resetScenario = (s = {}) => { Object.assign(scenario, { s365: "ok", ihf: "
   const out = await srcHandballDay(env, "20261128");
   ok("F1 flag OFF returns ok:false via:off games:[]", out.ok === false && out.via === "off" && Array.isArray(out.games) && out.games.length === 0, JSON.stringify(out));
   ok("F2 flag OFF fetches nothing", fetched.length === 0, fetched.join(","));
-  ok("F3 SRC_HANDBALL_ON false for unset/0, true for 1", SRC_HANDBALL_ON({}) === false && SRC_HANDBALL_ON({ SRC_HANDBALL: "0" }) === false && SRC_HANDBALL_ON({ SRC_HANDBALL: "1" }) === true, "");
+  ok("F3 SRC_HANDBALL_ON true for unset/1, false for 0/false (activation 2026-11-28: default ON)", SRC_HANDBALL_ON({}) === true && SRC_HANDBALL_ON({ SRC_HANDBALL: "0" }) === false && SRC_HANDBALL_ON({ SRC_HANDBALL: "false" }) === false && SRC_HANDBALL_ON({ SRC_HANDBALL: "1" }) === true, "");
 }
 
 // ---------- (3) PRIMARY happy path + KV cache ----------
@@ -211,6 +212,65 @@ const resetScenario = (s = {}) => { Object.assign(scenario, { s365: "ok", ihf: "
   let threw3 = false, out3 = null;
   try { out3 = await srcHandballDay(env3, "20261128"); } catch { threw3 = true; }
   ok("R3 entry with TSDB 429 -> ok:true via:none games:[] (no throw)", !threw3 && out3.ok === true && out3.via === "none" && out3.games.length === 0, JSON.stringify(out3));
+}
+
+// ---------- (9) ACTIVATION (2026-11-28): flag default ON + handballTick ----------
+// Flag flip: UNSET/null means ON (no new Worker var); only "0"/"false" = OFF.
+// handballTick: fetch-only summary { ok, via, games, live, final, ymd } +
+// one guardLog line "src_hb_tick"; posts nothing, claims nothing, never throws.
+{
+  // A1 flag UNSET -> leg fetches (default ON)
+  resetScenario();
+  const env = fakeEnv({ SRC_HANDBALL: undefined });
+  const out = await srcHandballDay(env, "20261128");
+  ok("A1 flag UNSET -> leg ON (fetches, via:365scores, 3 games)", out.ok === true && out.via === "365scores" && out.games.length === 3 && fetched.some((u) => u.includes("365scores.com")), JSON.stringify(out) + " | " + fetched.join(","));
+  ok("A1b SRC_HANDBALL_ON({}) === true (unset is ON)", SRC_HANDBALL_ON({}) === true, "");
+  // A2 flag "false" -> off, zero fetches (same as "0")
+  resetScenario();
+  const env2 = fakeEnv({ SRC_HANDBALL: "false" });
+  const out2 = await srcHandballDay(env2, "20261128");
+  ok("A2 flag \"false\" -> ok:false via:off, zero fetches", out2.ok === false && out2.via === "off" && out2.games.length === 0 && fetched.length === 0, JSON.stringify(out2) + " | " + fetched.join(","));
+  // A3 handballTick returns the summary + guard-logs src_hb_tick
+  resetScenario();
+  const env3 = fakeEnv();
+  await guardFlush(env3); // drain earlier sections' buffered guard lines first
+  env3._store.delete("guard:log");
+  const tick = await handballTick(env3, { ymd: "20261128" });
+  ok("A3 tick returns summary {ok, via, games, live, final, ymd}", tick.ok === true && tick.via === "365scores" && tick.games === 3 && tick.live === 1 && tick.final === 1 && tick.ymd === "20261128", JSON.stringify(tick));
+  await guardFlush(env3);
+  const logLines = JSON.parse(env3._store.get("guard:log") || "[]");
+  const tickLine = logLines.find((l) => l.what === "src_hb_tick");
+  ok("A3b tick guard-logs one src_hb_tick line (via/games/live/final)", !!tickLine && tickLine.text === "via=365scores games=3 live=1 final=1" && Array.isArray(tickLine.issues) && tickLine.issues.includes("handball"), JSON.stringify(tickLine));
+  // A3c tick derives today's Algiers day itself (12:00Z 28 Nov = 13:00 Algiers -> 20261128)
+  resetScenario();
+  const env3c = fakeEnv();
+  const tick3c = await handballTick(env3c, { now: Date.parse("2026-11-28T12:00:00Z") });
+  ok("A3c tick with {now} derives Algiers ymd 20261128 via t2ymdDZ", tick3c.ymd === "20261128" && tick3c.ok === true && tick3c.via === "365scores" && tick3c.games === 3, JSON.stringify(tick3c));
+  // A3d tick with flag "0" -> ok:false via:off, zero fetches, still guard-logged
+  resetScenario();
+  const env3d = fakeEnv({ SRC_HANDBALL: "0" });
+  const tick3d = await handballTick(env3d, { ymd: "20261128" });
+  ok("A3d tick with flag \"0\" -> {ok:false, via:off, games:0}, zero fetches", tick3d.ok === false && tick3d.via === "off" && tick3d.games === 0 && tick3d.live === 0 && tick3d.final === 0 && fetched.length === 0, JSON.stringify(tick3d) + " | " + fetched.join(","));
+  // A4 tick never throws: (a) every leg down, (b) null env -> ok:false via:error summary
+  resetScenario({ s365: "throw", ihf: "throw" });
+  const env4 = fakeEnv();
+  let threw4 = false, tick4 = null;
+  try { tick4 = await handballTick(env4, { ymd: "20261128" }); } catch { threw4 = true; }
+  ok("A4a all legs down -> tick returns a summary, no throw (via:none, games:0 — empty is a normal outcome per the Phase 2 empty-list rule)", !threw4 && !!tick4 && tick4.ok === true && tick4.via === "none" && tick4.games === 0, JSON.stringify(tick4));
+  let threw4b = false, tick4b = null;
+  try { tick4b = await handballTick(fakeEnv(), { now: {} }); } catch { threw4b = true; } // invalid now -> t2ymdDZ throws inside the tick -> caught, ok:false summary
+  ok("A4b invalid now -> tick returns {ok:false, via:error, games:0}, no throw", !threw4b && !!tick4b && tick4b.ok === false && tick4b.via === "error" && tick4b.games === 0, JSON.stringify(tick4b));
+  resetScenario();
+  let threw4c = false, tick4c = null;
+  try { tick4c = await handballTick(null, { ymd: "20261128" }); } catch { threw4c = true; } // null env: flag helper is null-safe, leg catches its own STATE errors
+  ok("A4c null env -> tick still returns a summary, no throw", !threw4c && !!tick4c && tick4c.ok === true && tick4c.via === "365scores" && tick4c.games === 3, JSON.stringify(tick4c));
+  // A5 empty comp-644 list -> tick ok with games 0 (leg games:[] per E1)
+  resetScenario({ s365: "empty" });
+  const env5 = fakeEnv();
+  const tick5 = await handballTick(env5, { ymd: "20261130" });
+  ok("A5 empty comp-644 list -> tick {ok:true, via:none, games:0}", tick5.ok === true && tick5.via === "none" && tick5.games === 0 && tick5.live === 0 && tick5.final === 0, JSON.stringify(tick5));
+  const out5 = await srcHandballDay(env5, "20261130");
+  ok("A5b leg itself returns games:[] on the empty day", out5.ok === true && Array.isArray(out5.games) && out5.games.length === 0, JSON.stringify(out5));
 }
 
 console.log(`\nhandball-src: ${pass} passed, ${fail} failed`);
