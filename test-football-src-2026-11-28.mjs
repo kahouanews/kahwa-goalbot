@@ -7,6 +7,7 @@
 import {
   srcFootballAlgDay, srcFbParse365, srcFbParseFotmob, srcFbParseTsdb,
   srcFbFetch365, srcFbFetchFotmob, srcFbFetchTsdb, SRC_FOOTBALL_ON,
+  espnEvents, guardFlush,
   subReset, subCount,
 } from "./worker.js";
 
@@ -81,7 +82,7 @@ const tsdbDay = { events: [
 const mode = { s365: "ok", s365detail: "ok", fm: "ok", fmdetail: "ok", tsdb: "ok" }; // ok | fail | empty | r429
 const fetchCount = { s365list: 0, s365detail: 0, fm: 0, fmdetail: 0, tsdb: 0 };
 const resp = (status, json) => ({ ok: status >= 200 && status < 300, status, json: async () => json, text: async () => JSON.stringify(json) });
-globalThis.fetch = async (url) => {
+const mockFetch = async (url) => {
   const u = String(url);
   if (u.includes("365scores.com/web/games/current")) { fetchCount.s365list++; if (mode.s365 === "fail") return resp(500, {}); if (mode.s365 === "empty") return resp(200, { games: [] }); return resp(200, s365Current); }
   if (u.includes("365scores.com/web/game/")) { fetchCount.s365detail++; if (mode.s365detail === "fail") return resp(500, {}); if (u.includes("gameId=4890785")) return resp(200, { game: { id: 4890785, competitionId: 560, startTime: KO, statusGroup: 3, statusText: "Live", gameTime: 67, homeCompetitor: { id: 8224, name: "ES Setif", score: 1 }, awayCompetitor: { id: 8225, name: "CR Belouizdad", score: 0 }, events: [
@@ -92,6 +93,7 @@ globalThis.fetch = async (url) => {
   if (u.includes("thesportsdb.com")) { fetchCount.tsdb++; if (mode.tsdb === "r429") return resp(429, { error: "rate limit" }); if (mode.tsdb === "fail") return resp(500, {}); return resp(200, tsdbDay); }
   return resp(404, {});
 };
+globalThis.fetch = mockFetch;
 
 // ---------- mock env (in-memory STATE, same shape as the Yanga harness) ----------
 function fakeEnv(initial = {}) {
@@ -107,6 +109,7 @@ function fakeEnv(initial = {}) {
         return v;
       },
       put: async (k, v) => { store.set(k, String(v)); },
+      putBatched: async (k, v) => { store.set(k, String(v)); }, // activation §11: guardFlush needs it (KV path)
       delete: async (k) => { store.delete(k); },
     },
   };
@@ -205,7 +208,7 @@ const fresh = (flag = "1") => { resetModes(); resetCounts(); subReset(0); return
   const env = fresh("0");
   const out = await srcFootballAlgDay(env, YMD);
   ok("7a flag OFF -> via off, ok false, no fetch at all", out.ok === false && out.via === "off" && out.games.length === 0 && Object.values(fetchCount).every((n) => n === 0), JSON.stringify({ via: out.via, fetchCount }));
-  ok("7b SRC_FOOTBALL_ON is false for unset/0, true for 1", SRC_FOOTBALL_ON({}) === false && SRC_FOOTBALL_ON({ SRC_FOOTBALL: "0" }) === false && SRC_FOOTBALL_ON({ SRC_FOOTBALL: "1" }) === true);
+  ok("7b SRC_FOOTBALL_ON is true for unset/\"\"/1, false only for 0/false (activation default ON)", SRC_FOOTBALL_ON({}) === true && SRC_FOOTBALL_ON({ SRC_FOOTBALL: undefined }) === true && SRC_FOOTBALL_ON({ SRC_FOOTBALL: "" }) === true && SRC_FOOTBALL_ON({ SRC_FOOTBALL: "0" }) === false && SRC_FOOTBALL_ON({ SRC_FOOTBALL: "false" }) === false && SRC_FOOTBALL_ON({ SRC_FOOTBALL: "1" }) === true && SRC_FOOTBALL_ON({ SRC_FOOTBALL: "true" }) === true);
 }
 
 // ---------- (8) empty day + TSDB 429 never throws ----------
@@ -244,6 +247,71 @@ const fresh = (flag = "1") => { resetModes(); resetCounts(); subReset(0); return
   let r1 = null, r2 = null, r3 = null, threw = false;
   try { r1 = await srcFbFetch365(env, YMD); r2 = await srcFbFetchFotmob(env, YMD); r3 = await srcFbFetchTsdb(env, YMD); } catch { threw = true; }
   ok("10a all three fetchers return null (never throw) when fetch throws", !threw && r1 === null && r2 === null && r3 === null, JSON.stringify([r1, r2, r3]));
+  globalThis.fetch = mockFetch; // restore for the activation section below
+}
+
+// ---------- (11) activation: flag default ON + espnEvents wiring ----------
+// Findings (mirror read 28 Nov): kickoffTick serves Algeria through NEITHER loop
+// (alg is src:"tsdb" — excluded from the !src ESPN loop and from the src:"fotmob"
+// loop; koFetchDay is ESPN-only and never called for alg), and the fotmobDay KO
+// loop serves sau.1/egy.1 only. The ONLY Algeria day-fetch in the worker is
+// espnEvents(env, "alg", dates) -> tsdbEvents (schedule-only, no scores/minutes/
+// scorers). The leg is wired there: single-day calls try it FIRST, anything else
+// falls back to tsdbEvents unchanged. A fresh env per block (the leg KV-caches).
+const freshUnset = () => { resetModes(); resetCounts(); subReset(0); return fakeEnv({}); }; // SRC_FOOTBALL absent
+const guardLines = async (env) => { await guardFlush(env); const v = await env.STATE.get("guard:log"); return v ? JSON.parse(v) : []; };
+{
+  const env = freshUnset();
+  const out = await srcFootballAlgDay(env, YMD);
+  ok("11a flag UNSET -> leg fetches (default ON): via 365scores, 4 games", out.ok === true && out.via === "365scores" && out.games.length === 4 && fetchCount.s365list === 1, JSON.stringify({ via: out.via, n: out.games.length, list: fetchCount.s365list }));
+}
+{
+  const env = fresh("false");
+  const out = await srcFootballAlgDay(env, YMD);
+  ok("11b flag \"false\" -> off, zero fetches (same as \"0\")", out.ok === false && out.via === "off" && Object.values(fetchCount).every((n) => n === 0), JSON.stringify({ via: out.via, fetchCount }));
+}
+{
+  const env = freshUnset();
+  const ev = await espnEvents(env, "alg", YMD);
+  ok("11c espnEvents alg flows the leg into the day-fetch shape (4 events)", ev.length === 4 && ev.every((e) => e.date && e.st && e.home && e.away && e.pop === 1 && e.lg === "alg"), JSON.stringify(ev.map((e) => e.id)));
+  const fin = ev.find((e) => e.id === "s365:4890784");
+  ok("11d day shape carries scores + detail scorers (finished 1-1, Mahious 85')", !!fin && fin.hs === 1 && fin.as === 1 && fin.st === "post" && fin.scorers.length === 2 && fin.scorers[0].name === "Aimen Mahious" && fin.scorers[0].min === 85, JSON.stringify(fin));
+  const live = ev.find((e) => e.id === "s365:4890785");
+  ok("11e day shape carries live state (st in, min 67) the TSDB path never had", !!live && live.st === "in" && live.min === 67 && live.hs === 1 && live.as === 0, JSON.stringify(live));
+  const pre = ev.find((e) => e.id === "s365:4890786");
+  ok("11f day shape carries pre state (scores null) + ISO date", !!pre && pre.st === "pre" && pre.hs === null && pre.as === null && pre.date === "2026-11-28T19:30:00.000Z", JSON.stringify(pre));
+  ok("11g no duplicate fixtures (4 unique ids) and TSDB never fetched on the leg path", new Set(ev.map((e) => e.id)).size === 4 && fetchCount.tsdb === 0, `ids ${ev.map((e) => e.id).join(",")} tsdb ${fetchCount.tsdb}`);
+  await guardFlush(env); env._store.delete("guard:log"); // drain earlier lines (failover src_fb_fail from §6/§8), then re-run: the cached leg still logs its summary
+  const ev2 = await espnEvents(env, "alg", YMD);
+  const lines = await guardLines(env);
+  const tick = lines.find((l) => l.what === "src_fb_tick");
+  ok("11h tick summary guard-logged (src_fb_tick, via + games count)", !!tick && /365scores/.test(tick.text || "") && /4 games/.test(tick.text || "") && ev2.length === 4, JSON.stringify(tick));
+}
+{
+  const env = freshUnset(); mode.s365 = "fail";
+  const ev = await espnEvents(env, "alg", YMD);
+  const fin = ev.find((e) => e.id === "fm7000001");
+  ok("11i failover INSIDE the day-fetch: 365 down -> fotmob games flow (3 events)", ev.length === 3 && ev.every((e) => e.id.startsWith("fm")) && !!fin && fin.scorers.length === 2 && fin.scorers[1].name === "Mohamed Benkhemassa", JSON.stringify({ n: ev.length, fin: fin?.scorers }));
+}
+{
+  const env = fresh("0"); // leg off -> the existing tsdbEvents path, unchanged
+  const ev = await espnEvents(env, "alg", YMD);
+  ok("11j leg off -> fallback is the existing tsdbEvents path (2 schedule-only events)", ev.length === 2 && ev[0].id === "t2000001" && ev[0].st === "post" && ev[1].id === "t2000002" && ev[1].st === "pre" && ev.every((e) => e.hs === undefined && e.pop === 1), JSON.stringify(ev));
+  ok("11k fallback fetched TSDB only (365 leg never tried while off)", fetchCount.s365list === 0 && fetchCount.tsdb === 1, JSON.stringify(fetchCount));
+}
+{
+  const env = freshUnset();
+  const ev = await espnEvents(env, "alg", YMD + "-20261130"); // standingsRun range: leg cannot serve it
+  ok("11l multi-day range keeps the existing path (leg never tried, 3 days x 2 TSDB events)", ev.length === 6 && fetchCount.s365list === 0 && fetchCount.fm === 0 && fetchCount.tsdb === 3, JSON.stringify({ n: ev.length, fetchCount }));
+}
+{
+  const saveFetch = globalThis.fetch;
+  globalThis.fetch = async () => { throw new Error("network down"); };
+  const env = freshUnset();
+  let ev = null, threw = false;
+  try { ev = await espnEvents(env, "alg", YMD); } catch { threw = true; }
+  ok("11m espnEvents alg never throws when every fetch throws (leg none -> TSDB [] )", !threw && Array.isArray(ev) && ev.length === 0, JSON.stringify(ev));
+  globalThis.fetch = saveFetch;
 }
 
 console.log(`\nfootball-src: ${pass} passed, ${fail} failed`);

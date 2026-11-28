@@ -7376,7 +7376,24 @@ function fmIsStaleLive(e, now) { // pure: an "in" event whose kickoff is older t
   return !!ko && now - ko > FM_STALE_LIVE_MS;
 }
 async function espnEvents(env, lg, dates, ttl = 3600) {
-  if (lg === "alg") return tsdbEvents(env, dates, ttl);
+  if (lg === "alg") {
+    // 2026-11-28 (football activation): the football leg (365Scores -> FotMob ->
+    // TheSportsDB) is the primary Algeria day source. A single-day call tries it
+    // FIRST; when it returns ok its games are mapped to the espnEvents shape and
+    // used. Anything else — leg not ok, or a multi-day range the day leg cannot
+    // serve (standingsRun) — falls back to the existing tsdbEvents path unchanged.
+    // Never both, so fixtures can never duplicate. No posting/caption logic here.
+    if (!String(dates || "").includes("-")) {
+      try {
+        const fb = await srcFootballAlgDay(env, dates);
+        if (fb && fb.ok) {
+          try { await guardLog(env, "src_fb_tick", `football leg via ${fb.via}: ${fb.games.length} games for ${dates}`, ["src", "football"]); } catch {}
+          return (fb.games || []).map((g) => ({ id: g.id, date: g.ko ? new Date(g.ko).toISOString() : "", st: g.st, home: g.home, away: g.away, pop: 1, hs: g.hs ?? null, as: g.as ?? null, min: g.min ?? null, scorers: g.scorers || [], lg: "alg" }));
+        }
+      } catch {}
+    }
+    return tsdbEvents(env, dates, ttl);
+  }
   const key = `sb:${lg}:${dates}`;
   const c = await env.STATE.get(key, "json"); if (c && c.length) return c; // 2026-11-17: a cached [] is a MISS — [] is truthy and poisoned ?job=fixtures (all 13 leagues empty)
   let ev = null, staleUnresolved = false;
@@ -7701,13 +7718,16 @@ const KO_TRUTH_HOLD_SEEN = new Set(); // 2026-11-28 (Yanga–MCA, Fix 4): ko_tru
 // PRIMARY 365Scores comp 560 READY (Worker 200, 42 ms), ALT1 FotMob fixtures id=516
 // READY, ALT2 TheSportsDB eventsday FLAKY-BLOCKED (429 / error 1015, 0/4 from Worker
 // egress) — silent fallback only, schedule/IDs, never scores. Flag SRC_FOOTBALL,
-// default OFF; the entry returns via "off" without fetching when off. No existing
+// default ON since activation (2026-11-28): UNSET/null/"" means ON, only an
+// explicit "0"/"false" means OFF — no new Worker variable (64-var cap headroom
+// is preserved; live settings cannot be reliably read with the guard token).
+// The entry returns via "off" without fetching when off. No existing
 // function is touched; every new identifier is srcFb*/SRC_FOOTBALL*.
 // Normalized game: { id, home, away, hs, as, st, min, ko, lg: "alg",
 //   scorers: [{ name, min, team }] } — st: "pre" | "in" | "post".
 // Scores-match rule (Phase 1): a goal counts only when events[] has it AND the
 // per-side event counts match the score; otherwise scorers: [] (score-only).
-const SRC_FOOTBALL_ON = (env) => FLAG_ON(env.SRC_FOOTBALL);
+const SRC_FOOTBALL_ON = (env) => { const v = env.SRC_FOOTBALL; if (v == null || v === "") return true; const s = String(v).toLowerCase(); return s !== "0" && s !== "false"; }; // activation 2026-11-28: UNSET/null = ON, only explicit "0"/"false" = OFF (FLAG_ON's default-OFF is kept for every other flag)
 const SRCFB_365_URL = "https://webws.365scores.com/web/games/current/?appTypeId=5&langId=27&competitions=560";
 const SRCFB_365_GAME_URL = (id) => "https://webws.365scores.com/web/game/?appTypeId=5&langId=27&gameId=" + id;
 const SRCFB_FM_URL = "https://www.fotmob.com/api/data/fixtures?id=516";
