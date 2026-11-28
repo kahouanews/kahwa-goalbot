@@ -7260,6 +7260,191 @@ const goalEvKey = (fmId, min) => `ev:goal:fm${fmId}:${goalMin(min)}`; // 2026-11
 const koPostedKey = (day, id) => `ko:posted:${day}:${id}`; // 2026-11-27 (P2-1, goalbot deep audit): the separate "posted?" marker — written only on a VERIFIED post (kickoffTick posted:true), never on make_accepted/ap_accepted (handed-off stays covered by the held claims). The rescue window reads this instead of the ko: state value, so "seen" and "posted" stop being the same thing.
 const koHeldKey = (day, id) => `ko:held:${day}:${id}`; // 2026-11-28 (Yanga–MCA, Fix 1): persistent "this KO was truth-held" marker — a module-level Set would NOT survive Worker isolate restarts, and the hold branch writes NO state (next=prev), so the extension would die with the isolate. Day+id scoped, KO_STATE_TTL (2d); deleted when the KO posts.
 const KO_TRUTH_HOLD_SEEN = new Set(); // 2026-11-28 (Yanga–MCA, Fix 4): ko_truth_hold log throttle — one line per fixture/state/day per isolate (same pattern as TRUTH_QUAR_SEEN / PLAYOFF_UNRESOLVED_SEEN). A log throttle only, never a correctness gate.
+// ---- Football source legs: Algeria Ligue 1 (365Scores -> FotMob -> TheSportsDB) ----
+// Wiring Phase 2, 2026-11-28. Phase 1 verdicts (WORKER-ORIGIN-PROOF-2026-11-28.md):
+// PRIMARY 365Scores comp 560 READY (Worker 200, 42 ms), ALT1 FotMob fixtures id=516
+// READY, ALT2 TheSportsDB eventsday FLAKY-BLOCKED (429 / error 1015, 0/4 from Worker
+// egress) — silent fallback only, schedule/IDs, never scores. Flag SRC_FOOTBALL,
+// default OFF; the entry returns via "off" without fetching when off. No existing
+// function is touched; every new identifier is srcFb*/SRC_FOOTBALL*.
+// Normalized game: { id, home, away, hs, as, st, min, ko, lg: "alg",
+//   scorers: [{ name, min, team }] } — st: "pre" | "in" | "post".
+// Scores-match rule (Phase 1): a goal counts only when events[] has it AND the
+// per-side event counts match the score; otherwise scorers: [] (score-only).
+const SRC_FOOTBALL_ON = (env) => FLAG_ON(env.SRC_FOOTBALL);
+const SRCFB_365_URL = "https://webws.365scores.com/web/games/current/?appTypeId=5&langId=27&competitions=560";
+const SRCFB_365_GAME_URL = (id) => "https://webws.365scores.com/web/game/?appTypeId=5&langId=27&gameId=" + id;
+const SRCFB_FM_URL = "https://www.fotmob.com/api/data/fixtures?id=516";
+const SRCFB_FM_DETAILS_URL = (id) => "https://www.fotmob.com/api/data/matchDetails?matchId=" + id;
+const SRCFB_TTL = 300; // 365Scores KV cache (Phase 1: ttl 300)
+const SRCFB_FM_TTL = 120; // FotMob KV cache (matches koFetchDay's 120 s)
+const SRCFB_TSDB_TTL = 3600; // passed to the reused tsdbEvents helper
+const SRCFB_DETAILS_CAP = 8; // max per-game detail fetches per call (subrequest budget)
+function srcFbScore(v) { const n = +v; return Number.isFinite(n) && n >= 0 ? n : null; } // 365Scores uses -1 for "no score yet"
+function srcFbSt365(g) { // statusGroup: 2 scheduled, 3 live, 4 ended/postponed (statusText decides)
+  const t = String(g?.statusText || "");
+  if (/postpon|cancel|abandon|suspend/i.test(t)) return "post";
+  if (/ended|finished|full[- ]?time/i.test(t)) return "post";
+  if (g?.statusGroup === 3) return "in";
+  if (g?.statusGroup === 4) return "post";
+  if (srcFbScore(g?.homeCompetitor?.score) !== null) return "in";
+  return "pre";
+}
+function srcFb365Base(g) {
+  const hs = srcFbScore(g?.homeCompetitor?.score), as = srcFbScore(g?.awayCompetitor?.score);
+  const st = srcFbSt365(g);
+  return { id: "s365:" + g?.id, home: g?.homeCompetitor?.name || "", away: g?.awayCompetitor?.name || "", hs, as, st, min: st === "in" && Number.isFinite(+g?.gameTime) ? Math.floor(+g.gameTime) : null, ko: Date.parse(g?.startTime || "") || 0, lg: "alg", scorers: [] };
+}
+function srcFb365Scorers(det, base) { // pure: GOAL events + scorer names via members[]; scores-match rule
+  try {
+    const game = det?.game || det;
+    if (!game || !Array.isArray(game.events)) return [];
+    const members = {};
+    for (const m of (game.members || [])) if (m && m.id != null) members[m.id] = m.name || "";
+    const homeId = game.homeCompetitor?.id, awayId = game.awayCompetitor?.id;
+    const goals = [];
+    for (const e of game.events) {
+      if (!e || e.eventType?.id !== 1) continue; // eventType.id 1 = Goal (verified fixture: subTypeId 1 field / 3 penalty)
+      const team = e.competitorId === homeId ? base.home : e.competitorId === awayId ? base.away : "";
+      if (!team) continue;
+      goals.push({ name: members[e.playerId] || "", min: Number.isFinite(+e.gameTime) ? Math.floor(+e.gameTime) : null, team });
+    }
+    if (base.hs === null || base.as === null) return [];
+    const hg = goals.filter((x) => x.team === base.home).length, ag = goals.filter((x) => x.team === base.away).length;
+    if (hg !== base.hs || ag !== base.as) return []; // events[] and scores disagree -> score-only, never a wrong list
+    return goals;
+  } catch { return []; }
+}
+function srcFbParse365(json) { // pure, never throws: current-list {games} or single-game {game} -> normalized games
+  try {
+    if (json && json.game && typeof json.game === "object") {
+      const base = srcFb365Base(json.game);
+      base.scorers = srcFb365Scorers(json, base);
+      return [base];
+    }
+    if (!json || !Array.isArray(json.games)) return [];
+    return json.games.map((g) => srcFb365Base(g));
+  } catch { return []; }
+}
+async function srcFbFetch365(env, ymd) { // never throws; null = leg failed, [] = confirmed empty day
+  try {
+    const key = "srcfb:365:" + ymd;
+    try { const c = await env.STATE.get(key, "json"); if (Array.isArray(c)) return c; } catch {}
+    if (SUB_N >= SUB_LIM) return null;
+    SUB_N++;
+    const r = await fetch(SRCFB_365_URL, { ...EH, signal: AbortSignal.timeout(10000) });
+    if (!r.ok) return null;
+    const games = srcFbParse365(await r.json()).filter((g) => g.ko && t2ymdDZ(g.ko) === ymd);
+    let details = 0;
+    for (const g of games) {
+      if ((g.st !== "in" && g.st !== "post") || g.hs === null || g.hs + g.as <= 0) continue;
+      if (details >= SRCFB_DETAILS_CAP || SUB_N >= SUB_LIM) break;
+      try {
+        SUB_N++; details++;
+        const dr = await fetch(SRCFB_365_GAME_URL(String(g.id).replace("s365:", "")), { ...EH, signal: AbortSignal.timeout(8000) });
+        if (dr.ok) { const parsed = srcFbParse365(await dr.json()); if (parsed.length && parsed[0].id === g.id) g.scorers = parsed[0].scorers; }
+      } catch {}
+    }
+    try { await env.STATE.put(key, JSON.stringify(games), { expirationTtl: SRCFB_TTL }); } catch {}
+    return games;
+  } catch { return null; }
+}
+function srcFbFmMatches(json) { // pure: fixtures endpoint {fixtures} or bundle {leagues[].matches[]}
+  try {
+    if (Array.isArray(json?.fixtures)) return json.fixtures;
+    if (Array.isArray(json?.leagues)) return json.leagues.flatMap((l) => l?.matches || []);
+    return [];
+  } catch { return []; }
+}
+function srcFbParseFotmob(json) { // pure, never throws: fixtures -> normalized games (scorers [] until details attach)
+  try {
+    return srcFbFmMatches(json).map((m) => {
+      const st = m?.status || {};
+      const reason = st.reason?.long || "";
+      const hs = srcFbScore(m?.home?.score ?? m?.homeScore), as = srcFbScore(m?.away?.score ?? m?.awayScore);
+      const s = /postpon|cancel|abandon|suspend/i.test(reason) || !!st.cancelled ? "post" : st.finished ? "post" : st.started ? "in" : "pre";
+      return { id: "fm" + m?.id, home: m?.home?.name || "", away: m?.away?.name || "", hs, as, st: s, min: null, ko: Date.parse(st.utcTime || "") || 0, lg: "alg", scorers: [] };
+    });
+  } catch { return []; }
+}
+function srcFbFotmobScorers(det, base) { // pure: matchDetails Goal events; same scores-match rule; orientation via header teams
+  try {
+    const evs = (det?.content?.matchFacts?.events?.events || []).filter((x) => x && x.type === "Goal");
+    if (!evs.length || base.hs === null || base.as === null) return [];
+    const ht = det?.header?.teams || [];
+    const h0 = ht.length >= 1 ? teamKey(ht[0]?.name || "").k : "", h1 = ht.length >= 2 ? teamKey(ht[1]?.name || "").k : "";
+    const homeK = teamKey(base.home).k, awayK = teamKey(base.away).k;
+    let detHomeIsBaseHome = null;
+    if (!h0 && !h1) detHomeIsBaseHome = true;
+    else if (h0 === homeK && h1 === awayK) detHomeIsBaseHome = true;
+    else if (h0 === awayK && h1 === homeK) detHomeIsBaseHome = false;
+    else if (h0 === homeK && !h1) detHomeIsBaseHome = true;
+    else if (h0 === awayK && !h1) detHomeIsBaseHome = false;
+    if (detHomeIsBaseHome === null) return [];
+    const goals = evs.map((x) => ({ name: x.player?.name || "", min: Number.isFinite(+x.time) ? Math.floor(+x.time) : null, team: (detHomeIsBaseHome ? x.isHome : !x.isHome) ? base.home : base.away }));
+    const hg = goals.filter((x) => x.team === base.home).length, ag = goals.filter((x) => x.team === base.away).length;
+    if (hg !== base.hs || ag !== base.as) return [];
+    return goals;
+  } catch { return []; }
+}
+async function srcFbFetchFotmob(env, ymd) { // never throws; null = leg failed, [] = confirmed empty day
+  try {
+    const key = "srcfb:fm:" + ymd;
+    try { const c = await env.STATE.get(key, "json"); if (Array.isArray(c)) return c; } catch {}
+    if (SUB_N >= SUB_LIM) return null;
+    SUB_N++;
+    const r = await fetch(SRCFB_FM_URL, { ...EH, signal: AbortSignal.timeout(10000) });
+    if (!r.ok) return null;
+    const games = srcFbParseFotmob(await r.json()).filter((g) => g.ko && t2ymdDZ(g.ko) === ymd);
+    let details = 0;
+    for (const g of games) {
+      if ((g.st !== "in" && g.st !== "post") || g.hs === null || g.hs + g.as <= 0) continue;
+      if (details >= SRCFB_DETAILS_CAP || SUB_N >= SUB_LIM) break;
+      try {
+        SUB_N++; details++;
+        const dr = await fetch(SRCFB_FM_DETAILS_URL(String(g.id).replace("fm", "")), { ...EH, signal: AbortSignal.timeout(8000) });
+        if (dr.ok) g.scorers = srcFbFotmobScorers(await dr.json(), g);
+      } catch {}
+    }
+    try { await env.STATE.put(key, JSON.stringify(games), { expirationTtl: SRCFB_FM_TTL }); } catch {}
+    return games;
+  } catch { return null; }
+}
+function srcFbParseTsdb(json) { // pure, never throws: schedule/IDs ONLY — scores are never read into hs/as
+  try {
+    if (!json || !Array.isArray(json.events)) return [];
+    return json.events.map((e) => ({
+      id: "tsdb:t" + e?.idEvent, home: e?.strHomeTeam || "", away: e?.strAwayTeam || "",
+      hs: null, as: null,
+      st: e?.intHomeScore != null && e?.intHomeScore !== "" ? "post" : "pre",
+      min: null, ko: Date.parse((e?.dateEvent || "") + "T" + String(e?.strTime || "00:00:00").slice(0, 8) + "Z") || 0,
+      lg: "alg", scorers: [],
+    }));
+  } catch { return []; }
+}
+async function srcFbFetchTsdb(env, ymd) { // never throws; REUSES the existing tsdbEvents helper (sparse + KV-cached); null = leg unavailable (incl. 429) — a 429 skips, never throws
+  try {
+    const ev = await tsdbEvents(env, ymd, SRCFB_TSDB_TTL);
+    if (!ev || !ev.length) return null; // [] is ambiguous (429 vs empty day) and the leg is FLAKY-BLOCKED 0/4 — never claim an empty day from it
+    return ev.map((e) => ({ id: "tsdb:" + e.id, home: e.home || "", away: e.away || "", hs: null, as: null, st: e.st || "pre", min: null, ko: Date.parse(e.date || "") || 0, lg: "alg", scorers: [] }));
+  } catch { return null; }
+}
+async function srcFootballAlgDay(env, ymd) { // failover 365Scores -> FotMob -> TheSportsDB; never throws
+  if (!SRC_FOOTBALL_ON(env)) return { ok: false, via: "off", games: [] };
+  try {
+    const g365 = await srcFbFetch365(env, ymd);
+    if (g365 !== null) return { ok: true, via: "365scores", games: g365 };
+    await guardLog(env, "src_fb_fail", "365scores leg failed for " + ymd + ", trying fotmob", ["src", "football"]);
+    const gFm = await srcFbFetchFotmob(env, ymd);
+    if (gFm !== null) return { ok: true, via: "fotmob", games: gFm };
+    await guardLog(env, "src_fb_fail", "fotmob leg failed for " + ymd + ", trying tsdb", ["src", "football"]);
+    const gTs = await srcFbFetchTsdb(env, ymd);
+    if (gTs !== null) return { ok: true, via: "tsdb", games: gTs };
+    await guardLog(env, "src_fb_fail", "all football legs failed for " + ymd, ["src", "football"]);
+    return { ok: false, via: "none", games: [] };
+  } catch { return { ok: false, via: "none", games: [] }; }
+}
+export { srcFootballAlgDay, srcFbParse365, srcFbParseFotmob, srcFbParseTsdb, srcFbFetch365, srcFbFetchFotmob, srcFbFetchTsdb, SRC_FOOTBALL_ON };
 async function koFetchDay(env, lg, day) { // today's scoreboard for one league, 120 s cache under its OWN kosb: key; never throws — 2026-11-25 (subrequest-budget fix): the 60 s TTL vs the 60 s tick interval made the 28-fetch ESPN burst borderline-every-tick; 120 s survives 2 ticks. KO detection still has the FotMob fast path (fmStartedSet, fresh every tick) and ESPN itself lags 3-5 min behind the whistle.
   const key = `kosb:${lg}:${day}`;
   try { const c = await env.STATE.get(key, "json"); if (c) return c; } catch {}
