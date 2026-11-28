@@ -4093,6 +4093,155 @@ function totwCardUrl(card) { // card: {xi:[{name,team,slot,rating}], round}
 }
 
 // ---------- the tick (mirrors rankingTick) ----------
+// ---------- Tennis sources (Phase 2, 2026-11-28) ----------
+// PRIMARY LiveScore app API, ALT1 365Scores sport 3, ALT2 ESPN ATP scoreboard.
+// Phase 1 verdicts (WORKER-ORIGIN-PROOF-2026-11-28.md §6): all three READY from
+// Worker egress. ESPN MUST use site.api.espn.com + EH — the web host 403s from
+// Worker egress (proof §2). ALT2 is main tour only; no Davis Cup (round-2 doc).
+// Flag SRC_TENNIS, default OFF. Entry srcTennisDay(env, day) ->
+// { ok, via: "livescore"|"365scores"|"espn"|"none"|"off", matches: [...] }.
+// Normalized match: { id, home, away, sets, st, ko } — sets = [homeSetsWon,
+// awaySetsWon] (nulls when unknown), st = "pre"|"in"|"post"|"postponed"|
+// "cancelled"|"", ko = ISO string or "". Nothing here throws: a failed leg
+// returns null and the entry fails over to the next leg. KV cache TTL 300
+// per leg+day. Fixture note: verify/ls_tennis_live.json is a 3-byte "404"
+// stub (no real payload was saved), so the LiveScore parser is shaped from
+// the round-2 live proof instead — Stages array, first stage "Davis Cup",
+// event Eid 1923429 (Norrie v Jodar) — and written defensively for field
+// variants; re-verify against a live payload at activation.
+const SRC_TENNIS_ON = (env) => FLAG_ON(env.SRC_TENNIS);
+const SRC_TENNIS_TTL = 300;
+const SRC_TENNIS_LS_URL = (day) => `https://prod-public-api.livescore.com/v1/api/app/date/tennis/${day}/0?MD=1`;
+const SRC_TENNIS_365_URL = "https://webws.365scores.com/web/games/current/?appTypeId=5&langId=27&sports=3";
+const SRC_TENNIS_ESPN_URL = (day) => `https://site.api.espn.com/apis/site/v2/sports/tennis/atp/scoreboard?dates=${day}`;
+function srcTnNum(v) { if (v == null || v === "") return null; const n = Number(v); return Number.isFinite(n) && n >= 0 ? Math.trunc(n) : null; } // 365Scores uses -1 for "no score yet"
+function srcTnIso(v) { // epoch s/ms, YYYYMMDDHHMMSS, or ISO -> ISO string; "" when unusable; never throws
+  try {
+    if (v == null || v === "") return "";
+    if (typeof v === "number") { const ms = v > 1e12 ? v : v > 1e9 ? v * 1000 : v; const d = new Date(ms); return Number.isNaN(d.getTime()) ? "" : d.toISOString(); }
+    const s = String(v).trim(); if (!s) return "";
+    if (/^\d{14}$/.test(s)) { const t = Date.parse(`${s.slice(0, 4)}-${s.slice(4, 6)}-${s.slice(6, 8)}T${s.slice(8, 10)}:${s.slice(10, 12)}:${s.slice(12, 14)}Z`); return Number.isNaN(t) ? "" : new Date(t).toISOString(); }
+    const t = Date.parse(s); return Number.isNaN(t) ? "" : new Date(t).toISOString();
+  } catch { return ""; }
+}
+function srcTnLsStatus(eps) { // LiveScore Eps: NS | Live | FT | Postp | Canc
+  const s = String(eps || "").trim();
+  if (s === "NS") return "pre";
+  if (s === "Live") return "in";
+  if (s === "FT") return "post";
+  if (s === "Postp") return "postponed";
+  if (s === "Canc") return "cancelled";
+  return s.toLowerCase();
+}
+function srcTnParseLiveScore(json) { // pure, never throws; Stages[].Events[] -> normalized matches
+  try {
+    const stages = Array.isArray(json?.Stages) ? json.Stages : [];
+    const out = [];
+    for (const st of stages) {
+      const evs = Array.isArray(st?.Events) ? st.Events : [];
+      for (const ev of evs) {
+        const t1 = Array.isArray(ev?.T1) ? ev.T1[0] : ev?.T1;
+        const t2 = Array.isArray(ev?.T2) ? ev.T2[0] : ev?.T2;
+        const home = String(t1?.Nm || t1?.name || "").trim();
+        const away = String(t2?.Nm || t2?.name || "").trim();
+        if (!home || !away) continue;
+        out.push({ id: String(ev?.Eid ?? ev?.id ?? ""), home, away, sets: [srcTnNum(ev?.Tr1), srcTnNum(ev?.Tr2)], st: srcTnLsStatus(ev?.Eps), ko: srcTnIso(ev?.Esd) });
+      }
+    }
+    return out;
+  } catch { return []; }
+}
+function srcTn365Status(g) { // 365Scores statusGroup: 1 scheduled, 2 live, 3 finished, 4 postponed (fixture: 4 + "Postponed")
+  const sg = Number(g?.statusGroup);
+  if (sg === 1) return "pre";
+  if (sg === 2) return "in";
+  if (sg === 3) return "post";
+  if (sg === 4) return "postponed";
+  const t = String(g?.statusText || g?.shortStatusText || "").toLowerCase();
+  if (/postpon/.test(t)) return "postponed";
+  if (/cancel/.test(t)) return "cancelled";
+  if (/live|in progress|set|game/.test(t)) return "in";
+  if (/final|full time|ended/.test(t)) return "post";
+  return "";
+}
+function srcTnParse365(json) { // pure, never throws; games[] -> normalized matches (langId=27 = Arabic names)
+  try {
+    const games = Array.isArray(json?.games) ? json.games : [];
+    const out = [];
+    for (const g of games) {
+      const home = String(g?.homeCompetitor?.name || "").trim();
+      const away = String(g?.awayCompetitor?.name || "").trim();
+      if (!home || !away) continue;
+      out.push({ id: String(g?.id ?? ""), home, away, sets: [srcTnNum(g?.homeCompetitor?.score), srcTnNum(g?.awayCompetitor?.score)], st: srcTn365Status(g), ko: srcTnIso(g?.startTime) });
+    }
+    return out;
+  } catch { return []; }
+}
+function srcTnParseEspn(json) { // pure, never throws; ESPN scoreboard events[] -> normalized matches (sets = competitor.score)
+  try {
+    const evs = Array.isArray(json?.events) ? json.events : [];
+    const out = [];
+    for (const e of evs) {
+      const c = e?.competitions?.[0]; if (!c) continue;
+      const cs = c.competitors || [];
+      const h = cs.find((x) => x.homeAway === "home"), a = cs.find((x) => x.homeAway === "away");
+      if (!h || !a) continue;
+      const stName = e?.status?.type?.name || c?.status?.type?.name || "";
+      const stDetail = e?.status?.type?.detail || c?.status?.type?.detail || "";
+      if (KO_DEAD_RE.test(stName) || KO_DEAD_RE.test(stDetail)) continue; // postponed/cancelled never enters a tick
+      const home = String(h.team?.displayName || "").trim();
+      const away = String(a.team?.displayName || "").trim();
+      if (!home || !away) continue;
+      out.push({ id: String(e?.id ?? ""), home, away, sets: [srcTnNum(parseInt(h.score, 10)), srcTnNum(parseInt(a.score, 10))], st: String(e?.status?.type?.state || c?.status?.type?.state || ""), ko: srcTnIso(e?.date) });
+    }
+    return out;
+  } catch { return []; }
+}
+async function srcTnFetchCached(env, key, url, opts, parse) { // parsed array (possibly []) on success, null on failure; never throws; SUB_N++ once per real fetch
+  try { const c = await env.STATE.get(key, "json"); if (Array.isArray(c)) return c; } catch {}
+  if (SUB_N >= SUB_LIM) return null; // subrequest budget spent — leg unavailable this tick, failover continues
+  let j = null;
+  try {
+    SUB_N++;
+    const r = await fetch(url, { ...(opts || {}), signal: AbortSignal.timeout(10000) });
+    if (!r.ok) { await guardLog(env, "src_tn_fail", `tennis ${key} HTTP ${r.status}`, ["src", "tennis"]).catch(() => null); return null; }
+    j = await r.json();
+  } catch (e) {
+    await guardLog(env, "src_tn_fail", `tennis ${key} fetch error: ${String(e?.message || e)}`, ["src", "tennis"]).catch(() => null);
+    return null;
+  }
+  const m = parse(j);
+  try { await env.STATE.put(key, JSON.stringify(m), { expirationTtl: SRC_TENNIS_TTL }); } catch {}
+  return m;
+}
+async function srcTnFetchLiveScore(env, day) { // PRIMARY; never throws (null = leg failed)
+  const d = String(day || "").replace(/\D/g, "").slice(0, 8);
+  if (!d) return null;
+  return srcTnFetchCached(env, `srcTn:ls:${d}`, SRC_TENNIS_LS_URL(d), null, srcTnParseLiveScore);
+}
+async function srcTnFetch365(env, day) { // ALT1; never throws (null = leg failed)
+  const d = String(day || "").replace(/\D/g, "").slice(0, 8);
+  if (!d) return null;
+  return srcTnFetchCached(env, `srcTn:365:${d}`, SRC_TENNIS_365_URL, null, srcTnParse365);
+}
+async function srcTnFetchEspn(env, day) { // ALT2, site.api host + EH only; never throws (null = leg failed)
+  const d = String(day || "").replace(/\D/g, "").slice(0, 8);
+  if (!d) return null;
+  return srcTnFetchCached(env, `srcTn:espn:${d}`, SRC_TENNIS_ESPN_URL(d), EH, srcTnParseEspn);
+}
+async function srcTennisDay(env, day) { // PRIMARY -> ALT1 -> ALT2; never throws
+  if (!SRC_TENNIS_ON(env)) return { ok: false, via: "off", matches: [] };
+  const d = String(day || "").replace(/\D/g, "").slice(0, 8) || ymd(new Date());
+  let m = null;
+  try { m = await srcTnFetchLiveScore(env, d); } catch { m = null; }
+  if (Array.isArray(m)) return { ok: true, via: "livescore", matches: m };
+  try { m = await srcTnFetch365(env, d); } catch { m = null; }
+  if (Array.isArray(m)) return { ok: true, via: "365scores", matches: m };
+  try { m = await srcTnFetchEspn(env, d); } catch { m = null; }
+  if (Array.isArray(m)) return { ok: true, via: "espn", matches: m };
+  return { ok: false, via: "none", matches: [] };
+}
+export { srcTennisDay, srcTnParseLiveScore, srcTnParse365, srcTnParseEspn, srcTnFetchLiveScore, srcTnFetch365, srcTnFetchEspn, SRC_TENNIS_ON };
 async function awardsTick(env, o = {}) {
   const dry = !!o.dry;
   const out = { ok: true, dry };
