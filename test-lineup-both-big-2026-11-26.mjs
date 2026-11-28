@@ -148,7 +148,7 @@ ok("old gate still one-sided: popular(boca) passes alone", popular(BOCA) === tru
 {
   const out = await runLineup(mkScen({ lg: "arg.1", home: RIVER, away: BOCA, stage: "Clausura", round: "Clausura" }));
   ok("(b) river-boca regular: lineup posts", lineupCount(out) === 1, JSON.stringify(out.map((x) => x.kind)));
-  ok("(b) river-boca lineup caption is the official XI", out.some((x) => x.kind === "lineup" && x.message.includes("التشكيلة الرسمية")), out[0] && out[0].message.slice(0, 120));
+  ok("(b) river-boca lineup caption is the official XI", out.some((x) => x.kind === "lineup" && x.message.includes("التشكيلة الرسمية")), (out.find((x) => x.kind === "lineup")?.message || "").slice(0, 120)); // N-P1-8: the gate now pushes a lineup_fm_pass diagnostic entry BEFORE the post, so out[0] is no longer the lineup entry — find it by kind
 }
 
 // ---------- (c) one-big PLAYOFF tie, NO stage on the event: lineup posts (koArgPlayoff resolve) ----------
