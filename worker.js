@@ -6599,7 +6599,7 @@ function tickOutage(ageMs, holder, lastHolder) { // outage when the lock is olde
   if (holder && holder !== "unknown" && holder === lastHolder) return true;
   return false;
 }
-async function tickLockRead(env) { // read the live tick:lock holder. The DO claim space first (quotaDO kc_mget, expiry-filtered by kcHandle): STATE.get cannot see a normal DO-held lock (claimHeld comment — worker KV is written only on the D1-error + DO-down fallback path). Raw-KV fallback covers a KV-fallback claim (DO down at claim time). Never throws; null = no live holder visible.
+async function tickLockRead(env) { // read the live tick:lock holder. The DO claim space first (quotaDO kc_mget, expiry-filtered by kcHandle — direct read, no wrapper memo/legacy layers; STATE.get would see a DO-held lock too via fill()->kc_mget on the bare key, since KV_ONLY does not match tick:). Raw-KV fallback covers a KV-fallback claim (DO down at claim time). Never throws; null = no live holder visible.
   try {
     const r = await quotaDO(env, { op: "kc_mget", keys: ["tick:lock"] });
     const e = r && r.m && r.m["tick:lock"];
