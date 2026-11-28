@@ -402,9 +402,9 @@ console.log("== F. source-level ==");
 {
   const src = readFileSync(new URL("./worker.js", import.meta.url), "utf8");
   checkBool("F1 verifyKoDecide defined", src.includes("function verifyKoDecide(det, sc)"));
-  checkBool("F2 verifyFeedKo defined (mirrors verifyFeedFt)", src.includes("async function verifyFeedKo(env, sc, actor)"));
+  checkBool("F2 verifyFeedKo defined (mirrors verifyFeedFt)", src.includes("async function verifyFeedKo(env, sc, actor, lgKey)")); // 2026-11-28 (Yanga–MCA follow-up, Opus Fix 6): 4th lgKey param, forwarded to fixtureTruth
   checkBool("F3 koDropKey / koDropMark / koDroppedFor defined", src.includes("function koDropKey(day, home, away)") && src.includes("async function koDropMark(env, home, away, day)") && src.includes("async function koDroppedFor(env, sc, day)"));
-  checkBool("F4 KO hook calls verifyFeedKo and drops contradicted", src.includes('await verifyFeedKo(env, sc0, actor)') && src.includes('"ko_status_drop"'));
+  checkBool("F4 KO hook calls verifyFeedKo and drops contradicted", src.includes('await verifyFeedKo(env, sc0, actor, feedLeagueKey(sc0.league, actor))') && src.includes('"ko_status_drop"')); // 2026-11-28 (Opus Fix 6): call site passes lgKey explicitly — the caller owns the resolver
   checkBool("F5 KO hook holds unknown (ko_status_fail + blockedAny)", src.includes('"ko_status_fail"'));
   checkBool("F6 score-suspect drop present (ko_score_suspect)", src.includes('"ko_score_suspect"'));
   checkBool("F7 gate #2 present (ko_missing on the drop marker)", src.includes('"ko_missing"') && src.includes("koDroppedFor"));

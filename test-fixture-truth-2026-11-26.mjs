@@ -319,7 +319,7 @@ console.log("== I. source-level ==");
   const src = readFileSync(new URL("./worker.js", import.meta.url), "utf8");
   checkBool("I1 fixtureTruthDecide defined (pure)", src.includes("function fixtureTruthDecide(det, sc, nowMs)"));
   checkBool("I2 fixtureTruth defined (async wrapper)", src.includes("async function fixtureTruth(env, opts)"));
-  checkBool("I3 verifyKoDecide / verifyFeedKo defined", src.includes("function verifyKoDecide(det, sc)") && src.includes("async function verifyFeedKo(env, sc, actor)"));
+  checkBool("I3 verifyKoDecide / verifyFeedKo defined", src.includes("function verifyKoDecide(det, sc)") && src.includes("async function verifyFeedKo(env, sc, actor, lgKey)")); // 2026-11-28 (Yanga–MCA follow-up, Opus Fix 6): verifyFeedKo takes a 4th lgKey param, forwarded to fixtureTruth
   checkBool("I4 koDropKey / koDropMark / koDroppedFor KEPT as merged in PR #46 (pair-keyed, 6h, today+yesterday)", src.includes("function koDropKey(day, home, away)") && src.includes("async function koDropMark(env, home, away, day)") && src.includes("async function koDroppedFor(env, sc, day)"));
   checkBool("I5 blocklist + trust helpers defined", src.includes("async function truthBlockWrite(env, { fmId, home, away, day, reason, actor })") && src.includes("async function isBlocked(env, { fmId, home, away, day })") && src.includes("async function trustDec(env, actor, n, reason)") && src.includes("async function trustBump(env, actor)") && src.includes("async function trustReset(env, actor)"));
   checkBool("I6 mappingHealth / mappingHealthTick defined", src.includes("async function mappingHealth(env)") && src.includes("async function mappingHealthTick(env)"));
