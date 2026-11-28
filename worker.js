@@ -12637,6 +12637,160 @@ async function feedJob(env, opts = {}) { // the /?job=feed endpoint body. dry: r
     return { ok: false, dry, err: String(e && e.message || e).slice(0, 200) };
   }
 }
+// ---------- UFC source legs (Phase 2 wiring, 2026-11-28) ----------
+// PRIMARY: ESPN fightcenter — ONE call per whole event, site.api host + EH.
+// The site.web.api host 403s from Worker egress (Phase 1 WORKER-ORIGIN-PROOF
+// §2: 403 on the web host, 200 on site.api, same path). Next event 600062700
+// (5 Dec Riyadh, 14 bouts). ALT1: Sherdog events list (verifier — event
+// name/date only; the list page carries no per-bout method/round/time, never
+// guessed). ALT2: TheSportsDB eventsnextleague id=4443 (schedule only,
+// FLAKY 429 — sparse + KV-cached + silent fallback).
+// Live-verified fightcenter shape (28 Nov 2026; 600062700 scheduled,
+// 600061665 finished): event{id,name,date}, cards{main,prelims1}
+// .competitions[] with status{type{state,completed}, period, displayClock,
+// clock, result{displayName,description}}, competitors[{athlete{displayName},
+// winner}], officials[] (referee). NOTE: competition.details is null even for
+// finished bouts — method/round/time come from status.result / status.period /
+// status.displayClock, NOT from a details object (task brief corrected live).
+// Brand-new sport: no existing function is modified. Flag SRC_UFC, default OFF.
+const SRC_UFC_ON = (env) => FLAG_ON(env.SRC_UFC);
+const SRC_UFC_FC_URL = (id) => "https://site.api.espn.com/apis/common/v3/sports/mma/ufc/fightcenter/" + encodeURIComponent(String(id));
+const SRC_UFC_SHERDOG_URL = "https://www.sherdog.com/events";
+const SRC_UFC_TSDB_URL = "https://www.thesportsdb.com/api/v1/json/123/eventsnextleague.php?id=4443";
+const SRC_UFC_CACHE_TTL = 300; // 5 min, same as the football 365Scores legs
+const SRC_UFC_CACHE_KEY = (id) => "src:ufc:" + String(id);
+const SRC_UFC_TSDB_CACHE_KEY = "src:ufc:tsdb";
+function srcUfcStr(v) { const s = (v === null || v === undefined) ? "" : String(v).trim(); return s || null; }
+function srcUfcBudgetOk() { return SUB_N < SUB_LIM; } // P2-35: never blow the 45-subrequest budget
+async function srcUfcKvGet(env, key) { try { if (!env || !env.STATE || typeof env.STATE.get !== "function") return null; const raw = await env.STATE.get(key); if (!raw) return null; if (typeof raw === "object") return raw; return JSON.parse(raw); } catch { return null; } }
+async function srcUfcKvPut(env, key, val) { try { if (!env || !env.STATE || typeof env.STATE.put !== "function") return; await env.STATE.put(key, JSON.stringify(val), { expirationTtl: SRC_UFC_CACHE_TTL }); } catch {} }
+
+// Pure parsers — never throw, never guess (unknown/missing fields => null).
+function srcUfcParseFightcenter(json) {
+  try {
+    if (!json || typeof json !== "object") return null;
+    const ev = json.event || {};
+    const id = srcUfcStr(ev.id);
+    const cards = json.cards;
+    if (!id || !cards || typeof cards !== "object") return null;
+    const bouts = [];
+    for (const seg of Object.values(cards)) {
+      const comps = (seg && Array.isArray(seg.competitions)) ? seg.competitions : [];
+      for (const c of comps) {
+        if (!c || typeof c !== "object") continue;
+        const st = (c.status && typeof c.status === "object") ? c.status : {};
+        const stType = (st.type && typeof st.type === "object") ? st.type : {};
+        const state = srcUfcStr(stType.state) || "pre";
+        const finished = stType.completed === true || state === "post";
+        const cs = Array.isArray(c.competitors) ? c.competitors : [];
+        const names = cs.map((x) => { const a = (x && x.athlete) || {}; return srcUfcStr(a.displayName) || srcUfcStr(a.fullName); });
+        const wIdx = cs.findIndex((x) => x && x.winner === true);
+        const winner = (finished && wIdx >= 0) ? names[wIdx] : null;
+        const loser = (finished && wIdx >= 0) ? (names.find((n, i) => i !== wIdx && n) || null) : null;
+        const res = (st.result && typeof st.result === "object") ? st.result : null;
+        const method = finished ? (srcUfcStr(res && res.displayName) || srcUfcStr(res && res.name)) : null;
+        const round = finished ? (Number.isFinite(+st.period) && +st.period > 0 ? +st.period : null) : null;
+        const time = finished ? (srcUfcStr(st.displayClock) || null) : null;
+        bouts.push({
+          winner, loser, method, round, time,
+          detail: finished ? (srcUfcStr(res && res.description) || null) : null,
+          state, fighters: names.filter(Boolean),
+          weight: srcUfcStr(c.type && c.type.text),
+          card: srcUfcStr(c.cardSegment && (c.cardSegment.name || c.cardSegment.description)),
+        });
+      }
+    }
+    return { id, name: srcUfcStr(ev.name) || "", date: srcUfcStr(ev.date) || "", bouts };
+  } catch { return null; }
+}
+function srcUfcParseSherdog(html) {
+  try {
+    if (typeof html !== "string" || !html) return [];
+    const rows = [];
+    const chunks = html.split(/<tr[^>]*onclick="document\.location='/);
+    for (let i = 1; i < chunks.length && rows.length < 20; i++) {
+      const ch = chunks[i];
+      const name = (ch.match(/<meta itemprop="name" content="([^"]+)">/) || [])[1];
+      if (!name || !/UFC/i.test(name)) continue; // the list page covers every promotion
+      const date = (ch.match(/<meta itemprop="startDate" content="([^"]+)">/) || [])[1] || null;
+      const url = (ch.match(/<a itemprop="url" href="([^"]+)">/) || [])[1] || null;
+      const location = (ch.match(/<span itemprop="location">([^<]+)<\/span>/) || [])[1] || null;
+      rows.push({ name: name.trim(), date: date ? date.trim() : null, url: url ? url.trim() : null, location: location ? location.trim() : null });
+    }
+    return rows;
+  } catch { return []; }
+}
+function srcUfcParseTsdb(json) {
+  try {
+    if (!json || typeof json !== "object") return null;
+    const evs = Array.isArray(json.events) ? json.events : [];
+    const e = evs[0];
+    if (!e || typeof e !== "object") return null;
+    const id = srcUfcStr(e.idEvent);
+    const name = srcUfcStr(e.strEvent);
+    if (!id && !name) return null;
+    return { id, name: name || "", date: srcUfcStr(e.dateEvent) || "", time: srcUfcStr(e.strTime), venue: srcUfcStr(e.strVenue), country: srcUfcStr(e.strCountry), result: srcUfcStr(e.strResult) };
+  } catch { return null; }
+}
+
+// Per-leg fetchers — NEVER throw (try/catch -> null); SUB_N++ once per fetch.
+async function srcUfcFetchFightcenter(env, eventId) {
+  try {
+    const id = String(eventId);
+    const cached = await srcUfcKvGet(env, SRC_UFC_CACHE_KEY(id));
+    if (cached && cached.id === id && Array.isArray(cached.bouts)) return cached;
+    if (!srcUfcBudgetOk()) return null;
+    SUB_N++;
+    const r = await fetch(SRC_UFC_FC_URL(id), { ...EH, signal: AbortSignal.timeout(10000) });
+    if (!r || !r.ok) { await guardLog(env, "src_ufc_fail", "espn fightcenter " + id + " HTTP " + (r ? r.status : "?"), ["src", "ufc"]); return null; }
+    const parsed = srcUfcParseFightcenter(await r.json().catch(() => null));
+    if (!parsed) { await guardLog(env, "src_ufc_fail", "espn fightcenter " + id + " unparseable payload", ["src", "ufc"]); return null; }
+    await srcUfcKvPut(env, SRC_UFC_CACHE_KEY(id), parsed);
+    return parsed;
+  } catch (e) { try { await guardLog(env, "src_ufc_fail", "espn fightcenter " + String(eventId) + " err " + String(e && e.message || e).slice(0, 100), ["src", "ufc"]); } catch {} return null; }
+}
+async function srcUfcFetchSherdog(env) {
+  try {
+    if (!srcUfcBudgetOk()) return null;
+    SUB_N++;
+    const r = await fetch(SRC_UFC_SHERDOG_URL, { ...EH, signal: AbortSignal.timeout(12000) });
+    if (!r || !r.ok) { await guardLog(env, "src_ufc_fail", "sherdog events HTTP " + (r ? r.status : "?"), ["src", "ufc"]); return null; }
+    const rows = srcUfcParseSherdog(await r.text().catch(() => ""));
+    return rows.length ? rows[0] : null; // next UFC event on the list (verifier: name/date only)
+  } catch (e) { try { await guardLog(env, "src_ufc_fail", "sherdog events err " + String(e && e.message || e).slice(0, 100), ["src", "ufc"]); } catch {} return null; }
+}
+async function srcUfcFetchTsdb(env) {
+  try {
+    const cached = await srcUfcKvGet(env, SRC_UFC_TSDB_CACHE_KEY);
+    if (cached && (cached.id || cached.name)) return cached;
+    if (!srcUfcBudgetOk()) return null;
+    SUB_N++;
+    const r = await fetch(SRC_UFC_TSDB_URL, { signal: AbortSignal.timeout(10000) });
+    if (!r || !r.ok) { await guardLog(env, "src_ufc_fail", "tsdb ufc next HTTP " + (r ? r.status : "?") + " (429 skips, never throws)", ["src", "ufc"]); return null; }
+    const parsed = srcUfcParseTsdb(await r.json().catch(() => null));
+    if (!parsed) return null;
+    await srcUfcKvPut(env, SRC_UFC_TSDB_CACHE_KEY, parsed);
+    return parsed;
+  } catch (e) { try { await guardLog(env, "src_ufc_fail", "tsdb ufc next err " + String(e && e.message || e).slice(0, 100), ["src", "ufc"]); } catch {} return null; }
+}
+
+// Entry: failover PRIMARY (ESPN) -> ALT1 (Sherdog) -> ALT2 (TheSportsDB).
+async function srcUfcEvent(env, eventId) {
+  try {
+    if (!SRC_UFC_ON(env)) return { ok: false, via: "off", event: null };
+    const id = String(eventId || "").trim();
+    if (!id) return { ok: false, via: "none", event: null };
+    const fc = await srcUfcFetchFightcenter(env, id);
+    if (fc) return { ok: true, via: "espn", event: fc };
+    const sh = await srcUfcFetchSherdog(env);
+    if (sh) return { ok: true, via: "sherdog", event: { id, name: sh.name || "", date: sh.date || "", bouts: [] } };
+    const ts = await srcUfcFetchTsdb(env);
+    if (ts) return { ok: true, via: "tsdb", event: { id, name: ts.name || "", date: ts.date || "", bouts: [] } };
+    return { ok: false, via: "none", event: null };
+  } catch (e) { try { await guardLog(env, "src_ufc_fail", "srcUfcEvent err " + String(e && e.message || e).slice(0, 100), ["src", "ufc"]); } catch {} return { ok: false, via: "none", event: null }; }
+}
+export { srcUfcEvent, srcUfcParseFightcenter, srcUfcParseSherdog, srcUfcParseTsdb, SRC_UFC_ON };
+
 async function feedSplitTick(env) { // scheduled-side: run the feed in its own invocation; NEVER inline on a split failure (2026-11-25 subrequest-budget fix). A stale lastrun still ATTEMPTS the split (the callee may be healthy even though it has not completed recently); on any split failure the tick is SKIPPED — the feed HWM does not advance, events are picked up later inside the 30-min MAX_AGE window (cup KOs: 90 min, FEED_KO_MAX_AGE_MS — P1-16), and mustCover (FotMob-first) still posts goals/FTs in the meantime. The inline run inside the loaded scheduled invocation is the proven budget bomb (2026-11-25 05:53Z: feed_inline_err "Too many subrequests"; 2026-11-24 23:06Z, same). The only inline path left is no-transport (no FEED_SELF binding and no SELF_URL): there the inline run IS the feed. Returns "split" | "skipped" | "inline-nouserlf" (+ "-err" when the inline run itself throws).
   const t0 = Date.now();
   let lastrun = null;
