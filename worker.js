@@ -2007,8 +2007,9 @@ function koVerdict(state) {
 // "postponed-late" is INFERRED (no reason field — a stale pre-KO snapshot
 // cannot prove a postponement): it HOLDS everywhere, at every site, and can
 // never write a block. Only a reason-based postponed drops.
-const TRUTH_DROP_STATES = ["postponed", "cancelled", "suspended", "abandoned"];
-const TRUTH_HOLD_STATES = ["not-started", "absent", "unknown", "postponed-late"];
+const TRUTH_DROP_STATES = ["postponed", "cancelled"]; // (chunk04 P0-1) suspended/abandoned are NOT proven-dead — a resumed match must keep coverage; they HOLD, like postponed-late
+const TRUTH_HOLD_STATES = ["not-started", "absent", "unknown", "postponed-late", "suspended", "abandoned"];
+const TRUTH_BLOCK_STATES = ["postponed", "cancelled"]; // the only states that may write a 7-day truth block
 
 // emitted a complete phantom half (KO 1–0, GOAL 32', HT 1–1) for a Ligue 1
 // fixture FotMob marks cancelled/postponed (matchDetails 5989893: cancelled
@@ -2183,6 +2184,7 @@ async function phantomAudit(env) {
         // reason ladder below, but that was implicit and one refactor away
         // from re-entering the Torreense–Celtic regression through the back door).
         if (truth.state === "postponed-late") continue;
+        if (truth.state === "suspended" || truth.state === "abandoned") continue; // (chunk04 P0-1) unsettled truth — a resumed match vindicates the post; never flag, never block, never decrement
         let reason = "";
         if (TRUTH_DROP_STATES.includes(truth.state)) reason = "truth_" + truth.state;
         else if (truth.state === "absent") reason = "truth_absent";
@@ -4706,6 +4708,11 @@ async function run__0(env, dry = false) {
         const itemDayB = ymd(new Date(p.indexedAt));
         if (scB && ((await isBlocked(env, { home: scB.home, away: scB.away, day: itemDayB })) || (await isBlocked(env, { home: scB.home, away: scB.away, day: ymdShift(itemDayB, -1) })))) { await guardLog(env, "truth_blocked", ar, [actor, scB.home + " vs " + scB.away]); continue; }
         const trB = await trustGet(env, actor);
+        if (trB.unknown) { // (chunk04 P1-9) the kill-switch state is unknowable during a store outage — HOLD, never publish blind
+          const qk = actor + ":" + ymd(new Date());
+          if (!TRUTH_QUAR_SEEN.has(qk)) { TRUTH_QUAR_SEEN.add(qk); if (TRUTH_QUAR_SEEN.size > 100) TRUTH_QUAR_SEEN.clear(); await guardLog(env, "actor_trust_unknown", actor + " trust unreadable (store outage)", [actor]); }
+          blockedAny = true; continue;
+        }
         if (trB.score <= TRUTH_TRUST_KILL) {
           const qk = actor + ":" + ymd(new Date());
           if (!TRUTH_QUAR_SEEN.has(qk)) { TRUTH_QUAR_SEEN.add(qk); if (TRUTH_QUAR_SEEN.size > 100) TRUTH_QUAR_SEEN.clear(); await guardLog(env, "actor_quarantined", actor + " trust=0", [actor]); }
@@ -6293,8 +6300,8 @@ async function bufferPost(env, text, image = "", video = "", fbType = "post", op
     if (r === "budget") { ok = "budget"; break; } // 2026-11-22: subrequest budget exhausted — stop the chain now (every later leg would hit the same wall and could phantom-assume); the caller releases its claims and the next tick retries with a fresh budget
     if (r === true || (r && r.ok)) { ok = true; LAST_VIA = name; if (r && r.as) asType = r.as; if (COOLING.has(name)) { COOLING.delete(name); await env.STATE.delete("cool:" + name).catch(() => {}); } break; }
   }
-  if (g.ts && (ok !== true || asType !== fbType)) await quotaRelease(env, fbType, g.ts); // reel published as plain video (or nothing published) -> give the slot back
-  published = ok === true;
+  published = ok === true; // (chunk04 P1-6) set BEFORE quotaRelease — a throw after a successful publish must not release the pub: claim in the finally
+  if (g.ts && (ok !== true || asType !== fbType)) { try { await quotaRelease(env, fbType, g.ts); } catch {} } // reel published as plain video (or nothing published) -> give the slot back; a throwing release never unpublishes
   if (force) { FORCE_LAST = { t: new Date().toISOString(), forced: force, ok, via: LAST_VIA, text: text.slice(0, 120), image, provider: JSON.parse((await env.STATE.get(force === "shapeless" ? "sok" : force === "hermoso" ? "hok" : "x")) || "null") };
     await env.STATE.put("force_log:" + force, JSON.stringify(FORCE_LAST), { expirationTtl: 30 * 86400 }); }
   return ok;
@@ -6439,9 +6446,10 @@ async function hermosoPost(env, text, image = "", video = "", fbType = "post") {
         if (r3 && r3.ok) why = "timeout " + st + ", cancelled"; else { ok = true; why = "assumed (still " + st + ")"; }
       }
     }
-  } catch (e) { why = why || String(e).slice(0, 300);
-    if (isPreSendErr(why)) { hBudget = true; } // 2026-11-22 (Real Madrid FT 22:03:58Z): the subrequest budget threw BEFORE the POST was sent, but hSent was already true so the old code recorded a phantom publish and mcPublish set the mcft claim — the FT died with no retry. A pre-send error is provably unsent: never assume.
-    else if (hSent && !hResp) { ok = true; why = "assumed (POST sent, no answer): " + why; }
+  } catch (e) { const emsg = String(e).slice(0, 300); // (chunk04 P1-7) test the EXCEPTION, not the stale why — why may already hold a post-response string, and a pre-send budget failure would then be recorded as an assumed publish
+    if (isPreSendErr(emsg)) { hBudget = true; } // 2026-11-22 (Real Madrid FT 22:03:58Z): the subrequest budget threw BEFORE the POST was sent, but hSent was already true so the old code recorded a phantom publish and mcPublish set the mcft claim — the FT died with no retry. A pre-send error is provably unsent: never assume.
+    else if (hSent && !hResp) { ok = true; why = "assumed (POST sent, no answer): " + emsg; }
+    else { why = why || emsg; }
   }
   const dk = "hday:" + new Date().toISOString().slice(0, 10);
   if (pid) await env.STATE.put(dk, String(parseInt((await env.STATE.get(dk)) || "0") + 1), { expirationTtl: 172800 }); // hday = pid-bearing ATTEMPTS (count only, no cap) — see the counter note above the ?*stat handlers
@@ -6973,17 +6981,18 @@ const KO_DEAD_RE = /postpon|cancel|abandon|suspend/i;
 const MC_TTL_AFTER_KO = 4 * 3600;
 const mcKey = (day, espnId) => `mc:${day}:${espnId}`;
 const mcDayKey = (day) => `mcday:${day}`;
+function mcRecTtl(rec) { const koMs = Date.parse((rec && rec.ko) || ""); return Number.isNaN(koMs) ? 6 * 3600 : Math.max(3600, Math.ceil((koMs - Date.now()) / 1000) + MC_TTL_AFTER_KO); } // (chunk04 P1-10) one record's TTL, from its KO time — the day-index TTL is the max over the day's records
 async function mcWrite(env, rec) { // write the record + append to the daily index; never throws
   try {
-    const koMs = Date.parse(rec.ko || "");
-    const ttl = Number.isNaN(koMs) ? 6 * 3600 : Math.max(3600, Math.ceil((koMs - Date.now()) / 1000) + MC_TTL_AFTER_KO);
+    const ttl = mcRecTtl(rec);
     await env.STATE.put(mcKey(rec.day, rec.espnId), JSON.stringify(rec), { expirationTtl: ttl });
     try {
       const dk = mcDayKey(rec.day);
       let arr = [];
       try { const cur = await env.STATE.get(dk); if (cur) arr = JSON.parse(cur); if (!Array.isArray(arr)) arr = []; } catch {}
       if (!arr.some((r) => r && r.espnId === rec.espnId)) arr.push(rec);
-      await env.STATE.put(dk, JSON.stringify(arr), { expirationTtl: ttl });
+      const idxTtl = arr.reduce((m, r) => Math.max(m, mcRecTtl(r)), ttl); // (chunk04 P1-10) the index keeps the LONGEST record TTL, not the last write's — a late record used to expire the index while an earlier fixture's mc: record was still live
+      await env.STATE.put(dk, JSON.stringify(arr), { expirationTtl: idxTtl });
     } catch {}
     if (d1On(env)) { try { await d1Run(env, "INSERT OR REPLACE INTO mc_matches(day, espn_id, fm_id, payload, expires_at) VALUES(?, ?, ?, ?, ?)", [rec.day, rec.espnId, rec.fmId || "", JSON.stringify(rec), Date.now() + ttl * 1000]); } catch (e) { try { await guardLog(env, "d1_fallback", "mc_write " + rec.day + ":" + rec.espnId, ["d1"]); } catch {} } } // D1 PRIMARY: per-record row (the day array above stays the DO/KV mirror)
   } catch {}
@@ -7031,19 +7040,21 @@ const TRUTH_TRUST_KILL_TTL = 10 * 365 * 86400; // 2026-11-27 (N-P2-3): a KILLED 
 const truthBlockKeyFm = (fmId, day) => (day ? `blocked:${day}:fm${fmId}` : `blocked:${fmId}`);
 const truthBlockKeyPair = (day, home, away) => { const ks = [teamKey(home).k, teamKey(away).k].sort(); return `blocked:${day}:${ks[0]}:${ks[1]}`; };
 function truthMemo(env) { if (!env.__truthBlocked) env.__truthBlocked = new Map(); return env.__truthBlocked; }
+function blockDay(day) { return day || ymd(new Date()); } // (chunk04 P1-8) ONE default for the block day — the writer defaulted a missing day to today while the reader defaulted it to the legacy day-less key, so a block written with no day was unreadable
 async function truthBlockWrite(env, { fmId, home, away, day, reason, actor }) { // returns the block key; never throws. D1 first, KV mirror on failure. Writes BOTH keys when both are known (fmId + pair): the fmId key is checked by the hooks once fixtureTruth resolves the id, the pair key is checked by the top-of-loop gate before any FotMob lookup — writing only one left the other gate blind (PR B fix, found by the F1c/F3c tests: a goal-drop blocklisted by fmId alone was invisible to the pair check).
   // DEFENSE-IN-DEPTH (2026-11-26 false-postponed fix): an INFERRED postponed
   // verdict ("postponed-late", no reason field) can NEVER write a block, at
   // any call site, present or future — the call sites already exclude it, and
   // this guard makes the invariant hold at the write layer itself.
   if (reason === "postponed-late") return null;
+  if (/suspend|abandon/i.test(reason || "")) return null; // (chunk04 P0-1) suspended/abandoned HOLD — never a 7-day block (reason arrives as "suspended"/"abandoned" or "truth_<state>" from phantomAudit)
   const now = Date.now(), exp = now + TRUTH_BLOCK_TTL * 1000;
   const keys = [];
-  if (fmId) keys.push(truthBlockKeyFm(fmId, day || ymd(new Date())));
-  if (home && away) keys.push(truthBlockKeyPair(day || ymd(new Date()), home, away));
+  if (fmId) keys.push(truthBlockKeyFm(fmId, blockDay(day)));
+  if (home && away) keys.push(truthBlockKeyPair(blockDay(day), home, away));
   if (!keys.length) return null;
   const key = keys[0];
-  const val = JSON.stringify({ reason: reason || "postponed", actor: actor || "", firstSeen: new Date(now).toISOString(), home: home || "", away: away || "", fmId: fmId || "", day: day || ymd(new Date()) }); // 2026-11-27 (P1-5): the blocked day rides in the value too, so ?blocked=1 / forensics can see which scheduled day a block belongs to
+  const val = JSON.stringify({ reason: reason || "postponed", actor: actor || "", firstSeen: new Date(now).toISOString(), home: home || "", away: away || "", fmId: fmId || "", day: blockDay(day) }); // 2026-11-27 (P1-5): the blocked day rides in the value too, so ?blocked=1 / forensics can see which scheduled day a block belongs to
   for (const k of keys) {
     if (d1On(env)) { try { await d1Run(env, "INSERT OR REPLACE INTO blocked_fixtures(fixture_key, reason, actor, payload, created_at, expires_at) VALUES(?, ?, ?, ?, ?, ?)", [k, reason || "postponed", actor || "", val, now, exp]); } catch (e) { try { await guardLog(env, "d1_fallback", "block_write " + k, ["d1"]); } catch {} try { await d1NoteFallback(env, "block", k, TRUTH_BLOCK_TTL, val, false, "block"); } catch {} } } // P2-36: a failed block write also queues a reconciler marker so the block is not lost with the D1 outage
     try { if (env.STATE.putBatched) await env.STATE.putBatched(k, val, { expirationTtl: TRUTH_BLOCK_TTL }); else await env.STATE.put(k, val, { expirationTtl: TRUTH_BLOCK_TTL }); } catch {}
@@ -7061,8 +7072,8 @@ async function isBlocked(env, { fmId, home, away, day }) { // true when a live b
   // tick; a miss is now re-read from the store on every call (one D1/KV
   // read per key — the same cost the miss already paid).
   const keys = [];
-  if (fmId) keys.push(truthBlockKeyFm(fmId, day || null));
-  if (home && away) keys.push(truthBlockKeyPair(day || ymd(new Date()), home, away));
+  if (fmId) { keys.push(truthBlockKeyFm(fmId, blockDay(day))); if (!day) keys.push(truthBlockKeyFm(fmId, null)); } // (chunk04 P1-8) the legacy day-less key is checked ONLY on a day-less read — a legacy row has no day, so it must never block a known-day replay (P1-5d/e, 2026-11-27); a day-less read sees both the today-scoped key (blocks written with no day) and the legacy key (pre-day-scoping rows, P1-5f)
+  if (home && away) keys.push(truthBlockKeyPair(blockDay(day), home, away));
   const memo = truthMemo(env);
   for (const k of keys) {
     if (memo.has(k)) return memo.get(k);
@@ -7074,11 +7085,13 @@ async function isBlocked(env, { fmId, home, away, day }) { // true when a live b
   }
   return false;
 }
-async function trustGet(env, actor) { // {score, streak} — never throws; missing = fresh {100, 0}; a store outage reads as fresh (fail open toward posting — the truth gate still protects each item).
+async function trustGet(env, actor) { // {score, streak, unknown?} — never throws; missing = fresh {100, 0}. A store outage is a THIRD outcome ({unknown: true}) — a quarantined actor must not read as fresh-100 during an outage (chunk04 P1-9).
   const fresh = { score: TRUTH_TRUST_START, streak: 0 };
   if (!actor) return fresh;
-  if (d1On(env)) { try { const row = await d1First(env, "SELECT score, streak FROM actor_trust WHERE actor = ? AND expires_at > ?", [actor, Date.now()]); if (row) return { score: +row.score || 0, streak: +row.streak || 0 }; } catch {} }
-  try { const c = await env.STATE.get("trust:" + actor); if (c) { const r = JSON.parse(c); if (r && typeof r.score === "number") return { score: r.score, streak: r.streak || 0 }; } } catch {}
+  let d1Err = false;
+  if (d1On(env)) { try { const row = await d1First(env, "SELECT score, streak FROM actor_trust WHERE actor = ? AND expires_at > ?", [actor, Date.now()]); if (row) return { score: +row.score || 0, streak: +row.streak || 0 }; } catch { d1Err = true; } }
+  try { const c = await env.STATE.get("trust:" + actor); if (c) { const r = JSON.parse(c); if (r && typeof r.score === "number") return { score: r.score, streak: r.streak || 0 }; } } catch { return { ...fresh, unknown: true }; }
+  if (d1Err) return { ...fresh, unknown: true }; // D1 threw and the KV mirror holds no live row — the score is unknown, not fresh
   return fresh;
 }
 async function trustWrite(env, actor, rec) { // persist one trust record (D1 + KV mirror); never throws
@@ -7094,17 +7107,22 @@ async function trustDec(env, actor, n, reason) { // decrement by n (truth −25,
       const cur = await trustGet(env, actor);
       const now = Date.now(), exp = now + TRUTH_TRUST_TTL * 1000, killExp = now + TRUTH_TRUST_KILL_TTL * 1000;
       await d1Run(env, "UPDATE actor_trust SET score = MAX(0, score - ?), streak = 0, updated_at = ?, expires_at = ? WHERE actor = ? AND expires_at > ?", [n, now, exp, actor, now]);
-      let next = null;
-      try { const row = await d1First(env, "SELECT score, streak FROM actor_trust WHERE actor = ? AND expires_at > ?", [actor, now]); if (row) next = { score: +row.score || 0, streak: +row.streak || 0 }; } catch {}
+      let next = null, readThrew = false;
+      try { const row = await d1First(env, "SELECT score, streak FROM actor_trust WHERE actor = ? AND expires_at > ?", [actor, now]); if (row) next = { score: +row.score || 0, streak: +row.streak || 0 }; } catch { readThrew = true; }
+      if (!next && readThrew) { // (chunk04 P1-9) the UPDATE already applied — a read-back FAILURE is not a missing row. Re-read once; a live row is authoritative. If the re-read also fails, return the computed value WITHOUT writing — an INSERT here would clobber a concurrent decrement upward, and the KV mirror is not written either.
+        try { const row2 = await d1First(env, "SELECT score, streak FROM actor_trust WHERE actor = ? AND expires_at > ?", [actor, now]); if (row2) next = { score: +row2.score || 0, streak: +row2.streak || 0 }; } catch {}
+        if (!next) return { score: Math.max(TRUTH_TRUST_KILL, (cur ? cur.score : TRUTH_TRUST_START) - n), streak: 0 };
+      }
       if (!next) { const score = Math.max(TRUTH_TRUST_KILL, (cur ? cur.score : TRUTH_TRUST_START) - n); await d1Run(env, "INSERT OR REPLACE INTO actor_trust(actor, score, streak, updated_at, expires_at) VALUES(?, ?, ?, ?, ?)", [actor, score, 0, now, score <= TRUTH_TRUST_KILL ? killExp : exp]); next = { score, streak: 0 }; } // 5 params like trustWrite's INSERT (a 4-param form broke mocks that destructure 5 — C1e)
       // 2026-11-27 (N-P2-3): a decrement that KILLS the actor also extends the record to the kill TTL — as a SECOND statement, not a CASE-WHEN inside the UPDATE above. The decrement UPDATE's SQL text + 5-param layout are pinned by test-p1p2-audit-obs (its mock destructures the params positionally), so the expiry extension rides separately, keyed on the read-back (the live row is authoritative — a concurrent decrement that killed first is still caught, since the read-back shows score 0). A failed extension is caught and ignored (the row keeps 90 days until the next trustDec extends it) — it must never break the decrement itself.
       if (next.score <= TRUTH_TRUST_KILL) { try { await d1Run(env, "UPDATE actor_trust SET expires_at = ? WHERE actor = ? AND score <= 0 AND expires_at > ?", [killExp, actor, now]); } catch {} }
       try { if (next.score <= TRUTH_TRUST_KILL) await env.STATE.put("trust:" + actor, JSON.stringify(next)); else await env.STATE.put("trust:" + actor, JSON.stringify(next), { expirationTtl: TRUTH_TRUST_TTL }); } catch {}
-      if (next.score <= TRUTH_TRUST_KILL && cur.score > TRUTH_TRUST_KILL) { try { await guardLog(env, "trust_kill", JSON.stringify({ actor, reason: reason || "", score: next.score }), ["trust"]); } catch {} }
+      if (next.score <= TRUTH_TRUST_KILL && cur.score > TRUTH_TRUST_KILL && !cur.unknown) { try { await guardLog(env, "trust_kill", JSON.stringify({ actor, reason: reason || "", score: next.score }), ["trust"]); } catch {} }
       return next;
     } catch (e) { try { await guardLog(env, "d1_fallback", "trust_dec " + actor, ["d1"]); } catch {} } // a failed UPDATE/INSERT cannot have applied — fall through to the old KV path below
   }
   const cur = await trustGet(env, actor);
+  if (cur.unknown) return { score: TRUTH_TRUST_START, streak: 0, unknown: true }; // (chunk04 P1-9) both stores down — never write a computed decrement on an unknown score
   const next = { score: Math.max(TRUTH_TRUST_KILL, cur.score - n), streak: 0 };
   await trustWrite(env, actor, next);
   if (next.score <= TRUTH_TRUST_KILL && cur.score > TRUTH_TRUST_KILL) { try { await guardLog(env, "trust_kill", JSON.stringify({ actor, reason: reason || "", score: next.score }), ["trust"]); } catch {} }
@@ -7119,8 +7137,12 @@ async function trustBump(env, actor) { // one truth-confirmed item: streak +1; a
       if (cur.score <= TRUTH_TRUST_KILL) return { score: TRUTH_TRUST_KILL, streak: 0 }; // 2026-11-27 (N-P2-3): a killed actor never revives by streak — the UPDATE below would also rewrite the kill TTL back to 90 days; only trustReset re-enables it
       const now = Date.now(), exp = now + TRUTH_TRUST_TTL * 1000;
       await d1Run(env, "UPDATE actor_trust SET streak = CASE WHEN streak + 1 >= ? THEN 0 ELSE streak + 1 END, score = CASE WHEN streak + 1 >= ? THEN MIN(?, score + 1) ELSE score END, updated_at = ?, expires_at = ? WHERE actor = ? AND score < ? AND expires_at > ?", [TRUTH_TRUST_STREAK, TRUTH_TRUST_STREAK, TRUTH_TRUST_START, now, exp, actor, TRUTH_TRUST_START, now]);
-      let next = null;
-      try { const row = await d1First(env, "SELECT score, streak FROM actor_trust WHERE actor = ? AND expires_at > ?", [actor, now]); if (row) next = { score: +row.score || 0, streak: +row.streak || 0 }; } catch {}
+      let next = null, readThrew = false;
+      try { const row = await d1First(env, "SELECT score, streak FROM actor_trust WHERE actor = ? AND expires_at > ?", [actor, now]); if (row) next = { score: +row.score || 0, streak: +row.streak || 0 }; } catch { readThrew = true; }
+      if (!next && readThrew) { // (chunk04 P1-9) the UPDATE already applied — a read-back FAILURE is not a missing row. Re-read once; a live row is authoritative. If the re-read also fails, return the computed value WITHOUT writing.
+        try { const row2 = await d1First(env, "SELECT score, streak FROM actor_trust WHERE actor = ? AND expires_at > ?", [actor, now]); if (row2) next = { score: +row2.score || 0, streak: +row2.streak || 0 }; } catch {}
+        if (!next) { const streak = cur.streak + 1; return streak >= TRUTH_TRUST_STREAK ? { score: Math.min(TRUTH_TRUST_START, cur.score + 1), streak: 0 } : { score: cur.score, streak }; }
+      }
       if (!next) { // no live row after the UPDATE (expired between the read and the update, or a store that reports changes it never applied): compute from the pre-read and write it the old way
         const streak = cur.streak + 1;
         next = streak >= TRUTH_TRUST_STREAK ? { score: Math.min(TRUTH_TRUST_START, cur.score + 1), streak: 0 } : { score: cur.score, streak };
@@ -7181,7 +7203,7 @@ async function koFetchDay(env, lg, day) { // today's scoreboard for one league, 
     const lgName = j.leagues?.[0]?.name || "";
     ev = (j.events || []).map((e) => { const cs = e.competitions?.[0]?.competitors || []; const h = cs.find((x) => x.homeAway === "home"), a = cs.find((x) => x.homeAway === "away");
       return { id: e.id, date: e.date, st: e.status?.type?.state, stName: e.status?.type?.name || "", stDetail: e.status?.type?.detail || "", home: h?.team?.displayName, away: a?.team?.displayName, lgName }; });
-    try { await env.STATE.put(key, JSON.stringify(ev), { expirationTtl: 120 }); } catch {}
+    if (ev.length) { try { await env.STATE.put(key, JSON.stringify(ev), { expirationTtl: 120 }); } catch {} } // (chunk04 P2-20) never cache an empty day — a cached [] re-introduces the bug tsdbEvents explicitly fixed (an empty ESPN response is not "no matches")
   } catch {}
   return ev;
 }
@@ -7189,7 +7211,9 @@ async function koFetchDay(env, lg, day) { // today's scoreboard for one league, 
 function koDecide(prev, ev, now = Date.now()) {
   if (!ev || !ev.home || !ev.away) return { fire: false, next: prev, why: "no_teams" };
   if (prev === "post" || prev === "dead") return { fire: false, next: prev, why: "terminal" }; // terminal states never leave
-  const dead = KO_DEAD_RE.test(`${ev.stName || ""} ${ev.stDetail || ""}`);
+  const stTxt = `${ev.stName || ""} ${ev.stDetail || ""}`;
+  if (/suspend|abandon/i.test(stTxt)) return { fire: false, next: prev, why: /suspend/i.test(stTxt) ? "suspended" : "abandoned" }; // (chunk04 P0-1) a suspended/abandoned match may resume — hold, re-check next tick
+  const dead = /postpon|cancel/i.test(stTxt); // (chunk04 P0-1) only postponement/cancellation is terminal-dead (KO_DEAD_RE also matches suspend/abandon, held above)
   if (ev.st === "post" || dead) return { fire: false, next: dead ? "dead" : "post", why: dead ? "dead" : "post" };
   if (ev.st === "pre") return { fire: false, next: "pre", why: "pre" };
   if (ev.st !== "in") return { fire: false, next: prev, why: "unknown_state" };
@@ -7251,16 +7275,18 @@ function koGatePass(ev, leagueName, isFinal) { // isFinal: STEP 2 — a new-leag
 // fail-closed false on any miss (FotMob down, twin not found, details empty).
 // Argentine league only — every other league returns false without a fetch.
 const PLAYOFF_KO_MAX_AGE_MS = 90 * 60 * 1000; // playoff KO rescue window: a deploy landing after the 30-min MAX_AGE still recovers the KO by itself (the robot posts it, nobody posts manually). Regular matches keep 30 min.
+const PLAYOFF_UNRESOLVED_SEEN = new Set(); // (chunk04 P1-15) playoff_unresolved throttle — once per pair/day, like TRUTH_QUAR_SEEN
 async function koArgPlayoff(env, e) {
   if (e.isPlayoff !== undefined) return e.isPlayoff;
-  let v = false;
+  let resolved = false, v = false; // (chunk04 P1-15) memoise ONLY a resolved answer — every failure mode used to collapse to a cached false, forfeiting the 90-min rescue window (rescue calls this same memoised function)
   try {
-    if (/^Argentine Liga Profesional de Fútbol$/i.test(e.lgName || "") && isArgDomestic(e.lgName, "mustcover") === "l1") {
+    if (/argentine/i.test(e.lgName || "") && isArgDomestic(e.lgName, "mustcover") === "l1") {
       const fmId = await fmFindMatch(env, { home: e.home, away: e.away }, "arg.1"); // league-scoped twin (same scope as mustCover's fmId records): a same-pair cup twin can never supply the round
-      if (fmId) { const det = await fmDetails(env, fmId); v = isArgPlayoffRound(cupFinalRound(det)); }
-    }
+      if (fmId) { const det = await fmDetails(env, fmId); if (det) { v = isArgPlayoffRound(cupFinalRound(det)); resolved = true; } }
+    } else { resolved = true; } // not an Argentine l1 tie: a RESOLVED false (no fetch) — keep memoising that
   } catch {}
-  e.isPlayoff = v;
+  if (resolved) e.isPlayoff = v;
+  else { const tk = (e.home || "") + "|" + (e.away || "") + "|" + ymd(new Date()); if (!PLAYOFF_UNRESOLVED_SEEN.has(tk)) { PLAYOFF_UNRESOLVED_SEEN.add(tk); if (PLAYOFF_UNRESOLVED_SEEN.size > 400) PLAYOFF_UNRESOLVED_SEEN.clear(); try { await guardLog(env, "playoff_unresolved", `${e.home} vs ${e.away} — ${e.lgName || ""} :: playoff lookup failed, retry next tick`, [e.home || "", e.away || ""]); } catch {} } } // (chunk04 P1-15) log the unresolved lookup once per pair/day
   return v;
 }
 // ===== 2026-11-24 (Botafogo radical fix) — the silent drop must be impossible =====
@@ -7320,6 +7346,14 @@ function gateDropReason(sc, actor) {
 // paths — the claim is readable via STATE.get, same DO namespace as kc_claim).
 // A postponed/delayed match can produce ONE line: honest (the lineup did
 // promise coverage) and worth a glance. Returns the watch entries.
+async function claimProbe(env, key) { // (chunk04 P1-11/P1-12/P1-14) probe a claim in the PRIMARY store: D1 first (fail-closed read via d1ClaimGet — a D1-primary claim is invisible to STATE.get, and a read error must not read as "not claimed"), then the KV/DO fallback. Returns {claimed, unknown}. Never throws.
+  let unknown = false;
+  if (d1On(env)) {
+    try { const v = await d1ClaimGet(env, key); if (v != null) return { claimed: true, unknown: false }; } catch { unknown = true; }
+  }
+  try { const v = await env.STATE.get(key); if (v != null) return { claimed: true, unknown: false }; } catch { unknown = true; }
+  return { claimed: false, unknown };
+}
 async function lineupKoWatch(env, dry = false) {
   const out = [];
   try {
@@ -7342,21 +7376,26 @@ async function lineupKoWatch(env, dry = false) {
       let st = null;
       try { st = await env.STATE.get(koKey({ date: rec.ko, id: rec.espnId })); } catch {}
       if (st === "in" || st === "post") { out.push({ ...rec, watch: "ok", state: st }); continue; }
-      let shared = null; // did the FEED already post this KO? (shared claim, both paths)
-      try { shared = await env.STATE.get(koSharedKey(rec.home, rec.away, rec.day)); } catch {}
-      if (shared) { out.push({ ...rec, watch: "ok", state: st || null, via: "feed" }); continue; }
+      const koDay = !Number.isNaN(Date.parse(rec.ko)) ? ymd(new Date(rec.ko)) : rec.day; // (chunk04 P1-11) the fixture KO day — the feed and the detector key the shared claim by it; rec.day is only the fallback
+      const probe = await claimProbe(env, koSharedKey(rec.home, rec.away, koDay)); // (chunk04 P1-11) probe the PRIMARY store — a D1-primary claim is invisible to STATE.get, and a null read is not "no KO"
+      if (probe.unknown) { out.push({ ...rec, watch: "unknown", state: st || null }); continue; } // fail closed: suppress the alert, re-check next tick
+      if (probe.claimed) { out.push({ ...rec, watch: "ok", state: st || null, via: "feed" }); continue; }
+      nAlert++; // (chunk04 P2-18) count EVERY alerting record, not only claimed ones — the out array was unbounded while logging was capped
+      if (nAlert > 5) continue; // the 6th+ alerting record produces no out entry and no log
       out.push({ ...rec, watch: "alert", state: st || null, ageMin: Math.round(ageMin) });
-      if (nAlert >= 5) continue;
       const akey = "alert:lineup_no_ko:" + rec.day + ":" + rec.espnId;
       let first = true;
       if (!dry) { try { first = await claimOnce(env, akey, 6 * 3600, "watch"); } catch { first = true; } } // fail-open toward visibility: a dead DO must not silence the alert
-      if (first) { nAlert++; await guardLog(env, "lineup_no_ko", `${rec.home} vs ${rec.away} — ${lgName} :: lineup posted, no KO ${Math.round(ageMin)} min after kickoff (state=${st || "none"})`, [rec.espnId]);
+      if (first) { await guardLog(env, "lineup_no_ko", `${rec.home} vs ${rec.away} — ${lgName} :: lineup posted, no KO ${Math.round(ageMin)} min after kickoff (state=${st || "none"})`, [rec.espnId]);
         // §5.6 (radical fix): the lineup-truth watchdog — when the alert fires, check fixture truth. If the fixture is postponed/cancelled, write the blocklist entry (the lineup post itself stays — it was true when posted — but nothing further posts for that fixture) + log lineup_no_ko_postponed.
         try {
           const tL = await fixtureTruth(env, { home: rec.home, away: rec.away, league: lgName, actor: "watch" });
-          if (tL && TRUTH_DROP_STATES.includes(tL.state)) {
+          if (tL && TRUTH_BLOCK_STATES.includes(tL.state)) {
             if (!dry) { try { await truthBlockWrite(env, { fmId: tL.fmId, home: rec.home, away: rec.away, day: rec.day, reason: tL.state, actor: "watch" }); } catch {} }
             try { await guardLog(env, "lineup_no_ko_postponed", `${rec.home} vs ${rec.away} — ${lgName} :: lineup posted, no KO, fixture ${tL.state} (blocklisted)`, [rec.espnId, "fm" + (tL.fmId || "?")]); } catch {}
+          } else if (tL && (tL.state === "suspended" || tL.state === "abandoned")) {
+            // (chunk04 P0-1) suspended/abandoned HOLD — no block; the no-KO alert above already fired; record the sampled state for forensics.
+            try { await guardLog(env, "lineup_no_ko_suspended", `${rec.home} vs ${rec.away} — ${lgName} :: lineup posted, no KO, fixture ${tL.state} (held, re-checked next tick)`, [rec.espnId, "fm" + (tL.fmId || "?")]); } catch {}
           } else if (tL && tL.state === "postponed-late") {
             // INFERRED postponed: do NOT blocklist — the no-KO alert above
             // already fired; record the sampled state for forensics.
@@ -7380,7 +7419,7 @@ function koCaption(ev, lgAr) {
 async function koPublish(env, ar, image, top, ev, kind = "ko", via = "detector") { // run__0's publish tail for a ko event: chain, then Make (AP overflow when the Make month is spent); returns {via, postId} — guard_block / dup_block / quota_skip / make_cap mean nothing went out. kind/via (DESIGN §7.1): the posted-fixture record's kind and path — kickoffTick passes ("ko","detector"), mcPublish passes its kind + ("manual"|"mustcover").
   if (env.ENABLED === "false") return { via: "disabled" }; // 2026-11-27 (N-P1-14): master switch — the detector/mustCover/manual tail never publishes while off. Only an EXPLICIT "false" disables: production always sets ENABLED, and the de facto contract is unset = allowed (test-audit-2026-11-24 drives mcPublish live with ENABLED unset). Callers release their claims on "disabled" exactly like any other publish failure; the publish step is gated, not the detection work above it.
   const rec = async (postId, handed) => { // P1-6 (audit 2026-11-27): every delivered post gets a posted-fixture row — chain posts (postId "" — bufferPost returns no id) AND Make/AP hand-offs (best-effort post id from makeAccept). koPublish is the shared tail for detector KOs and for mustCover/manual (via mcPublish), so one recorder here covers all three.
-    try { const psc = parseScore(ar); await postFixtureRecord(env, { fmId: ev && String(ev.id || "").startsWith("fm") ? String(ev.id).slice(2) : null, home: ev?.home || "", away: ev?.away || "", day: (ev && ev.koDay && /^\d{8}$/.test(ev.koDay)) ? ev.koDay : (ev?.date ? ymd(new Date(ev.date)) : ymd(new Date())), league: ev?.lgName || "", kind, score: psc ? psc.hs + "-" + psc.as : "", postId: postId || "", actor: via, via: handed ? via + ":" + handed : via }); } catch {} // F-WAVE P0-2 (2026-11-27): a manual KO's ev carries koDay, not date — the row must land on the event day like the claim does (kickoffTick evs have no koDay, so their date path is untouched)
+    try { const psc = kind === "ko" ? null : parseScore(ar); await postFixtureRecord(env, { fmId: (ev && (ev.detFm || ev.fmId)) || (ev && String(ev.id || "").startsWith("fm") ? String(ev.id).slice(2) : null), home: ev?.home || "", away: ev?.away || "", day: (ev && ev.koDay && /^\d{8}$/.test(ev.koDay)) ? ev.koDay : (ev?.date ? ymd(new Date(ev.date)) : ymd(new Date())), league: ev?.lgName || "", kind, score: psc ? psc.hs + "-" + psc.as : "", postId: postId || "", actor: via, via: handed ? via + ":" + handed : via }); } catch {} // F-WAVE P0-2 (2026-11-27): a manual KO's ev carries koDay, not date — the row must land on the event day like the claim does (kickoffTick evs have no koDay, so their date path is untouched) // (chunk04 P1-16) fmId from the already-resolved detFm (kickoffTick resolves it before calling); a KO caption has no score, so parseScore is skipped entirely for kind "ko"
   };
   const okb = await bufferPost(env, ar, image);
   if (okb === true) { await rec("", ""); if (top) { try { await postStory(env, { kind: "ko", big: true }, ar.split("\n")[0], image); } catch {} } return { via: "chain:" + (LAST_VIA || "?"), postId: null }; }
@@ -7466,7 +7505,7 @@ async function kickoffTick(env, dry = false) { // poll today's popular matches, 
         if (!Number.isNaN(koMs0) && now - koMs0 > MAX_AGE_MS && now - koMs0 <= PLAYOFF_KO_MAX_AGE_MS && await koArgPlayoff(env, e)) ageCap = PLAYOFF_KO_MAX_AGE_MS;
         if (d.why !== "already_posted" && !Number.isNaN(koMs0) && now - koMs0 <= ageCap) d = { fire: true, next: "in", why: "rescue_no_ko" };
       }
-      if (d.fire) { // STEP 5 (radical fix, design §8 step 5): truth-first — the detector fires only when FotMob says the fixture is live. A postponed/cancelled/suspended/abandoned fixture parks as "dead" (terminal, never re-fires) + blocklist; a not-started/absent/unknown fixture is held (no state claim, retry next tick); a finished fixture is stale (skip, bounded by MAX_AGE). "dead" parking stays as a second signal. System paths (detector/mustCover) write the blocklist but do NOT decrement actor trust — trust quarantines feed actors, not the system's own recovery paths.
+      if (d.fire) { // STEP 5 (radical fix, design §8 step 5): truth-first — the detector fires only when FotMob says the fixture is live. A postponed/cancelled fixture parks as "dead" (terminal, never re-fires) + blocklist; a suspended/abandoned fixture is HELD (no state claim, retry next tick — it may resume); a not-started/absent/unknown fixture is held the same way; a finished fixture is stale (skip, bounded by MAX_AGE). "dead" parking stays as a second signal. System paths (detector/mustCover) write the blocklist but do NOT decrement actor trust — trust quarantines feed actors, not the system's own recovery paths.
         let tKo = null;
         try { tKo = await fixtureTruth(env, { home: e.home, away: e.away, league: e.lgName || L.k, actor: "espn", lgKey: L.k }); } catch { tKo = null; }
         if (tKo && TRUTH_DROP_STATES.includes(tKo.state)) {
@@ -7486,7 +7525,7 @@ async function kickoffTick(env, dry = false) { // poll today's popular matches, 
       const base = { lg: L.k, id: e.id, home: e.home, away: e.away, ko: e.date, prev: prev || null, state: e.st, why: d.why };
       if (!d.fire) { out.push({ ...base, skip: d.why }); continue; }
       // 2026-11-26 (Boca–Rivadavia): attach the playoff signal BEFORE the freshness + gate checks — the flip / mustcover_first_seen_in paths never pass the rescue block above, so without this the gate below still sees no signal. Memoised on the event: a rescued tie resolved it already, no second fetch; non-Argentine ties resolve to false without a fetch.
-      if (e.isPlayoff === undefined) { try { await koArgPlayoff(env, e); } catch { e.isPlayoff = false; } }
+      if (e.isPlayoff === undefined) { try { await koArgPlayoff(env, e); } catch {} } // (chunk04 P1-15) leave undefined on failure — the next tick retries; a cached false forfeited the rescue window
       const koMs = Date.parse(e.date); // the flip: pre -> in. Freshness first (MAX_AGE, like run__0's feed events).
       const ageCap = e.isPlayoff ? PLAYOFF_KO_MAX_AGE_MS : MAX_AGE_MS; // playoff KO: 90 min (a late deploy still recovers it); regular: 30 min, unchanged
       if (Number.isNaN(koMs) || now - koMs > ageCap) { out.push({ ...base, skip: "stale" }); continue; }
@@ -7528,6 +7567,7 @@ async function kickoffTick(env, dry = false) { // poll today's popular matches, 
       try { claimed = await claimOnce(env, fireDet, 6 * 3600, "espn"); } catch { claimed = false; }
       if (!claimed) { await capUndo(env); await unclaim(env, evDet); await unclaim(env, skDet); if (detFm) await unclaim(env, koFmKey(ymd(new Date(e.date)), detFm)); out.push({ ...base, skip: "dup" }); continue; } // two isolates racing the same flip: the atomic DO claim lets exactly one through — the loser releases everything instead of holding the shared keys hostage
       let res = null;
+      if (detFm) e.detFm = detFm; // (chunk04 P1-16) hand the resolved FotMob id to koPublish so the posted-fixture row carries it (the ESPN id is a bare numeric id, never "fm"-prefixed)
       try { res = await koPublish(env, ar, image, top, e, "ko", "detector"); } catch { res = null; }
       // 2026-11-27 P0-9: "budget" (subrequest budget exhausted — nothing went out) is a publish FAILURE, not a post. The old list omitted it, so a budget-exhausted KO was recorded posted:true with all four KO claims held and no retry possible. Release the four claims (same pattern as the feed path :3892 / mcPublish :6983); the ko:<date>:<id> state stays "in", so the next tick re-fires via rescue_no_ko. 2026-11-27 (P1-19, goalbot deep audit): EVERY failure via now releases the four claims (the P0-9 fix released them only on "budget") — a make_failed/ap_failed/guard_block/dup_block/quota_skip/make_cap failure used to leave ev:/ko:shared:/ko:fm:/ko:fire: held, so the next tick could never re-fire (dup_shared/dup_event) and the KO was lost, not retried. make_accepted/ap_accepted (below) still HOLD the claims: handed-off, delivery unverified, no re-fire.
       if (!res || res.via === "guard_block" || res.via === "dup_block" || res.via === "quota_skip" || res.via === "make_cap" || res.via === "make_failed" || res.via === "ap_failed" || res.via === "budget" || res.via === "disabled") { await capUndo(env); await unclaim(env, evDet); await unclaim(env, skDet); if (detFm) await unclaim(env, koFmKey(ymd(new Date(e.date)), detFm)); await unclaim(env, fireDet); out.push({ ...base, skip: res ? res.via : "publish_fail" }); continue; }
@@ -7609,7 +7649,10 @@ function nbaParseEvent(e) { // ESPN scoreboard event -> flat game record; null w
     // dropped side's true leader is unknown — its slot holds a foreign star).
     const top = dropped.length ? null : ((!htOk && !atOk) ? null : (!atOk || (htOk && htOk.pts >= atOk.pts)) ? { ...htOk, team: h.team?.displayName || "" } : { ...atOk, team: a.team?.displayName || "" });
     const sr = c.series || null;
-    return { id: String(e.id), date: e.date || "", st: e.status?.type?.state || c.status?.type?.state || "", stName: e.status?.type?.name || c.status?.type?.name || "", stDetail: e.status?.type?.detail || c.status?.type?.detail || "", home: h.team?.displayName || "", away: a.team?.displayName || "", homeId: String(h.team?.id || ""), awayId: String(a.team?.id || ""), hs: parseInt(h.score, 10) || 0, as: parseInt(a.score, 10) || 0, ot: /OT/i.test(c.status?.type?.detail || ""), seasonType: e.season?.type ?? null, top, topDropped: dropped.length ? dropped : null, series: sr ? { summary: sr.summary || "", completed: !!sr.completed, total: sr.totalCompetitions || 7, wins: (sr.competitors || []).map((x) => ({ id: String(x.id), wins: Number(x.wins) || 0 })) } : null };
+    const stName = e.status?.type?.name || c.status?.type?.name || "", stDetail = e.status?.type?.detail || c.status?.type?.detail || "";
+    if (KO_DEAD_RE.test(stName) || KO_DEAD_RE.test(stDetail)) return null; // (chunk04 P0-5) a postponed/cancelled/abandoned/suspended game never enters a tick — its empty scores used to parse as 0-0 and post the away team as winner
+    const completed = !!(e.status?.type?.completed || c.status?.type?.completed);
+    return { id: String(e.id), date: e.date || "", st: e.status?.type?.state || c.status?.type?.state || "", stName, stDetail, completed, home: h.team?.displayName || "", away: a.team?.displayName || "", homeId: String(h.team?.id || ""), awayId: String(a.team?.id || ""), hs: parseInt(h.score, 10), as: parseInt(a.score, 10), ot: /OT/i.test(c.status?.type?.detail || ""), seasonType: e.season?.type ?? null, top, topDropped: dropped.length ? dropped : null, series: sr ? { summary: sr.summary || "", completed: !!sr.completed, total: sr.totalCompetitions || 7, wins: (sr.competitors || []).map((x) => ({ id: String(x.id), wins: Number(x.wins) || 0 })) } : null };
   } catch { return null; }
 }
 async function nbaFetchDay(env, day) { // ESPN NBA scoreboard for one US date (YYYYMMDD); 60 s cache under nbasb:; never throws
@@ -7649,8 +7692,11 @@ async function nbaSeriesRecord(env, g) { // KV-counted fallback: record this FT 
   if (!Number.isFinite(g.hs) || !Number.isFinite(g.as) || g.hs === g.as) return;
   let rec = null; try { rec = JSON.parse((await env.STATE.get("nba:series:" + sid)) || "null"); } catch {}
   rec = rec || { ids: [g.homeId, g.awayId].sort(), wins: {} };
+  rec.games = rec.games || []; // (chunk04 P1-13) counted game ids — the increment is idempotent per game, not per series
+  if (rec.games.includes(g.id)) return; // already counted (post succeeded, record write retried)
   const wk = g.hs > g.as ? g.homeId : g.awayId;
   rec.wins[wk] = (rec.wins[wk] || 0) + 1;
+  rec.games.push(g.id);
   try { await env.STATE.put("nba:series:" + sid, JSON.stringify(rec), { expirationTtl: 30 * 86400 }); } catch {}
 }
 function nbaScorerAr(g) { // top scorer name transliterated to Arabic; "" when unknown (caption omits the name, keeps the points only where the caller allows)
@@ -7660,6 +7706,7 @@ function nbaScorerAr(g) { // top scorer name transliterated to Arabic; "" when u
 }
 function nbaSummaryLine(g, seriesLine) { // winner-first result line, e.g. "ممفيس 117–111 تشارلوت (جيروم 29 نقطة)"
   const hAr = NBA_AR[g.home], aAr = NBA_AR[g.away];
+  if (!hAr || !aAr) return ""; // (chunk04 P2-17) an unmapped team name must not emit "undefined" into a published caption
   const homeWon = g.hs > g.as;
   const wAr = homeWon ? hAr : aAr, lAr = homeWon ? aAr : hAr;
   const ws = homeWon ? g.hs : g.as, ls = homeWon ? g.as : g.hs;
@@ -7714,6 +7761,16 @@ async function nbaPost(env, caption, kind, card, evId, dry) { // publish via the
   if (!res || res.via === "guard_block" || res.via === "dup_block" || res.via === "quota_skip" || res.via === "make_cap" || res.via === "make_failed" || res.via === "ap_failed" || res.via === "budget") return { posted: false, via: res ? res.via : "publish_fail", image };
   return { posted: true, via: res.via, image };
 }
+async function nbaSeasonStaleGuard(env, day) { // (chunk04 P2-19) the NBA_PHASES table is hardcoded 2026-27 — when the date passes its last end, the leg silently stops. Emit one guard line per day (KV latch, 1-day TTL) so the staleness is visible instead of silent. Never throws; never fires for pre-season dates.
+  try {
+    const lastEnd = (NBA_PHASES[NBA_PHASES.length - 1] || [])[2] || "";
+    if (!lastEnd || day <= lastEnd) return;
+    const latch = "nba:season:stale:" + day;
+    try { if (await env.STATE.get(latch)) return; } catch {}
+    await guardLog(env, "nba_season_table_stale", `NBA season table ends ${lastEnd} — ${day} is past it, NBA leg is off until the table is rolled over`, [day]);
+    try { await env.STATE.put(latch, "1", { expirationTtl: 86400 }); } catch {}
+  } catch {}
+}
 async function nbaSummaryTick(env, opts = {}) { // 09:00 CET summary (08:00 UTC slot): the US night that just ended (US date = CET date - 1 at 09:00 CET = UTC date - 1). 0 finished games -> no post. Games already posted per-game (nba:ft:<id>) are skipped. Regular + Round 1 only.
   const out = [];
   const dry = !!opts.dry;
@@ -7723,19 +7780,19 @@ async function nbaSummaryTick(env, opts = {}) { // 09:00 CET summary (08:00 UTC 
   const usDay = nbaDayStr(opts.day) || ymd(new Date(now - 86400000));
   const oneDay = async (day) => {
     const phase = nbaPhase(day);
-    if (phase === "off") { out.push({ day, skip: "off" }); return; }
+    if (phase === "off") { if (!dry) await nbaSeasonStaleGuard(env, day); out.push({ day, skip: "off" }); return; }
     if (NBA_PER_GAME.has(phase)) { out.push({ day, phase, skip: "per_game_phase" }); return; }
     let games = [];
     try { games = await nbaFetchDay(env, day); } catch { games = []; }
     const finals = (games || []).filter((g) => g && g.st === "post" && Number.isFinite(g.hs) && Number.isFinite(g.as));
     if (!finals.length) { out.push({ day, phase, skip: "no_games" }); return; }
     const fresh = [];
-    for (const g of finals) { let claimed = false; try { claimed = !!(await env.STATE.get("nba:ft:" + g.id)); } catch {} if (!claimed) fresh.push(g); }
+    for (const g of finals) { const probe = await claimProbe(env, "nba:ft:" + g.id); if (!probe.claimed && !probe.unknown) fresh.push(g); } // (chunk04 P1-12) probe the PRIMARY store; a read error is unknown, never "fresh" — an already-posted game is skipped, not double-posted
     if (!fresh.length) { out.push({ day, phase, skip: "all_posted_per_game" }); return; }
     const known = fresh.filter((g) => NBA_AR[g.home] && NBA_AR[g.away]);
     if (!known.length) { out.push({ day, phase, skip: "bad_name" }); return; }
     const lines = [];
-    for (const g of known) lines.push(nbaSummaryLine(g, await nbaSeriesLine(env, g, phase, false)));
+    for (const g of known) { const ln = nbaSummaryLine(g, await nbaSeriesLine(env, g, phase, false)); if (ln) lines.push(ln); } // (chunk04 P2-17) drop empty lines (unmapped names)
     const caption = nbaSummaryCaption(known, lines);
     if (!caption) { out.push({ day, phase, skip: "bad_caption" }); return; }
     if (dry) { out.push({ day, phase, dry: true, games: known.length, caption, image: "" }); return; }
@@ -7752,9 +7809,8 @@ async function nbaSummaryTick(env, opts = {}) { // 09:00 CET summary (08:00 UTC 
   // 2026-11-27 (P2-2): one-day-late catch-up — if the previous night's slot threw or never ran, its nba:summary: claim is absent and the night was never summarised. Run it too through the same day logic (a night that already posted is a no-op via the claim; a night with no games is a no-op via the no_games skip). Skipped for dry runs and for an explicitly pinned opts.day (tests pin one day and assert one entry).
   if (!dry && !opts.day) {
     const prev = ymdShift(usDay, -1);
-    let prevClaimed = false;
-    try { prevClaimed = !!(await env.STATE.get("nba:summary:" + prev)); } catch {}
-    if (!prevClaimed) await oneDay(prev);
+    const prevProbe = await claimProbe(env, "nba:summary:" + prev); // (chunk04 P1-12) same primary-store probe; on unknown, skip the catch-up run entirely
+    if (!prevProbe.claimed && !prevProbe.unknown) await oneDay(prev);
   }
   return out;
 }
@@ -7769,12 +7825,14 @@ async function nbaGameTick(env, opts = {}) { // per-game FT trigger (Cup knockou
   for (const d of days) {
     let games = [];
     try { games = await nbaFetchDay(env, d); } catch { games = []; }
+    if (!dry && nbaPhase(d) === "off") await nbaSeasonStaleGuard(env, d); // (chunk04 P2-19) the phase gate below skips every game on an off day — the stale-table line must fire even when the day has no games
     for (const g of (games || [])) {
       if (!g || seen.has(g.id)) continue; seen.add(g.id);
       const phase = nbaPhase(d);
       const base = { id: g.id, day: d, phase, home: g.home, away: g.away };
       if (phase === "off" || !NBA_PER_GAME.has(phase)) { out.push({ ...base, skip: phase === "off" ? "off" : "summary_phase" }); continue; }
       if (g.st !== "post") { out.push({ ...base, skip: "not_final" }); continue; }
+      if (g.stName !== "STATUS_FINAL" && g.completed !== true) { out.push({ ...base, skip: "not_final" }); continue; } // (chunk04 P0-5) state "post" alone is not a final — a postponed game carries state post with an empty score
       if (!Number.isFinite(g.hs) || !Number.isFinite(g.as)) { out.push({ ...base, skip: "no_score" }); continue; }
       const tip = Date.parse(g.date);
       if (!dry && !Number.isNaN(tip) && now - tip > 12 * 3600000) { out.push({ ...base, skip: "stale" }); continue; }
@@ -7859,7 +7917,7 @@ async function manualFtTick(env, dry = false) {
         } else if (e.og) raw = `${player} ${minS}' — Own goal, for ${credited}. ${e.home} ${e.hs}–${e.as} ${e.away}. ${lgEn}`;
         else raw = `GOAL! ${minS}' — ${player} scores for ${credited}. ${e.home} ${e.hs}–${e.as} ${e.away}. ${lgEn}${e.pen ? " (pen)" : ""}`;
       } // kind is always ko/goal/ft here: the round gate above rejects anything else
-      if (await env.STATE.get(key)) { out.push({ key: e.key, kind, skip: "already posted" }); continue; }
+      { const probe = await claimProbe(env, key); if (probe.claimed || probe.unknown) { out.push({ key: e.key, kind, skip: "already posted" }); continue; } } // (chunk04 P1-14) probe the PRIMARY store — mcPublish claims the marker via claimOnce (D1-primary); a read error is treated as posted, never as fresh
       // STEP 2: a manual round-"F" entry IS the final declaration — a 0-big
       // new-league cup final posted via /manual must pass too. Before this,
       // the both-big gates blocked it, so the backstop only worked for
@@ -7885,6 +7943,7 @@ async function manualFtTick(env, dry = false) {
           if (!tM) tM = await fixtureTruth(env, { home: e.home, away: e.away, league: lgEn, actor: "manual", lgKey: eLgKey }); // lgKey "" = team-only lookup: the manual league string is ambiguous ("Ligue 1" is BOTH the French and the Algerian league — feedLeagueKey resolves it to fra.1), so the teams are the identity, not the label. An explicit e.lgKey overrides it.
         } catch { tM = null; }
         if (tM && TRUTH_DROP_STATES.includes(tM.state)) { out.push({ key: e.key, kind, skip: "truth_" + tM.state }); try { await guardLog(env, "truth_" + tM.state, `${e.home} vs ${e.away} — ${lgEn} :: manual ${kind} refused, fixture ${tM.state}`, ["manual", "fm" + (tM.fmId || "?")]); } catch {} continue; }
+        if (tM && (tM.state === "suspended" || tM.state === "abandoned")) { out.push({ key: e.key, kind, skip: "truth_" + tM.state }); try { await guardLog(env, "truth_" + tM.state, `${e.home} vs ${e.away} — ${lgEn} :: manual ${kind} held, fixture ${tM.state}`, ["manual", "fm" + (tM.fmId || "?")]); } catch {} continue; } // (chunk04 P0-1) suspended/abandoned HOLD — no block, re-check next tick
         if (tM && tM.state === "live" && kind === "ft") { out.push({ key: e.key, kind, skip: "truth_not_finished_yet" }); continue; }
         if (tM && tM.state === "postponed-late" && kind === "ft") { out.push({ key: e.key, kind, skip: "truth_not_finished_yet" }); continue; } // inferred postponed: the fixture is not proven finished — hold the FT like a live one. A manual KO/goal proceeds (the human is the verifier, same as absent/unknown).
         if (tM && tM.state === "not-started") { out.push({ key: e.key, kind, skip: "truth_not_started" }); continue; }
@@ -7905,16 +7964,17 @@ async function manualFtTick(env, dry = false) {
       if (posted) postedKeys.add(key);
     } catch {}
   }
-  // 2026-11-24 (sports audit, duplicate Amputee final FT): prune POSTED entries from the list — the list lives 5 days but the posted marker lived only 24h, so the first tick after the marker expired re-posted the FT (03:08:47Z, 24h01m after the original). Pruning is the primary guard (the 5-day marker in mcPublish is the second). Only rewrite when the stored list is unchanged since we read it (a concurrent POST /manual wins — its entries are never dropped). Dry runs never prune (read-only).
+  // 2026-11-24 (sports audit, duplicate Amputee final FT): prune POSTED entries from the list — the list lives 5 days but the posted marker lived only 24h, so the first tick after the marker expired re-posted the FT (03:08:47Z, 24h01m after the original). Pruning is the primary guard (the 5-day marker in mcPublish is the second). (chunk04 P1-14) prune BY KEY from a fresh re-read — the old all-or-nothing rewrite left every posted entry in the list whenever a concurrent POST /manual added one unrelated entry. Dry runs never prune (read-only).
   if (postedKeys.size && !dry) {
     try {
       const cur = await env.STATE.get("manual:ft", "json") || [];
-      const same = Array.isArray(cur) && cur.length === list.length && cur.every((x, i) => JSON.stringify(x) === JSON.stringify(list[i]));
-      if (same) {
+      if (!Array.isArray(cur)) { try { await guardLog(env, "manual_prune_skip", "manual:ft is not an array", ["manual"]); } catch {} }
+      else {
+        list = cur; // (chunk04 P1-14) prune BY KEY from the fresh re-read — the old all-or-nothing rewrite left every posted entry in the list whenever a concurrent POST /manual added one unrelated entry
         const kept = list.filter((x) => !postedKeys.has(`manual:ft:${x.key || [x.home, x.away, x.date].join("|")}`));
         if (kept.length !== list.length) await env.STATE.put("manual:ft", JSON.stringify(kept), { expirationTtl: 86400 * 5 });
       }
-    } catch {}
+    } catch { try { await guardLog(env, "manual_prune_skip", "manual:ft re-read failed", ["manual"]); } catch {} }
   }
   return out;
 }
@@ -7924,6 +7984,7 @@ async function manualFtTick(env, dry = false) {
 // match (never throws, never blocks the tick). Exactly-once per post via the
 // ===== Stable FotMob goal identity + frozen score (2026-11-20, duplicate Ronaldo goal) =====
 // FotMob's events.events is NEWEST-FIRST, so the array index of a goal MOVES as later goals arrive — the old key mcgoal:<fmId>:<i> gave Ronaldo a fresh key when Galeno's 45+1' goal arrived, and the score was COUNTED up to index i in the newest-first array (1-1 instead of the true 0-1). The stable identity of a goal is its minute + the credited team; the score at the goal minute is the event's PRE-goal homeScore/awayScore + 1 on the credited side (FotMob carries no newScore field; verified live 2026-11-20 on match 5989885: 32' Belkhadem pre [0,0] -> post [0,1]).
+function mcNum(v) { return (v == null || v === "") ? NaN : Number(v); } // (chunk04 P0-3) null/"" is NaN, never 0 — Number(null) === 0 fabricated u0-0 keys and [1,0]/[0,1] scorelines
 function mcGoalKey(fmId, g, home, away, idx) { // position-independent: same goal at any array position -> same key (minute + credited team + scorer, so two goals in the same minute by the same team still differ)
   // 2026-11-21 (One Gate leftovers, code-trace class 11): the scorer key was the RAW FotMob name, so "C. Ronaldo" vs "Cristiano Ronaldo"
   // (and "Abdueli" vs "Abduweli Behram") keyed DIFFERENTLY and the goal re-posted; unnamed scorers collapsed to pk="?" so two same-minute
@@ -7937,7 +7998,7 @@ function mcGoalKey(fmId, g, home, away, idx) { // position-independent: same goa
   const rawName = (g.player && g.player.name) || "";
   let pk;
   if (!rawName || isBadScorer(rawName)) {
-    const hs = Number(g.homeScore), as = Number(g.awayScore);
+    const hs = mcNum(g.homeScore), as = mcNum(g.awayScore);
     pk = (!Number.isNaN(hs) && !Number.isNaN(as)) ? `u${hs}-${as}` : (idx != null ? `u${idx}` : "?");
   } else {
     const toks = playerKey(rawName).split(" ").filter(Boolean);
@@ -7959,7 +8020,7 @@ function mcRedKey(fmId, r, home, away, idx) { // mirror of mcGoalKey: minute + c
   const rawName = (r.player && r.player.name) || "";
   let pk;
   if (!rawName || isBadScorer(rawName)) {
-    const hs = Number(r.homeScore), as = Number(r.awayScore);
+    const hs = mcNum(r.homeScore), as = mcNum(r.awayScore);
     pk = (!Number.isNaN(hs) && !Number.isNaN(as)) ? `u${hs}-${as}` : (idx != null ? `u${idx}` : "?");
   } else {
     const toks = playerKey(rawName).split(" ").filter(Boolean);
@@ -7970,9 +8031,9 @@ function mcRedKey(fmId, r, home, away, idx) { // mirror of mcGoalKey: minute + c
 }
 function mcGoalKeyParts(key) { // "mcgoal:<fmId>:<min>:<teamKey>:<pk>" -> {fmId, min, teamK, pk} or null (mcft:/mcred:/manual: keys are not goal markers and never enter the index)
   if (!key || typeof key !== "string" || !key.startsWith("mcgoal:")) return null;
-  const parts = key.split(":");
-  if (parts.length < 5) return null;
-  return { fmId: parts[1], min: parts[2], teamK: parts[3], pk: parts.slice(4).join(":") };
+  const m = /^mcgoal:([^:]+):([^:]+):(.+):([^:]+)$/.exec(key); // (chunk04 P2-21) ANCHORED regex — the old 5-segment split assumed only pk could contain a colon, so a team key with a colon misread (teamK took the first segment, pk swallowed the rest). The greedy middle takes the whole team key; fmId/min/pk can never contain a colon, so the split is unambiguous without changing the emitted format
+  if (!m) return null;
+  return { fmId: m[1], min: m[2], teamK: m[3], pk: m[4] };
 }
 async function mcGoalIdxAppend(env, key, ttl) { // 2026-11-26 (KV LIST FIX): append one POSTED goal to the per-match index mcgoalidx:<fmId> (JSON array of [min, teamKey, pk] triples) — the replacement for rawMark's raw-KV mcgoal: marker (rawMark retired: its only consumers were the two raw.list() calls below, both gone). The index is read with ONE get by postedGoalMinutes/mcRetractCheck; the raw.list() enumeration that burned 651 KV lists on 25 Nov (65% of the 1,000/day free cap) is gone. Atomic via the DO (kc_idxappend, wrapped env) — no worker-side read-modify-write, so two goals in one tick cannot lose one; exact-triple dedupe. The DO copy of the marker (putBatched) stays the truth (exactly-once is DO-guarded by kc_claim) and is untouched. Best-effort, never throws. Only mcgoal: keys — other claimKeys (mcft:/mcred:/ev:) have no index consumer, exactly like rawMark before it. Deliberately NOT called for the AF-drop marker (mustCover): that goal was never posted, so it must never appear in a retraction/minute index. D1 PRIMARY 2026-11-26: the D1 posted_goals row is written FIRST (one atomic batch with the claims marker row); the DO/KV path below still runs as the dual-write copy and the automatic emergency store (Momo 2026-11-26: if D1 stops or runs out, KV takes over automatically). A D1 failure logs d1_fallback + queues the marker for the reconciler; if the DO/KV write ALSO fails, a d1_marker_fail line is logged and the claim is NOT released (a missing marker alone can never duplicate a post).
   try {
@@ -8007,8 +8068,9 @@ async function feedGoalMark(env, mid, sc, gt, postScore = "") { // 2026-11-24 (f
     let preH = null, preA = null;
     { const m = /^(\d+)-(\d+)$/.exec(String(postScore || "").trim()); if (m) { preH = +m[1] - (isHome ? 1 : 0); preA = +m[2] - (isHome ? 0 : 1); if (preH < 0 || preA < 0) { preH = null; preA = null; } } } // malformed/absent/impossible score fails open to today's "?"
     const key = mcGoalKey(mid, { timeStr: String(gt.min), time: goalMin(gt.min), isHome, player: { name: gt.p || "" }, ...(preH != null ? { homeScore: preH, awayScore: preA } : {}) }, sc.home, sc.away, null);
-    if (env.STATE.putBatched) await env.STATE.putBatched(key, "1", { expirationTtl: 86400 });
-    else await env.STATE.put(key, "1", { expirationTtl: 86400 });
+    let claimed = null; // (chunk04 P0-4) the marker is an ATOMIC claim, not a queued put — putBatched only queues, and claimOnce never consults the queue, so mustCoverTick in the same invocation could win the claim and post the goal again
+    try { claimed = await claimOnce(env, key, 86400, "feed"); } catch { claimed = null; }
+    try { if (env.STATE.putBatched) await env.STATE.putBatched(key, "1", { expirationTtl: 86400 }); else await env.STATE.put(key, "1", { expirationTtl: 86400 }); } catch {} // mirror: the claim above is the exactly-once guard; the raw KV key stays readable (the pre-existing observable contract — the marker key is STATE.get-able after the mark, same write volume as the old code). When claimOnce threw, this queued mark is the fallback; the duplicate window re-opens only during an outage
     await mcGoalIdxAppend(env, key, 86400); // posted-goals index (see mcGoalIdxAppend): the DO copy alone is invisible to the index readers
     await guardLog(env, "feed_goal_marked", key, ["feed", "fm=" + mid]);
     return key;
@@ -8081,7 +8143,7 @@ function applyPostedMinutes(goals, posted) { // override each goal's display min
   return goals;
 }
 function mcGoalScore(g, evsAsc, idx) { // [home, away] AT the goal minute, from the event's pre-goal scores + 1 on the credited side; falls back to counting goals in the CHRONOLOGICAL array up to idx when pre-goal scores are absent
-  const hs = Number(g.homeScore), as = Number(g.awayScore);
+  const hs = mcNum(g.homeScore), as = mcNum(g.awayScore); // (chunk04 P0-3) null/"" is NaN — a null pre-goal score falls through to the counted-goals fallback instead of fabricating [1,0]/[0,1]
   if (!Number.isNaN(hs) && !Number.isNaN(as)) return g.isHome ? [hs + 1, as] : [hs, as + 1];
   let h = 0, a = 0;
   for (let j = 0; j <= idx && j < evsAsc.length; j++) { const e = evsAsc[j]; if (e && e.isGoal) { if (e.isHome) h++; else a++; } }
@@ -8139,11 +8201,16 @@ async function mustCoverTick(env, dry = false) {
       const home = teams[0].name, away = teams[1].name;
       const hs = String(teams[0].score ?? 0), as = String(teams[1].score ?? 0);
       const lgEn = LG_EN[rec.lg] || rec.lg || "";
-      // STEP 6 (radical fix, design §8 step 6): one state machine — the FT/HT/live reads below go through fixtureTruthDecide (the same decide function the feed path uses), not three ad-hoc status reads. A drop state (postponed/cancelled/suspended/abandoned) is a proven phantom: blocklist + skip on every path. No trust decrement here — mustCover is a system recovery path, not a feed actor. An INFERRED postponed-late is NOT a phantom: hold visibly (guard log + out entry) and skip — the record is re-swept on the next tick, when FotMob's snapshot may be fresh. Never block it.
+      // STEP 6 (radical fix, design §8 step 6): one state machine — the FT/HT/live reads below go through fixtureTruthDecide (the same decide function the feed path uses), not three ad-hoc status reads. A drop state (postponed/cancelled) is a proven phantom: blocklist + skip on every path. A suspended/abandoned fixture is HELD (re-sweep next tick — it may resume). No trust decrement here — mustCover is a system recovery path, not a feed actor. An INFERRED postponed-late is NOT a phantom: hold visibly (guard log + out entry) and skip — the record is re-swept on the next tick, when FotMob's snapshot may be fresh. Never block it.
       let truth = fixtureTruthDecide(det, { home, away, league: lgEn }, Date.now());
       if (TRUTH_DROP_STATES.includes(truth.state)) {
         if (!dry) { try { await truthBlockWrite(env, { fmId: rec.fmId, home, away, day, reason: truth.state, actor: "mustcover" }); } catch {} }
         try { await guardLog(env, "truth_" + truth.state, `${home} vs ${away} — ${lgEn} :: mustCover record refused, fixture ${truth.state}`, ["mustcover", "fm" + rec.fmId]); } catch {}
+        out.push({ fmId: rec.fmId, home, away, lg: lgEn, kind: "gate", skip: "truth_" + truth.state });
+        continue;
+      }
+      if (truth.state === "suspended" || truth.state === "abandoned") { // (chunk04 P0-1) unsettled — hold visibly, re-sweep next tick; never block
+        try { await guardLog(env, "truth_" + truth.state, `${home} vs ${away} — ${lgEn} :: mustCover record held, fixture ${truth.state}`, ["mustcover", "fm" + rec.fmId]); } catch {}
         out.push({ fmId: rec.fmId, home, away, lg: lgEn, kind: "gate", skip: "truth_" + truth.state });
         continue;
       }
@@ -8597,7 +8664,7 @@ async function mcPublish(env, ar, kind, top, ev, claimKey, dry, cardObj, score =
   if (!res || res.via === "guard_block" || res.via === "dup_block" || res.via === "quota_skip" || res.via === "make_cap" || res.via === "make_failed" || res.via === "ap_failed" || res.via === "budget" || res.via === "disabled") { await capUndo(env); await unclaim(env, claimKey); if (evK2) await unclaim(env, evK2); if (evK3) await unclaim(env, evK3); await unclaimAll(env, evgK2); return false; } // v89: also release the mc claimKey on publish failure — it was NOT released, so a Zernio-quota failure poisoned the goal/FT for 6h (Niger-Morocco Ouazane goal 22'). 2026-11-22: "budget" (subrequest limit) releases too — the next tick retries with a fresh budget instead of the FT being marked published (Real Madrid FT 22:03:58Z).
   // "make_accepted" / "ap_accepted": handed to a webhook (2xx only), delivery NOT verified — treated as handed off (mc claim set below, return true, no retry), NOT as a verified post. koPublish already guard-logged it honestly.
   // P1-6 (audit 2026-11-27): mustCover/manual posts get their own posted-fixture row here (kind + ev.id fmId + via manual/mustcover) — koPublish already records the same post, but INSERT OR REPLACE on (fm_id, day, kind) collapses the duplicate, and the audit must see the post even if the shared tail's record is ever skipped. Handed-off Make/AP posts carry the best-effort post id koPublish threaded back in res.postId.
-  try { const psc = parseScore(ar); const handed = res.via === "make_accepted" ? "make_accepted" : res.via === "ap_accepted" ? "ap_accepted" : ""; const mcVia = (ev && String(ev.id || "").startsWith("manual:") ? "manual" : "mustcover") + (handed ? ":" + handed : ""); await postFixtureRecord(env, { fmId: ev && String(ev.id || "").startsWith("fm") ? String(ev.id).slice(2) : null, home: ev?.home || (card && card.homeEn) || "", away: ev?.away || (card && card.awayEn) || "", day: (kind === "ko" && koEvDay) ? koEvDay : (ev?.date ? ymd(new Date(ev.date)) : ymd(new Date())), league: ev?.lgName || (card && card.lgEn) || "", kind, score: psc ? psc.hs + "-" + psc.as : "", postId: res.postId || "", actor: mcVia, via: mcVia }); } catch {}
+  try { const psc = kind === "ko" ? null : parseScore(ar); const handed = res.via === "make_accepted" ? "make_accepted" : res.via === "ap_accepted" ? "ap_accepted" : ""; const mcVia = (ev && String(ev.id || "").startsWith("manual:") ? "manual" : "mustcover") + (handed ? ":" + handed : ""); await postFixtureRecord(env, { fmId: (ev && (ev.detFm || ev.fmId)) || (ev && String(ev.id || "").startsWith("fm") ? String(ev.id).slice(2) : null), home: ev?.home || (card && card.homeEn) || "", away: ev?.away || (card && card.awayEn) || "", day: (kind === "ko" && koEvDay) ? koEvDay : (ev?.date ? ymd(new Date(ev.date)) : ymd(new Date())), league: ev?.lgName || (card && card.lgEn) || "", kind, score: psc ? psc.hs + "-" + psc.as : "", postId: res.postId || "", actor: mcVia, via: mcVia }); } catch {} // (chunk04 P1-16) same as koPublish's record: fmId from detFm/ev.fmId, no parseScore for kind "ko" — or this INSERT OR REPLACE would clobber koPublish's row on (fm_id, day, kind) — day is the EVENT day (koEvDay, P0-2) for kind "ko", never wall-clock
   try { const mkTtl = claimKey.startsWith("manual:ft:") ? 86400 * 5 : 86400; if (d1On(env) && !claimKey.startsWith("mcgoal:")) { try { await d1MarkClaim(env, claimKey, mkTtl); } catch (e) { await d1NoteFallback(env, "claim", claimKey, mkTtl, "1"); } } if (env.STATE.putBatched) await env.STATE.putBatched(claimKey, "1", { expirationTtl: mkTtl }); else await env.STATE.put(claimKey, "1", { expirationTtl: mkTtl }); await mcGoalIdxAppend(env, claimKey, mkTtl); } catch {} // batched via kc_mput; the claimOnce above is the exactly-once guard. 2026-11-24 (sports audit, duplicate Amputee final FT): the manual:ft: marker must outlive the 5-day manual:ft list — a 24h marker let the first tick after expiry re-post the FT (03:08:47Z, 24h01m after the original). 5 days = the list TTL; the list is also pruned after posting (manualFtTick), so this is the second guard. mcGoalIdxAppend is a no-op unless the key is mcgoal: (goals only — the retraction/minute readers use the per-match index, not markers).
   return true;
 }
@@ -9073,6 +9140,7 @@ async function lineupRun__0(env, dry = false) {
         let tLu = null;
         try { tLu = await fixtureTruth(env, { home: e.home, away: e.away, league: luLg, actor: "lineup", lgKey: L.k }); } catch { tLu = null; }
         if (tLu && TRUTH_DROP_STATES.includes(tLu.state)) { out.push({ kind: "lineup_skip", home: e.home, away: e.away, lg: luLg, fmId: e.id, skip: "truth_" + tLu.state }); try { await guardLog(env, "truth_" + tLu.state, `${e.home} vs ${e.away} — ${luLg} :: lineup refused, fixture ${tLu.state}`, ["lineup", "fm" + (tLu.fmId || "?")]); } catch {} continue; }
+        if (tLu && (tLu.state === "suspended" || tLu.state === "abandoned")) { out.push({ kind: "lineup_skip", home: e.home, away: e.away, lg: luLg, fmId: e.id, skip: "truth_" + tLu.state }); try { await guardLog(env, "truth_" + tLu.state, `${e.home} vs ${e.away} — ${luLg} :: lineup held, fixture ${tLu.state}`, ["lineup", "fm" + (tLu.fmId || "?")]); } catch {} continue; } // (chunk04 P0-1) suspended/abandoned HOLD — no block, re-check next tick
         try {
           const luFmId = String(e.id).startsWith("fm") ? String(e.id).slice(2) : (tLu && tLu.fmId ? String(tLu.fmId) : "");
           if (await isBlocked(env, { ...(luFmId ? { fmId: luFmId } : {}), home: e.home, away: e.away, day: (tLu && tLu.day) || ymd(new Date(e.date)) })) { out.push({ kind: "lineup_skip", home: e.home, away: e.away, lg: luLg, fmId: e.id, skip: "truth_blocked" }); try { await guardLog(env, "truth_blocked", `${e.home} vs ${e.away} — ${luLg} :: lineup refused, fixture blocklisted`, ["lineup"]); } catch {} continue; }
@@ -11342,7 +11410,7 @@ const GOALBOT = {
       const actor = (new URL(req.url).searchParams.get("actor") || "").trim();
       if (!actor) return Response.json({ ok: false, err: "actor required" }, { status: 400 });
       const t = await trustGet(env, actor);
-      return Response.json({ ok: true, actor, score: t.score, streak: t.streak, killSwitched: t.score <= TRUTH_TRUST_KILL });
+      return Response.json({ ok: true, actor, score: t.score, streak: t.streak, killSwitched: t.score <= TRUTH_TRUST_KILL, unknown: !!t.unknown }); // (chunk04 P1-9) surface the outage outcome — an operator must not read 100 as "healthy" during a store outage
     }
     if (new URL(req.url).pathname === "/trust-reset") { // 2026-11-27 (P1-8): the kill-switch re-enable trustReset NEVER had an operator path (zero callers, no endpoint — a kill-switched actor's league stayed dark until manual D1/KV surgery). QUOTA_KEY-gated (feedAuthOk: k= param or header, same as /unblock). GET ?actor=<bluesky handle>&k=<QUOTA_KEY>. trustReset restores score 100 / streak 0 and guard-logs "trust_reset".
       if (!feedAuthOk(req, env)) return new Response("no", { status: 403 });
@@ -11456,6 +11524,7 @@ const GOALBOT = {
             if (!tB && fx.home && fx.away) tB = await fixtureTruth(env, { home: fx.home, away: fx.away, league: fx.league || "", actor: "bulletin", lgKey: fx.lgKey !== undefined ? fx.lgKey : "" });
           } catch { tB = null; }
           if (tB && TRUTH_DROP_STATES.includes(tB.state)) return Response.json({ ok: false, err: "truth_" + tB.state, fmId: tB.fmId || fx.fmId || null }, { status: 409 });
+          if (tB && (tB.state === "suspended" || tB.state === "abandoned")) return Response.json({ ok: false, err: "truth_" + tB.state, fmId: tB.fmId || fx.fmId || null }, { status: 409 }); // (chunk04 P0-1) suspended/abandoned HOLD — same synchronous 409 as a drop, re-check next call; never a block
           if (tB && !b.dry) { try { await guardLog(env, "bulletin_truth_" + tB.state, `${fx.home || ""} vs ${fx.away || ""} — bulletin fixture ${tB.state}`, ["bulletin", "fm" + (tB.fmId || "?")]); } catch {} }
         }
         if (!bFix.length && !b.dry) { try { await guardLog(env, "bulletin_no_fixture", `${b.date || ""} ${b.title || ""} :: bulletin carries no fixture identity — claims unverified, token-gated only :: ${(b.message || "").slice(0, 120)}`, ["bulletin"]); } catch {} }
