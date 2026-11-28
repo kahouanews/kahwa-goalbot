@@ -8229,6 +8229,205 @@ async function nbaSummaryTick(env, opts = {}) { // 09:00 CET summary (08:00 UTC 
   }
   return out;
 }
+// ---------- HANDBALL sources (Phase 2 wiring, 2026-11-28) ----------
+// Brand-new sport; no existing function touched. PRIMARY 365Scores sport 5
+// (Worker-egress proven 28 Nov 2026: EHF CL comp 542 current 200, 101 ms,
+// 23,020 B). ALT1 IHF is a VERIFIER ONLY (script-rendered, no JSON —
+// never yields games). ALT2 TheSportsDB is schedule/ID map ONLY (never
+// scores), sparse + KV-cached + silent fallback (a 429 skips, never throws).
+// Flag SRC_HANDBALL, default OFF. This section only fetches + normalizes;
+// it posts nothing — the tick wiring comes in a later step.
+// Normalized game: { id, home, away, hs, as, st, min, ko, lg }
+//   st: "pre" | "in" | "post"; min: live minute or null; ko: ISO start;
+//   lg: competition/league id; hs/as: null when not started / schedule-only.
+const SRC_HB_COMPS = [542, 536, 540, 644]; // EHF CL, Asobal, HBL, World Championship (Jan 2027)
+const SRC_HB_365_URL = "https://webws.365scores.com/web/games/current/?appTypeId=5&langId=27&sports=5";
+const SRC_HB_365_TTL = 300; // 365Scores ttl field is 300
+const SRC_HB_IHF_URL = "https://www.ihf.info/";
+const SRC_HB_TSDB_LEAGUES_URL = "https://www.thesportsdb.com/api/v1/json/123/search_all_leagues.php?s=Handball";
+const SRC_HB_TSDB_LEAGUES_TTL = 86400; // league list barely changes
+const SRC_HB_TSDB_TTL = 3600; // per-league next-events cache (sparse polling)
+const SRC_HB_TSDB_MAX_LEAGUES = 3; // sparse: at most 3 league event-fetches per call
+const SRC_HANDBALL_ON = (env) => FLAG_ON(env.SRC_HANDBALL);
+
+function srcHbParse365(json) { // pure, never throws. 365Scores games[] shape (fixtures s365_hand_ehf542.json / s365_hand_wc644.json).
+  try {
+    const games = (json && Array.isArray(json.games)) ? json.games : [];
+    const out = [];
+    for (const g of games) {
+      if (!g || typeof g !== "object") continue;
+      const home = g.homeCompetitor || {}, away = g.awayCompetitor || {};
+      if (!home.name || !away.name) continue;
+      const sg = g.statusGroup; // 1 scheduled, 2 live, 3 halftime, 4 finished
+      const st = sg === 4 ? "post" : (sg === 2 || sg === 3) ? "in" : "pre";
+      out.push({
+        id: "s365:" + g.id,
+        home: String(home.name), away: String(away.name),
+        hs: typeof home.score === "number" ? home.score : null,
+        as: typeof away.score === "number" ? away.score : null,
+        st,
+        min: st === "in" && typeof g.gameTime === "number" ? Math.floor(g.gameTime) : null,
+        ko: g.startTime || null,
+        lg: g.competitionId ?? null,
+      });
+    }
+    return out;
+  } catch { return []; }
+}
+
+function srcHbParseTsdb(json) { // pure, never throws. TheSportsDB events[] shape; SCHEDULE ONLY — scores are never read, hs/as stay null.
+  try {
+    const evs = (json && Array.isArray(json.events)) ? json.events : [];
+    const out = [];
+    for (const e of evs) {
+      if (!e || typeof e !== "object" || !e.strHomeTeam || !e.strAwayTeam) continue;
+      const t = String(e.strTime || "00:00:00").slice(0, 8);
+      out.push({
+        id: "tsdb:" + e.idEvent,
+        home: String(e.strHomeTeam), away: String(e.strAwayTeam),
+        hs: null, as: null, st: "pre", min: null,
+        ko: e.dateEvent ? e.dateEvent + "T" + t + "Z" : null,
+        lg: e.idLeague ?? null,
+      });
+    }
+    return out;
+  } catch { return []; }
+}
+
+function srcHbParseTsdbLeagues(json) { // pure, never throws. search_all_leagues returns { countries: [...] } (Phase 1 probe key), not { leagues: [...] }.
+  try {
+    const arr = (json && Array.isArray(json.countries)) ? json.countries : (json && Array.isArray(json.leagues)) ? json.leagues : [];
+    const out = [];
+    for (const l of arr) {
+      if (!l || typeof l !== "object") continue;
+      if (l.strSport && String(l.strSport).toLowerCase() !== "handball") continue;
+      if (l.idLeague == null || !l.strLeague) continue;
+      out.push({ id: String(l.idLeague), name: String(l.strLeague) });
+    }
+    return out;
+  } catch { return []; }
+}
+
+function srcHbTsdbRank(name) { // prefer the leagues Kahwa covers when picking the sparse 3
+  const n = String(name || "").toLowerCase();
+  if (n.includes("champions league")) return 0;
+  if (n.includes("world")) return 1;
+  if (n.includes("bundesliga") || n === "hbl") return 2;
+  if (n.includes("asobal")) return 3;
+  return 9;
+}
+
+async function srcHbFetch365(env) { // never throws; KV-cached (TTL 300). Returns parsed JSON or null.
+  const key = "src:hb:365:current";
+  try {
+    const cached = await env.STATE.get(key, "json");
+    if (cached && typeof cached === "object") return cached;
+  } catch {}
+  try {
+    SUB_N++;
+    const r = await fetch(SRC_HB_365_URL, { ...EH, signal: AbortSignal.timeout(10000) });
+    if (!r.ok) { await guardLog(env, "src_hb_fail", "365scores handball HTTP " + r.status, ["src", "handball"]); return null; }
+    const j = await r.json();
+    try { await env.STATE.put(key, JSON.stringify(j), { expirationTtl: SRC_HB_365_TTL }); } catch {}
+    return j;
+  } catch (e) {
+    await guardLog(env, "src_hb_fail", "365scores handball fetch failed: " + String((e && e.message) || e).slice(0, 120), ["src", "handball"]);
+    return null;
+  }
+}
+
+async function srcHbVerifyIhf(env) { // never throws; VERIFIER ONLY — fetches the IHF home page, returns { ok, status, bytes }, parses no scores.
+  try {
+    SUB_N++;
+    const r = await fetch(SRC_HB_IHF_URL, { ...EH, signal: AbortSignal.timeout(15000) });
+    let bytes = 0;
+    try { const t = await r.text(); bytes = t ? t.length : 0; } catch {}
+    return { ok: !!r.ok, status: r.status, bytes };
+  } catch (e) {
+    await guardLog(env, "src_hb_fail", "IHF verify failed: " + String((e && e.message) || e).slice(0, 120), ["src", "handball"]);
+    return { ok: false, status: 0, bytes: 0 };
+  }
+}
+
+async function srcHbFetchTsdb(env, ymd) { // never throws; schedule/ID map only, sparse + KV-cached. A 429 skips that leg, never throws.
+  try {
+    let leagues = null;
+    try { leagues = await env.STATE.get("src:hb:tsdb:leagues", "json"); } catch {}
+    if (!Array.isArray(leagues) || !leagues.length) {
+      try {
+        SUB_N++;
+        const r = await fetch(SRC_HB_TSDB_LEAGUES_URL, { ...EH, signal: AbortSignal.timeout(10000) });
+        if (r.status === 429) return []; // silent fallback (Phase 1: shared egress IP is rate-limited intermittently)
+        if (!r.ok) { await guardLog(env, "src_hb_fail", "TSDB handball leagues HTTP " + r.status, ["src", "handball"]); return []; }
+        leagues = srcHbParseTsdbLeagues(await r.json());
+        if (leagues.length) { try { await env.STATE.put("src:hb:tsdb:leagues", JSON.stringify(leagues), { expirationTtl: SRC_HB_TSDB_LEAGUES_TTL }); } catch {} }
+      } catch (e) {
+        await guardLog(env, "src_hb_fail", "TSDB handball leagues failed: " + String((e && e.message) || e).slice(0, 120), ["src", "handball"]);
+        return [];
+      }
+    }
+    if (!leagues || !leagues.length) return [];
+    const day = (ymd && String(ymd).length === 8) ? String(ymd).slice(0, 4) + "-" + String(ymd).slice(4, 6) + "-" + String(ymd).slice(6, 8) : null;
+    const pick = [...leagues].sort((a, b) => srcHbTsdbRank(a.name) - srcHbTsdbRank(b.name)).slice(0, SRC_HB_TSDB_MAX_LEAGUES);
+    const out = [];
+    const seen = new Set();
+    for (const lg of pick) {
+      const key = "src:hb:tsdb:ev:" + lg.id;
+      let j = null;
+      try { j = await env.STATE.get(key, "json"); } catch {}
+      if (!j) {
+        try {
+          SUB_N++;
+          const r = await fetch("https://www.thesportsdb.com/api/v1/json/123/eventsnextleague.php?id=" + encodeURIComponent(lg.id), { ...EH, signal: AbortSignal.timeout(10000) });
+          if (r.status === 429) continue; // skip this league, never throw
+          if (!r.ok) { await guardLog(env, "src_hb_fail", "TSDB handball events HTTP " + r.status + " league " + lg.id, ["src", "handball"]); continue; }
+          j = await r.json();
+          try { await env.STATE.put(key, JSON.stringify(j), { expirationTtl: SRC_HB_TSDB_TTL }); } catch {}
+        } catch (e) {
+          await guardLog(env, "src_hb_fail", "TSDB handball events failed league " + lg.id + ": " + String((e && e.message) || e).slice(0, 120), ["src", "handball"]);
+          continue;
+        }
+      }
+      if (j) {
+        const games = srcHbParseTsdb(j);
+        for (const g of (day ? games.filter((x) => x.ko && x.ko.slice(0, 10) === day) : games)) {
+          if (seen.has(g.id)) continue; // same event can surface under several leagues
+          seen.add(g.id);
+          out.push(g);
+        }
+      }
+    }
+    return out;
+  } catch { return []; }
+}
+
+async function srcHandballDay(env, ymd) { // PRIMARY -> ALT1(verify) -> ALT2. Never throws, never fabricates a game.
+  if (!SRC_HANDBALL_ON(env)) return { ok: false, via: "off", games: [] };
+  try {
+    const j365 = await srcHbFetch365(env);
+    if (j365) {
+      const games = srcHbParse365(j365).filter((g) => SRC_HB_COMPS.includes(g.lg));
+      if (games.length) return { ok: true, via: "365scores", games };
+    }
+    // PRIMARY empty or failed: ALT1 verifies IHF is up (it yields no games);
+    // if it is, still try ALT2. Empty everywhere is a normal outcome
+    // (e.g. comp 644 World Championship has no fixtures until Jan 2027):
+    // { ok: true, via: "none", games: [] } — no post, no error, no throw.
+    const ihf = await srcHbVerifyIhf(env);
+    if (ihf && ihf.ok) {
+      const tsdb = await srcHbFetchTsdb(env, ymd);
+      if (tsdb && tsdb.length) return { ok: true, via: "tsdb", games: tsdb };
+    } else {
+      await guardLog(env, "src_hb_fail", "IHF verify down status=" + (ihf && ihf.status), ["src", "handball"]);
+    }
+    return { ok: true, via: "none", games: [] };
+  } catch (e) {
+    await guardLog(env, "src_hb_fail", "srcHandballDay failed: " + String((e && e.message) || e).slice(0, 120), ["src", "handball"]);
+    return { ok: true, via: "none", games: [] };
+  }
+}
+
+export { srcHandballDay, srcHbVerifyIhf, srcHbParse365, srcHbParseTsdb, srcHbFetch365, srcHbFetchTsdb, SRC_HANDBALL_ON };
 async function nbaGameTick(env, opts = {}) { // per-game FT trigger (Cup knockout / Play-In / conf semis / conf finals / Finals): Final status only, claimOnce "nba:ft:<id>", caption = result + series standing + top scorer. Runs on the per-minute tick; never posts live/quarter scores.
   const out = [];
   const dry = !!opts.dry;
