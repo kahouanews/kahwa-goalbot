@@ -110,7 +110,7 @@ check("cxprep-stored", store.get("crest:999"), "https://images.fotmob.com/image_
 check("cxprep-no-new-fetch", fetched.length - prepBefore, 0); // seed hit: no fetch at all
 
 console.log("== seed sanity ==");
-check("seed-size", Object.keys(FM_BADGE_SEED).length, 85); // 84 + Sabah (2026-11-25, Sabah FA/FK double KO + crestless cards)
+check("seed-size", Object.keys(FM_BADGE_SEED).length, 89); // 85 + 4 CAF clubs (2026-11-28, cards radical fix #1: Wiliete, Maghreb Fès, RS Berkane, Colombe)
 check("no-tsdb-fetch", fetched.some((u) => u.includes("thesportsdb")), false);
 
 console.log(`\n${pass} passed, ${fail} failed`);
