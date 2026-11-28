@@ -7924,10 +7924,32 @@ function srcFbSt365(g) { // statusGroup: 2 scheduled, 3 live, 4 ended/postponed 
   if (srcFbScore(g?.homeCompetitor?.score) !== null) return "in";
   return "pre";
 }
+// 2026-11-28 (Algeria KO loop wiring): 365Scores serves langId=27 (Arabic).
+// Live current-list, verified 28 Nov 2026: "اتحاد العاصمة" vs "مولودية الجزائر".
+// teamKey() strips non-Latin characters, so an Arabic name keys to "" and
+// isAlgBig7() is false for every club — without this bridge the both-big gate
+// drops every Algeria KO and fmStarted/fixtureTruth can never match the
+// fixture against the Latin-named FotMob bundle. The 16 Ligue 1 clubs, keyed
+// on the LIVE 365Scores spellings (incl. "النادي الرياضي القسنطيني" for CSC
+// and "أولمبي الشلف" for ASO Chlef, which differ from TEAMS_EXTRA's Arabic).
+const SRCFB_ALG_AR = {
+  "اتحاد بسكرة": "US Biskra", "مستقبل الرويسات": "MB Rouissat",
+  "اتحاد خنشلة": "USM Khenchela", "وفاق سطيف": "ES Setif",
+  "شبيبة الأبيار": "JS El Biar", "أولمبي الشلف": "ASO Chlef",
+  "جمعية الشلف": "ASO Chlef", "اتحاد العاصمة": "USM Alger",
+  "مولودية الجزائر": "MC Alger", "شباب بلوزداد": "CR Belouizdad",
+  "النادي الرياضي القسنطيني": "CS Constantine", "شباب قسنطينة": "CS Constantine",
+  "أولمبي أقبو": "Olympique Akbou", "شباب عين تموشنت": "CR Témouchent",
+  "شبيبة الساورة": "JS Saoura", "شبيبة القبائل": "JS Kabylie",
+  "نجم بن عكنون": "ES Ben Aknoun", "مولودية وهران": "MC Oran",
+  "نجم مقرة": "NC Magra", "مولودية البيض": "MC El Bayadh",
+  "اتحاد مستغانم": "ES Mostaganem", "نادي بارادو": "Paradou AC",
+};
+const srcFbAlgLatin = (n) => SRCFB_ALG_AR[String(n || "").trim()] || n || "";
 function srcFb365Base(g) {
   const hs = srcFbScore(g?.homeCompetitor?.score), as = srcFbScore(g?.awayCompetitor?.score);
   const st = srcFbSt365(g);
-  return { id: "s365:" + g?.id, home: g?.homeCompetitor?.name || "", away: g?.awayCompetitor?.name || "", hs, as, st, min: st === "in" && Number.isFinite(+g?.gameTime) ? Math.floor(+g.gameTime) : null, ko: Date.parse(g?.startTime || "") || 0, lg: "alg", scorers: [] };
+  return { id: "s365:" + g?.id, home: srcFbAlgLatin(g?.homeCompetitor?.name), away: srcFbAlgLatin(g?.awayCompetitor?.name), hs, as, st, min: st === "in" && Number.isFinite(+g?.gameTime) ? Math.floor(+g.gameTime) : null, ko: Date.parse(g?.startTime || "") || 0, lg: "alg", scorers: [] };
 }
 function srcFb365Scorers(det, base) { // pure: GOAL events + scorer names via members[]; scores-match rule
   try {
@@ -8078,7 +8100,7 @@ async function srcFootballAlgDay(env, ymd) { // failover 365Scores -> FotMob -> 
     return { ok: false, via: "none", games: [] };
   } catch { return { ok: false, via: "none", games: [] }; }
 }
-export { srcFootballAlgDay, srcFbParse365, srcFbParseFotmob, srcFbParseTsdb, srcFbFetch365, srcFbFetchFotmob, srcFbFetchTsdb, SRC_FOOTBALL_ON };
+export { srcFootballAlgDay, srcFbKoEvent, srcFbParse365, srcFbParseFotmob, srcFbParseTsdb, srcFbFetch365, srcFbFetchFotmob, srcFbFetchTsdb, SRC_FOOTBALL_ON };
 async function koFetchDay(env, lg, day) { // today's scoreboard for one league, 120 s cache under its OWN kosb: key; never throws — 2026-11-25 (subrequest-budget fix): the 60 s TTL vs the 60 s tick interval made the 28-fetch ESPN burst borderline-every-tick; 120 s survives 2 ticks. KO detection still has the FotMob fast path (fmStartedSet, fresh every tick) and ESPN itself lags 3-5 min behind the whistle.
   const key = `kosb:${lg}:${day}`;
   try { const c = await env.STATE.get(key, "json"); if (c) return c; } catch {}
@@ -8142,7 +8164,7 @@ function koGatePass(ev, leagueName, isFinal) { // isFinal: STEP 2 — a new-leag
   // Reached by the FotMob-KO loop in kickoffTick (Saudi has no ESPN scoreboard) — without
   // this branch a one-big Saudi KO would post via kickoffTick while the feed blocks it.
   if (/^Saudi Pro League$/i.test(lg) && !(isSauBig(home) && isSauBig(away))) return "saudi";
-  // owner rule 2026-11-20 (Tier B): Algerian Ligue 1 kickoffs need BOTH teams big too (latent — Algeria is src:"tsdb" today, unreachable; the branch exists so a future src change cannot silently re-open it).
+  // owner rule 2026-11-20 (Tier B): Algerian Ligue 1 kickoffs need BOTH teams big too. 2026-11-28 (Algeria KO loop wiring): REACHABLE now — kickoffTick feeds Algeria fixtures from the 365Scores leg (srcFootballAlgDay), so this is the live both-big rule, not a latent one. The gate itself is unchanged.
   if ((lg === "alg" || /^Algerian Ligue/i.test(lg)) && !(isAlgBig7(home) && isAlgBig7(away))) return "algeria";
   const big = bigTeam(home) || bigTeam(away);
   const concacafImp = CONCACAF_RE.test(lg) && concacafImportantNow(); // owner 2026-11-16: remaining CONCACAF matches are all important until 2027-04-01 (lifts both the "concacaf" and the "small" blocks — a no-big-team CONCACAF match would otherwise still be "small")
@@ -8338,6 +8360,10 @@ function fmKoEvent(L, e) { // 2026-11-21 (Egypt wiring): map a fotmobDay event t
   // P2-7 (2026-11-27): a merely-old fixture (done only by fotmobDay's KO+3h heuristic) maps to a distinct "stale" state, not "post" — koDecide holds it (next: prev, unknown_state) so a >3h-delayed match can still fire its KO when it actually starts, instead of being terminal-parked.
   return { id: e.id, date: new Date(e.ko).toISOString(), st: e.stale ? "stale" : e.st, stName: "", stDetail: "", home: e.home, away: e.away, lgName: LG_EN[L.k] || L.k };
 }
+function srcFbKoEvent(L, g) { // 2026-11-28 (Algeria KO loop wiring): map a 365Scores normalized game to the kickoffTick event shape (date ISO + lgName). Pure; null when the game has no teams or no KO time. Mirrors fmKoEvent — the 365Scores game already carries the normalized st ("pre"|"in"|"post") and ko (ms), and the Arabic->Latin bridge in srcFb365Base already ran, so home/away are Latin canonical names.
+  if (!g || !g.home || !g.away || !g.ko) return null;
+  return { id: g.id, date: new Date(g.ko).toISOString(), st: g.st, stName: "", stDetail: "", home: g.home, away: g.away, lgName: LG_EN[L.k] || L.k };
+}
 async function kickoffTick(env, dry = false, token = null) { // poll today's popular matches, fire ONE kickoff post per match on the pre -> in flip; returns [{lg, id, home, away, ko, prev, state, why, ...}] // 2026-11-28 (tick_overlap PR 1): optional 3rd param token — the scheduled() tick's owner token; renewal (a) below extends the 90 s lease after the fetch loops. No renew when token is null (tests/dry callers unaffected).
   const out = [];
   if (env.KO_DETECT === "false") return out;
@@ -8378,6 +8404,30 @@ async function kickoffTick(env, dry = false, token = null) { // poll today's pop
     if (!evs) evs = [];
     const items = [];
     for (const e of evs) { const m = fmKoEvent(L, e); if (!m) continue; const key = koKey(m); if (seen.has(key)) continue; seen.add(key); items.push({ e: m, key }); }
+    _byLeague.push({ L, items });
+  }
+  // 2026-11-28 (Algeria KO loop wiring): TheSportsDB-only leagues (src:"tsdb" —
+  // today only Algeria, "alg") have no ESPN scoreboard and no FotMob day loop,
+  // so the two loops above never see them — the KO loop was blind to Algeria
+  // entirely (the koGatePass Algeria branch below was latent). srcFootballAlgDay
+  // returns the same pre/in/post shape from the 365Scores leg (comp 560,
+  // proven live; FotMob then TheSportsDB as failover inside it); map each game
+  // to the kickoffTick shape and feed it through the SAME koDecide /
+  // koGatePass / koCaption / koPublish flow below. Two Algiers days (yesterday
+  // + today): a late-evening KO can sit on the previous Algiers date while
+  // still inside the 30-min window — the ESPN branch above does the same with
+  // UTC days, and koKey (day from e.date) dedupes the same fixture via `seen`.
+  // Lineups are NOT touched: lineupRun never sees these events (no new lineup
+  // posts for Algeria — KO/goal/FT only, per the L10506 note).
+  for (const L of ESPN_LG.filter((x) => x.src === "tsdb")) {
+    let games = [];
+    try {
+      const dz = t2ymdDZ(now), dzPrev = t2ymdDZ(now - 86400000);
+      const [t, y] = await Promise.all([srcFootballAlgDay(env, dz), srcFootballAlgDay(env, dzPrev)]);
+      games = [...(t?.games || []), ...(y?.games || [])];
+    } catch { games = []; }
+    const items = [];
+    for (const g of games) { const m = srcFbKoEvent(L, g); if (!m) continue; const key = koKey(m); if (seen.has(key)) continue; seen.add(key); items.push({ e: m, key }); }
     _byLeague.push({ L, items });
   }
   if (env.STATE.prefetch) await env.STATE.prefetch(_byLeague.flatMap((x) => x.items.map((i) => i.key)));
