@@ -31,7 +31,7 @@
 //   T1b table2Tick (emerald t2RoundAlbum) + budget: same, album branch
 //   T2  standingsRun + budget: no post, round keys unsealed; healthy retry
 //       posts both ARG zones + ALG and seals; third tick posts nothing
-//   L1  lineupRun + budget: no lu: seal, no must-cover record, skip names
+//   L1  lineupRun + budget: no lu: seal, must-cover record IS promised with luPosted:false (Opus Fix 4, 2026-11-28), skip names
 //       the budget; healthy retry posts, seals lu: and writes the record
 // No live network: global fetch is stubbed. Fixtures are the real shapes
 // from test-p0-678-seals-2026-11-27.mjs (UECL round 4), its P0-8 standings
@@ -490,7 +490,8 @@ function t1Fetch() {
   check("L1 tick 1 (budget): NO lineup post goes out", !post1, JSON.stringify(out1.map((x) => x.kind + ":" + (x.skip || "post"))));
   check("L1 tick 1 (budget): the skip names the budget (not \"cap\")", out1.some((x) => x.skip === "send2:budget"), JSON.stringify(out1.map((x) => x.skip || x.kind)));
   check("L1 tick 1 (budget): lu: NOT sealed (retryable)", (await env.STATE.get("lu:fm6112359")) === null, String(await env.STATE.get("lu:fm6112359")));
-  check("L1 tick 1 (budget): NO must-cover record promised", (await mcGet(env, dayYmd, "401915512")) === null, JSON.stringify(await mcGet(env, dayYmd, "401915512")));
+  const rec1 = await mcGet(env, dayYmd, "401915512");
+  check("L1 tick 1 (budget): must-cover record IS promised, luPosted:false (Opus Fix 4)", !!rec1 && rec1.luPosted === false, JSON.stringify(rec1));
   // Tick 2: provider healthy — the same lineup must post and seal now.
   scen = mkScen();
   mode = "ok";
@@ -498,7 +499,8 @@ function t1Fetch() {
   const post2 = out2.find((x) => x.kind === "lineup");
   check("L1 tick 2 (healthy): the lineup POSTS", !!post2, JSON.stringify(out2.map((x) => x.kind + ":" + (x.skip || "post"))));
   check("L1 tick 2 (healthy): lu: sealed (FotMob id: lu:fm6112359)", (await env.STATE.get("lu:fm6112359")) === "1", String(await env.STATE.get("lu:fm6112359")));
-  check("L1 tick 2 (healthy): must-cover record written", !!(await mcGet(env, dayYmd, "401915512")), JSON.stringify(await mcGet(env, dayYmd, "401915512")));
+  const rec2 = await mcGet(env, dayYmd, "401915512");
+  check("L1 tick 2 (healthy): must-cover record written, luPosted:true", !!rec2 && rec2.luPosted === true, JSON.stringify(rec2));
   // Tick 3: the sealed lineup does not re-post.
   scen = mkScen();
   const out3 = await lineupRun(env, false);

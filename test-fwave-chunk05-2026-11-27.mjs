@@ -554,10 +554,14 @@ console.log("== S15 P1-15 stNextRoundCheck per-zone ==");
 }
 
 // ================= S16 — P1-16 lineupRun seals on send2Ok (already fixed, GUARD) =================
+// 2026-11-28 (Yanga–MCA follow-up, Opus Fix 4): the lu: marker STAYS gated
+// on delivery, but mcWrite no longer is — the coverage record is seeded
+// even when send2 drops the post, carrying luPosted: !!send2Ok(luRes).
 console.log("== S16 P1-16 lineupRun send2Ok guard ==");
 {
   ok("P1-16 GUARD: lu: marker is written only when send2Ok(luRes)", SRC.includes('if (!dry && send2Ok(luRes)) await env.STATE.put("lu:"'), "send2Ok(luRes) lu: gate not found");
-  ok("P1-16 GUARD: mcWrite is sealed only when send2Ok(luRes)", SRC.includes("if (!dry && send2Ok(luRes)) { let fmIdMc"), "send2Ok(luRes) mcWrite gate not found");
+  ok("P1-16 GUARD (Opus Fix 4): mcWrite is NOT gated on send2Ok anymore", !SRC.includes("if (!dry && send2Ok(luRes)) { let fmIdMc"), "old send2Ok mcWrite gate still present");
+  ok("P1-16 GUARD (Opus Fix 4): mcWrite carries luPosted: !!send2Ok(luRes)", SRC.includes("luPosted: !!send2Ok(luRes)"), "mcWrite luPosted flag not found");
 }
 
 // ================= S17 — P2-17 xurlBig throws on upload failure =================
