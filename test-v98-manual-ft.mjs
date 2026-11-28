@@ -147,7 +147,7 @@ globalThis.fetch = realFetch;
 import { readFileSync } from "node:fs";
 const src = readFileSync("./worker.js", "utf8");
 const chainAt = src.indexOf("kickoffTick(env, false, tickToken).catch(() => null).then(async (ko)"); // 2026-11-28 (tick_overlap PR 1): chain passes the owner token for renewal (a)
-check("minute tick calls manualFtTick after mustCoverTick", chainAt >= 0 && src.indexOf("mustCoverTick(env)", chainAt) !== -1 && src.indexOf("manualFtTick(env)", chainAt) !== -1 && src.indexOf("mustCoverTick(env)", chainAt) < src.indexOf("manualFtTick(env)", chainAt));
+check("minute tick calls manualFtTick after mustCoverTick", chainAt >= 0 && src.indexOf("mustCoverTick(env, false, tickToken)", chainAt) !== -1 && src.indexOf("manualFtTick(env)", chainAt) !== -1 && src.indexOf("mustCoverTick(env, false, tickToken)", chainAt) < src.indexOf("manualFtTick(env)", chainAt)); // 2026-11-28 (tick TTL renewal-gap fix, branch (b)): the chain now passes the owner token to mustCoverTick too (renewal before each 45 s sleep) — the pin tracks the new signature; the order it guards is unchanged.
 check("dry handler includes manualFtTick", src.includes("manualFtTick(env, true)"));
 check("/manual endpoint exists (QUOTA_KEY auth)", src.includes('pathname === "/manual"'));
 check("manualFtTick exported", src.includes("manualFtTick, manualRound, AMPUTEE_WC"));
