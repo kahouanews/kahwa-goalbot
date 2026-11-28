@@ -8901,15 +8901,22 @@ const manualRound = (r) => { const s0 = String(r || "QF").trim().toUpperCase(); 
 // Failover: FightMag -> BoxingScene -> Wikipedia. A leg that FAILS (fetch
 // error / non-200 / unparseable payload) falls through; a leg that SUCCEEDS
 // with zero parseable results is UP and stops failover (the caller polls
-// FightMag's modified_gmt for live-blog updates). Flag SRC_BOXING, OFF by
-// default; activation is a separate step on Momo's order.
+// FightMag's modified_gmt for live-blog updates). Flag SRC_BOXING, ON by
+// default (unset/null = ON; only an explicit "0"/"false" turns it OFF) —
+// ACTIVATED 28 Nov 2026 on Momo's order ("فعل كل شي"). No new Worker
+// variable (the 64-var cap headroom is preserved; live settings cannot be
+// reliably read with the guard token, and a settings PATCH risks dropping
+// bindings).
 // ============================================================================
 const SRC_BX_FIGHTMAG_URL = "https://www.fightmag.com/wp-json/wp/v2/posts?categories=11&per_page=5";
 const SRC_BX_BOXINGSCENE_URL = "https://www.boxingscene.com/rss";
 const SRC_BX_WIKI_URL = "https://en.m.wikipedia.org/wiki/Agit_Kabayel";
 const SRC_BX_CACHE_KEY = "srcbx:fightmag";
 const SRC_BX_CACHE_TTL = 60; // seconds — FightMag live blog, poll modified_gmt
-const SRC_BOXING_ON = (env) => FLAG_ON(env.SRC_BOXING);
+// Activation 28 Nov 2026 (Momo: "فعل كل شي"): UNSET/null/"" = ON; only an
+// explicit "0"/"false" = OFF. No new Worker variable — the 64-var cap
+// headroom is preserved (see header comment).
+const SRC_BOXING_ON = (env) => { const v = env ? env.SRC_BOXING : undefined; if (v === undefined || v === null || v === "") return true; const s = String(v).toLowerCase(); return s !== "0" && s !== "false"; };
 
 // --- prose helpers (pure, never throw) -------------------------------------
 function srcBxStripHtml(s) {
@@ -9156,7 +9163,28 @@ async function srcBoxingResults(env) {
   }
 }
 
-export { srcBoxingResults, srcBxParseFightmag, srcBxParseRss, srcBxParseFightmagText, SRC_BOXING_ON };
+// --- per-minute tick wrapper (activation 28 Nov 2026) ----------------------
+// boxingTick(env) -> { ok, via, results, posts }. Calls srcBoxingResults,
+// guard-logs one summary line "src_bx_tick" (via, results count,
+// posts[0].modified_gmt when present — the caller polls that for live-blog
+// updates), and never throws. NO posts, no claims, no KV writes beyond the
+// leg's own caches. NOT wired into scheduled() or the per-minute chain —
+// the coordinator wires the chain in a separate final PR.
+async function boxingTick(env) {
+  try {
+    const r = await srcBoxingResults(env);
+    const results = Array.isArray(r && r.results) ? r.results : [];
+    const posts = Array.isArray(r && r.posts) ? r.posts : [];
+    const mod = posts[0] && posts[0].modified_gmt ? posts[0].modified_gmt : "";
+    try { await guardLog(env, "src_bx_tick", "via=" + (r.via || "none") + " results=" + results.length + (mod ? " modified_gmt=" + mod : ""), ["src", "boxing"]); } catch {}
+    return { ok: !!(r && r.ok), via: (r && r.via) || "none", results, posts };
+  } catch (e) {
+    try { await guardLog(env, "src_bx_tick", "throw " + String((e && e.message) || e).slice(0, 80), ["src", "boxing"]); } catch {}
+    return { ok: false, via: "none", results: [], posts: [] };
+  }
+}
+
+export { srcBoxingResults, srcBxParseFightmag, srcBxParseRss, srcBxParseFightmagText, SRC_BOXING_ON, boxingTick };
 
 async function manualFtTick(env, dry = false) {
   const out = [];
