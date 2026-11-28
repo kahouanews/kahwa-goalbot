@@ -7935,6 +7935,141 @@ function nbaParseEvent(e) { // ESPN scoreboard event -> flat game record; null w
     return { id: String(e.id), date: e.date || "", st: e.status?.type?.state || c.status?.type?.state || "", stName, stDetail, completed, home: h.team?.displayName || "", away: a.team?.displayName || "", homeId: String(h.team?.id || ""), awayId: String(a.team?.id || ""), hs: parseInt(h.score, 10), as: parseInt(a.score, 10), ot: /OT/i.test(c.status?.type?.detail || ""), seasonType: e.season?.type ?? null, top, topDropped: dropped.length ? dropped : null, series: sr ? { summary: sr.summary || "", completed: !!sr.completed, total: sr.totalCompetitions || 7, wins: (sr.competitors || []).map((x) => ({ id: String(x.id), wins: Number(x.wins) || 0 })) } : null };
   } catch { return null; }
 }
+// ---------- NBA sources (Phase 2 wiring, 2026-11-28) ----------
+// PRIMARY: NBA official S3 scoreboard (today only, keyless; Worker-proven
+// 200, 28 Nov 2026) -> ALT1: ESPN site.api.espn.com via the existing
+// nbaFetchDay -> ALT2: 365Scores comp 103 current. Every leg maps to the
+// SAME flat game record nbaParseEvent returns, so the tick cannot tell which
+// leg fed it. Flag SRC_NBA, default OFF; activation is a separate step on
+// Momo's order. Every fetch never throws; every parser is pure, never throws.
+// S3 is "today" only (no date parameter): it is skipped when the requested
+// day is not today (UTC) and ESPN/365 cover other days. An S3 empty board
+// is authoritative (no games today) and does NOT fall through; an empty ESPN
+// board DOES fall through to 365 (an empty board on a game night is
+// suspicious), and two agreeing empty boards report ok via "espn".
+const SRC_NBA_S3_URL = "https://nba-prod-us-east-1-mediaops-stats.s3.amazonaws.com/NBA/liveData/scoreboard/todaysScoreboard_00.json";
+const SRC_NBA_365_URL = "https://webws.365scores.com/web/games/current/?appTypeId=5&langId=27&competitions=103";
+const SRC_NBA_ON = (env) => FLAG_ON(env.SRC_NBA);
+function srcNbaNum(v) { // score -> finite number; null/undefined/"" or negative (365Scores -1 = no score yet) -> NaN, like parseInt(undefined) in nbaParseEvent
+  if (v === null || v === undefined || v === "") return NaN;
+  const n = Number(v);
+  return Number.isFinite(n) && n >= 0 ? n : NaN;
+}
+function srcNbaTop(hl, al, hName, aName, hTri, aTri) { // top scorer from two per-team leaders {name, pts, tri}; the tricode must agree with the team it sits under (same fail-closed rule as nbaParseEvent) — any dropped side voids the scorer entirely
+  const one = (l, tri) => {
+    if (!l || !l.name || !Number.isFinite(l.pts)) return null;
+    if (l.tri && tri && String(l.tri) !== String(tri)) return { dropped: true, name: l.name, pts: l.pts };
+    return { name: l.name, pts: l.pts };
+  };
+  const ht = one(hl, hTri), at = one(al, aTri);
+  const dropped = [ht, at].filter((x) => x && x.dropped).map((x) => ({ name: x.name, pts: x.pts }));
+  if (dropped.length) return { top: null, topDropped: dropped };
+  const htOk = ht && !ht.dropped ? ht : null, atOk = at && !at.dropped ? at : null;
+  if (!htOk && !atOk) return { top: null, topDropped: null };
+  const top = (!atOk || (htOk && htOk.pts >= atOk.pts)) ? { ...htOk, team: hName } : { ...atOk, team: aName };
+  return { top, topDropped: null };
+}
+function srcNbaParseS3Game(g) { // one S3 game -> flat nbaParseEvent-shaped record; null when unusable; never throws
+  try {
+    if (!g || typeof g !== "object") return null;
+    const txt = String(g.gameStatusText || "");
+    if (KO_DEAD_RE.test(txt)) return null; // postponed/cancelled never enters a tick (same rule as nbaParseEvent)
+    const h = g.homeTeam || {}, a = g.awayTeam || {};
+    if (!h.teamTricode || !a.teamTricode) return null;
+    const hName = `${h.teamCity || ""} ${h.teamName || ""}`.trim();
+    const aName = `${a.teamCity || ""} ${a.teamName || ""}`.trim();
+    if (!hName || !aName) return null;
+    const st = g.gameStatus === 3 ? "post" : g.gameStatus === 2 ? "in" : g.gameStatus === 1 ? "pre" : "";
+    const gl = g.gameLeaders || {};
+    const lead = (x) => x && x.name ? { name: x.name, pts: Math.round(Number(x.points) || 0), tri: x.teamTricode || "" } : null;
+    const { top, topDropped } = srcNbaTop(lead(gl.homeLeaders), lead(gl.awayLeaders), hName, aName, h.teamTricode, a.teamTricode);
+    return { id: String(g.gameId || ""), date: g.gameTimeUTC || g.gameEt || "", st, stName: txt, stDetail: txt, completed: g.gameStatus === 3, home: hName, away: aName, homeId: String(h.teamId ?? ""), awayId: String(a.teamId ?? ""), hs: srcNbaNum(h.score), as: srcNbaNum(a.score), ot: /OT/i.test(txt) || Number(g.period) > 4, seasonType: null, top, topDropped, series: null };
+  } catch { return null; }
+}
+function srcNbaParseS3(json) { // S3 scoreboard payload -> flat game records; never throws
+  try {
+    const games = json?.scoreboard?.games;
+    if (!Array.isArray(games)) return [];
+    return games.map(srcNbaParseS3Game).filter(Boolean);
+  } catch { return []; }
+}
+function srcNbaParse365Game(g) { // one 365Scores game -> flat record; null when unusable; never throws
+  try {
+    if (!g || typeof g !== "object") return null;
+    const txt = String(g.statusText || g.shortStatusText || "");
+    if (KO_DEAD_RE.test(txt) || Number(g.statusGroup) === 4) return null; // postponed/cancelled never enters a tick
+    const h = g.homeCompetitor || {}, a = g.awayCompetitor || {};
+    const hName = String(h.name || "").trim(), aName = String(a.name || "").trim();
+    if (!hName || !aName) return null;
+    const sg = Number(g.statusGroup);
+    const st = sg === 3 ? "post" : sg === 2 ? "in" : "pre";
+    const det = String(g.gameTimeDisplay || txt || "");
+    return { id: String(g.id ?? ""), date: g.startTime || "", st, stName: txt, stDetail: det, completed: sg === 3, home: hName, away: aName, homeId: String(h.id ?? ""), awayId: String(a.id ?? ""), hs: srcNbaNum(h.score), as: srcNbaNum(a.score), ot: /OT/i.test(txt + " " + det), seasonType: null, top: null, topDropped: null, series: null };
+  } catch { return null; }
+}
+function srcNbaParse365(json) { // 365Scores games/current payload -> flat game records; never throws
+  try {
+    const games = json?.games;
+    if (!Array.isArray(games)) return [];
+    return games.map(srcNbaParse365Game).filter(Boolean);
+  } catch { return []; }
+}
+async function srcNbaFetchS3(env) { // today's S3 board -> flat games, or null on failure; 60 s KV cache under srcnba:s3:<UTC ymd>; never throws
+  const key = "srcnba:s3:" + ymd(new Date());
+  try { const c = await env.STATE.get(key, "json"); if (Array.isArray(c)) return c; } catch {}
+  if (SUB_N >= SUB_LIM) return null;
+  try {
+    SUB_N++;
+    const r = await fetch(SRC_NBA_S3_URL, { signal: AbortSignal.timeout(10000) });
+    if (!r.ok) { try { await guardLog(env, "src_nba_fail", "s3 http " + r.status, ["src", "nba"]); } catch {} return null; }
+    const games = srcNbaParseS3(await r.json());
+    try { await env.STATE.put(key, JSON.stringify(games), { expirationTtl: 60 }); } catch {}
+    return games;
+  } catch (e) { try { await guardLog(env, "src_nba_fail", "s3 " + (e && e.message ? String(e.message).slice(0, 120) : "fetch failed"), ["src", "nba"]); } catch {} return null; }
+}
+async function srcNbaFetch365(env, day) { // 365Scores comp 103 current -> flat games, or null on failure; 60 s KV cache under srcnba:365:<YYYYMMDD>; never throws
+  const d = nbaDayStr(day) || ymd(new Date());
+  const key = "srcnba:365:" + d;
+  try { const c = await env.STATE.get(key, "json"); if (Array.isArray(c)) return c; } catch {}
+  if (SUB_N >= SUB_LIM) return null;
+  try {
+    SUB_N++;
+    const r = await fetch(SRC_NBA_365_URL, { ...EH, signal: AbortSignal.timeout(10000) });
+    if (!r.ok) { try { await guardLog(env, "src_nba_fail", "365 http " + r.status, ["src", "nba"]); } catch {} return null; }
+    const games = srcNbaParse365(await r.json());
+    try { await env.STATE.put(key, JSON.stringify(games), { expirationTtl: 60 }); } catch {}
+    return games;
+  } catch (e) { try { await guardLog(env, "src_nba_fail", "365 " + (e && e.message ? String(e.message).slice(0, 120) : "fetch failed"), ["src", "nba"]); } catch {} return null; }
+}
+async function srcNbaDay(env, day) { // NBA day via S3 -> ESPN (nbaFetchDay) -> 365Scores; { ok, via, games }; never throws
+  if (!SRC_NBA_ON(env)) return { ok: false, via: "off", games: [] };
+  const d = nbaDayStr(day) || ymd(new Date());
+  if (d === ymd(new Date())) {
+    const s3 = await srcNbaFetchS3(env);
+    if (Array.isArray(s3)) return { ok: true, via: "s3", games: s3 };
+  }
+  let espn = null, espnAnswered = false;
+  try {
+    if (SUB_N < SUB_LIM) {
+      SUB_N++;
+      espn = await nbaFetchDay(env, d);
+      // nbaFetchDay returns [] on failure too, so an empty array proves
+      // nothing on its own: it only counts as an answer when the nbasb:
+      // cache holds a successful parse (nbaFetchDay writes it only after
+      // a fetch + JSON parse succeed, even for an empty board).
+      if (Array.isArray(espn) && espn.length > 0) espnAnswered = true;
+      else { try { const c = await env.STATE.get("nbasb:" + d, "json"); espnAnswered = Array.isArray(espn) && c !== null && c !== undefined; } catch { espnAnswered = false; } }
+    }
+  } catch { espn = null; }
+  if (espnAnswered && espn.length > 0) return { ok: true, via: "espn", games: espn };
+  if (espnAnswered) { try { await guardLog(env, "src_nba_fail", "espn leg empty for " + d + ", trying 365", ["src", "nba"]); } catch {} }
+  const g365 = await srcNbaFetch365(env, d);
+  if (Array.isArray(g365) && g365.length > 0) return { ok: true, via: "365scores", games: g365 };
+  if (espnAnswered) return { ok: true, via: "espn", games: espn };
+  if (Array.isArray(g365)) return { ok: true, via: "365scores", games: g365 };
+  return { ok: false, via: "none", games: [] };
+}
+export { srcNbaDay, srcNbaParseS3, srcNbaParse365, srcNbaFetchS3, srcNbaFetch365, SRC_NBA_ON };
 async function nbaFetchDay(env, day) { // ESPN NBA scoreboard for one US date (YYYYMMDD); 60 s cache under nbasb:; never throws
   const d = nbaDayStr(day) || ymd(new Date());
   const key = `nbasb:${d}`;
