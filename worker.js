@@ -3751,6 +3751,252 @@ async function rankingSeed(env) { // one-time deploy step: mark the current offi
   await env.STATE.put("ranking:last", JSON.stringify({ updated: d.updated.iso, kind: "seeded", postedAt: new Date().toISOString(), top1: d.rows[0] ? d.rows[0].team : "", via: "seed", src: d.via }), { expirationTtl: 365 * 86400 });
   return { ok: true, seeded: d.updated.iso };
 }
+// ---- F1 sources (wiring Phase 2, 2026-11-28) ----
+// Brand-new sport; no existing function is touched. Flag SRC_F1, default OFF.
+// Failover: Jolpica results -> OpenF1 -> ESPN F1 scoreboard.
+//   PRIMARY Jolpica results (api.jolpi.ca/ergast/f1/{season}/{round}/results.json):
+//     200 proven from Worker egress (Phase 1). Results land HOURS after the
+//     flag — NOT the live leg; never use for live/goal ticks.
+//   Jolpica driver standings (.../{season}/driverStandings.json): 429 from
+//     Worker egress (shared-IP hourly budget 500/h) -> CACHED-RARE: fetched at
+//     most 1x/day (KV src:f1:standings, 24h TTL + src:f1:standings:day guard),
+//     never per-tick. On 429 the cached copy is served if any, else
+//     { ok:false, via:"jolpica-standings", reason:"rate_limited" }.
+//   ALT1 OpenF1 (api.openf1.org/v1/session_result?session_key={key}):
+//     GATED — 401 "Live F1 session in progress" while any session runs, for
+//     the current AND past sessions. Poll ONLY outside the live window
+//     (30 min before session start -> 30 min after end); the caller passes
+//     the window. Inside the window the leg returns live_window WITHOUT
+//     fetching; a 401 is the same normal "wait" signal, never an exception.
+//     Free tier 3 req/s, 30/min — calls are kept minimal. session_result
+//     carries NO driver names (driver_number only) and no points; the parser
+//     reports driver as "#<number>" — names need /v1/drivers, a follow-up,
+//     not wired here. /v1/sessions?session_key={key} gives the session
+//     window (date_start/date_end) the caller uses to build o.window.
+//   ALT2 ESPN F1 scoreboard (site.api.espn.com + EH — NEVER the site.web.api
+//     host, which 403s from Worker egress; Phase 1 §2): order + status only,
+//     no lap times. Parser is shape-defensive: the ESPN racing payload layout
+//     was not re-grounded live in this task (endpoint 200 proven from Worker
+//     egress, 31,167 B); confirm against a live payload on first activation.
+// Every fetch function NEVER throws (try/catch -> null/[]/reason object).
+// Parsers are pure and never throw. SUB_N++ once per fetch (budget SUB_LIM 45).
+const SRC_F1_ON = (env) => FLAG_ON(env.SRC_F1);
+const SRC_F1_JOLPICA_RESULTS = (season, round) => "https://api.jolpi.ca/ergast/f1/" + season + "/" + round + "/results.json";
+const SRC_F1_JOLPICA_STANDINGS = (season) => "https://api.jolpi.ca/ergast/f1/" + season + "/driverStandings.json";
+const SRC_F1_OPENF1_RESULT = (key) => "https://api.openf1.org/v1/session_result?session_key=" + key;
+const SRC_F1_OPENF1_SESSION = (key) => "https://api.openf1.org/v1/sessions?session_key=" + key;
+const SRC_F1_ESPN_SCOREBOARD = (dates) => "https://site.api.espn.com/apis/site/v2/sports/racing/f1/scoreboard?dates=" + dates;
+const SRC_F1_STANDINGS_KEY = "src:f1:standings";
+const SRC_F1_STANDINGS_DAY_KEY = "src:f1:standings:day";
+const SRC_F1_STANDINGS_TTL = 86400; // 24h
+const SRC_F1_LIVE_WINDOW_MS = 30 * 60000; // 30 min before start -> 30 min after end
+
+function srcF1DayStr(ms) { try { return new Date(ms).toISOString().slice(0, 10); } catch { return ""; } }
+function srcF1Num(v) { const n = Number(v); return Number.isFinite(n) ? n : null; }
+function srcF1FmtLap(sec) { // seconds (float) -> "M:SS.mmm", e.g. 107.934 -> "1:47.934"; pure, never throws
+  try {
+    if (!Number.isFinite(sec) || sec < 0) return "";
+    const m = Math.floor(sec / 60), s = sec - m * 60;
+    return m + ":" + s.toFixed(3).padStart(6, "0");
+  } catch { return ""; }
+}
+async function srcF1FetchJson(url, o = {}) { // -> {status, ok, json} or null; never throws; SUB_N++ once per fetch
+  try {
+    SUB_N++;
+    const init = { signal: AbortSignal.timeout(o.timeoutMs || 10000) };
+    if (o.init) Object.assign(init, o.init);
+    const r = await fetch(url, init);
+    const j = await r.json().catch(() => null);
+    return { status: r.status, ok: !!r.ok, json: j };
+  } catch { return null; }
+}
+async function srcF1Guard(env, msg) { try { await guardLog(env, "src_f1_fail", msg, ["src", "f1"]); } catch {} }
+
+function srcF1ParseJolpica(json) { // Ergast results -> [{pos, driver, team, time, pts}]; pure, never throws
+  try {
+    const races = json && json.MRData && json.MRData.RaceTable && json.MRData.RaceTable.Races;
+    if (!Array.isArray(races) || !races.length) return [];
+    const res = races[0].Results;
+    if (!Array.isArray(res)) return [];
+    const out = [];
+    for (const r of res) {
+      if (!r || !r.Driver) continue;
+      const driver = [r.Driver.givenName, r.Driver.familyName].filter(Boolean).join(" ").trim();
+      if (!driver) continue;
+      out.push({ pos: srcF1Num(r.position), driver, team: (r.Constructor && r.Constructor.name) || "", time: (r.Time && r.Time.time) || r.status || "", pts: r.points != null ? srcF1Num(r.points) : null });
+    }
+    return out;
+  } catch { return []; }
+}
+function srcF1ParseJolpicaStandings(json) { // Ergast driver standings -> [{pos, driver, pts, wins}]; pure, never throws (internal helper; not exported)
+  try {
+    const lists = json && json.MRData && json.MRData.StandingsTable && json.MRData.StandingsTable.StandingsLists;
+    if (!Array.isArray(lists) || !lists.length) return [];
+    const ds = lists[0].DriverStandings;
+    if (!Array.isArray(ds)) return [];
+    const out = [];
+    for (const d of ds) {
+      if (!d || !d.Driver) continue;
+      const driver = [d.Driver.givenName, d.Driver.familyName].filter(Boolean).join(" ").trim();
+      if (!driver) continue;
+      out.push({ pos: srcF1Num(d.position), driver, pts: d.points != null ? srcF1Num(d.points) : null, wins: d.wins != null ? srcF1Num(d.wins) : null });
+    }
+    return out;
+  } catch { return []; }
+}
+function srcF1ParseOpenf1(json) { // OpenF1 session_result -> [{pos, driver:"#<number>", driver_number, team:"", time:"M:SS.mmm"|DNF/DNS/DSQ, pts:null}]; pure, never throws
+  try {
+    if (!Array.isArray(json)) return [];
+    const rows = json.filter((r) => r && r.position != null).slice().sort((a, b) => Number(a.position) - Number(b.position));
+    const out = [];
+    for (const r of rows) {
+      const durs = Array.isArray(r.duration) ? r.duration.filter((x) => typeof x === "number" && Number.isFinite(x)) : [];
+      const best = durs.length ? Math.min.apply(null, durs) : null;
+      let time = "";
+      if (best != null) time = srcF1FmtLap(best);
+      else if (r.dnf) time = "DNF";
+      else if (r.dns) time = "DNS";
+      else if (r.dsq) time = "DSQ";
+      out.push({ pos: srcF1Num(r.position), driver: r.driver_number != null ? "#" + r.driver_number : "", driver_number: r.driver_number != null ? r.driver_number : null, team: "", time, pts: null });
+    }
+    return out.filter((x) => x.driver);
+  } catch { return []; }
+}
+function srcF1ParseEspn(json) { // ESPN F1 scoreboard -> [{pos, driver, team, time:status detail|"", pts:null, status}]; order + status only, no lap times; shape-defensive; pure, never throws
+  try {
+    const evs = json && Array.isArray(json.events) ? json.events : [];
+    const stRank = (e) => { const s = e && e.status && e.status.type && e.status.type.state; return s === "STATUS_FINAL" ? 3 : s === "STATUS_IN_PROGRESS" ? 2 : s === "STATUS_SCHEDULED" ? 1 : 0; };
+    const compOf = (e) => { if (!e) return []; const c = e.competitions && e.competitions[0]; if (c && Array.isArray(c.competitors)) return c.competitors; return Array.isArray(e.competitors) ? e.competitors : []; };
+    let best = null, bestKey = null;
+    for (const e of evs) {
+      if (!e) continue;
+      const n = compOf(e).length;
+      if (!n) continue;
+      const key = [stRank(e), n, Date.parse(e.date) || 0];
+      if (!bestKey || key[0] > bestKey[0] || (key[0] === bestKey[0] && (key[1] > bestKey[1] || (key[1] === bestKey[1] && key[2] > bestKey[2])))) { best = e; bestKey = key; }
+    }
+    if (!best) return [];
+    const cs = compOf(best);
+    const evState = (best.status && best.status.type && best.status.type.state) || "";
+    const evDetail = (best.status && best.status.type && (best.status.type.detail || best.status.type.shortDetail)) || "";
+    const out = [];
+    for (const c of cs) {
+      if (!c) continue;
+      const a = c.athlete || {};
+      const driver = a.displayName || a.shortName || a.fullName || c.displayName || "";
+      if (!driver) continue;
+      const pos = c.order != null ? srcF1Num(c.order) : (c.position != null ? srcF1Num(c.position) : (c.rank != null ? srcF1Num(c.rank) : null));
+      const status = (c.status && (c.status.detail || (c.status.type && c.status.type.detail))) || evDetail || evState || "";
+      out.push({ pos, driver, team: (c.team && (c.team.displayName || c.team.shortDisplayName)) || "", time: status, pts: null, status: evState });
+    }
+    out.sort((x, y) => (x.pos == null ? 999 : x.pos) - (y.pos == null ? 999 : y.pos));
+    return out;
+  } catch { return []; }
+}
+
+async function srcF1FetchJolpicaResults(env, season, round) { // -> {ok, via:"jolpica", reason?, results}; never throws
+  try {
+    const res = await srcF1FetchJson(SRC_F1_JOLPICA_RESULTS(season, round), { timeoutMs: 10000 });
+    if (!res) return { ok: false, via: "jolpica", reason: "fetch_failed", results: [] };
+    if (!res.ok) { await srcF1Guard(env, "jolpica results " + season + "/" + round + " http " + res.status); return { ok: false, via: "jolpica", reason: "http_" + res.status, results: [] }; }
+    const results = srcF1ParseJolpica(res.json);
+    if (!results.length) return { ok: false, via: "jolpica", reason: "empty", results: [] };
+    return { ok: true, via: "jolpica", results };
+  } catch { return { ok: false, via: "jolpica", reason: "fetch_failed", results: [] }; }
+}
+async function srcF1FetchOpenf1Session(env, sessionKey) { // -> session object or null; 401 -> null (live window); never throws
+  try {
+    if (sessionKey == null || sessionKey === "") return null;
+    const res = await srcF1FetchJson(SRC_F1_OPENF1_SESSION(sessionKey), { timeoutMs: 10000 });
+    if (!res || !res.ok || !Array.isArray(res.json) || !res.json.length) return null;
+    return res.json[0] || null;
+  } catch { return null; }
+}
+function srcF1Openf1Window(session) { // session -> {start, end} ms (session ±30 min) or null; pure, never throws
+  try {
+    const s = Date.parse(session && session.date_start), e = Date.parse(session && session.date_end);
+    if (!Number.isFinite(s) || !Number.isFinite(e)) return null;
+    return { start: s - SRC_F1_LIVE_WINDOW_MS, end: e + SRC_F1_LIVE_WINDOW_MS };
+  } catch { return null; }
+}
+async function srcF1FetchOpenf1(env, sessionKey, o = {}) { // -> {ok, via:"openf1", reason?, results}; never throws; 401 == live_window
+  try {
+    const now = o.now || Date.now();
+    const win = o.window || null;
+    if (win && now >= win.start && now <= win.end) return { ok: false, via: "openf1", reason: "live_window", results: [] };
+    if (sessionKey == null || sessionKey === "") return { ok: false, via: "openf1", reason: "no_session_key", results: [] };
+    const res = await srcF1FetchJson(SRC_F1_OPENF1_RESULT(sessionKey), { timeoutMs: 10000 });
+    if (!res) return { ok: false, via: "openf1", reason: "fetch_failed", results: [] };
+    if (res.status === 401) return { ok: false, via: "openf1", reason: "live_window", results: [] };
+    if (!res.ok) { await srcF1Guard(env, "openf1 session_result " + sessionKey + " http " + res.status); return { ok: false, via: "openf1", reason: "http_" + res.status, results: [] }; }
+    const results = srcF1ParseOpenf1(res.json);
+    if (!results.length) return { ok: false, via: "openf1", reason: "empty", results: [] };
+    return { ok: true, via: "openf1", results };
+  } catch { return { ok: false, via: "openf1", reason: "fetch_failed", results: [] }; }
+}
+async function srcF1FetchEspn(env, season, o = {}) { // -> {ok, via:"espn", reason?, results}; never throws; o.date "YYYYMMDD" (default today UTC)
+  try {
+    const dates = o.date || new Date(o.now || Date.now()).toISOString().slice(0, 10).replace(/-/g, "");
+    const res = await srcF1FetchJson(SRC_F1_ESPN_SCOREBOARD(dates), { init: EH, timeoutMs: 8000 });
+    if (!res) return { ok: false, via: "espn", reason: "fetch_failed", results: [] };
+    if (!res.ok) { await srcF1Guard(env, "espn f1 scoreboard " + dates + " http " + res.status); return { ok: false, via: "espn", reason: "http_" + res.status, results: [] }; }
+    const results = srcF1ParseEspn(res.json);
+    if (!results.length) return { ok: false, via: "espn", reason: "empty", results: [] };
+    return { ok: true, via: "espn", results };
+  } catch { return { ok: false, via: "espn", reason: "fetch_failed", results: [] }; }
+}
+
+async function srcF1Results(env, season, round, o = {}) { // failover jolpica -> openf1 -> espn; o: {sessionKey, window, date, now}; never throws
+  try {
+    if (!SRC_F1_ON(env)) return { ok: false, via: "off", results: [] };
+    const reasons = [];
+    const j = await srcF1FetchJolpicaResults(env, season, round);
+    if (j.ok) return j;
+    if (j.reason) reasons.push("jolpica:" + j.reason);
+    if (o.sessionKey != null && o.sessionKey !== "") {
+      const f = await srcF1FetchOpenf1(env, o.sessionKey, o);
+      if (f.ok) return f;
+      if (f.reason) reasons.push("openf1:" + f.reason);
+    }
+    const e = await srcF1FetchEspn(env, season, o);
+    if (e.ok) return e;
+    if (e.reason) reasons.push("espn:" + e.reason);
+    return { ok: false, via: "none", reason: reasons.join(" "), results: [] };
+  } catch { return { ok: false, via: "none", reason: "fetch_failed", results: [] }; }
+}
+async function srcF1Standings(env, season) { // cached-rare: at most 1 fetch/day; 429 serves any cached copy, else rate_limited; never throws
+  try {
+    if (!SRC_F1_ON(env)) return { ok: false, via: "off", standings: [], cached: false };
+    const today = srcF1DayStr(Date.now());
+    let day = null, raw = null;
+    try { day = await env.STATE.get(SRC_F1_STANDINGS_DAY_KEY); } catch {}
+    try { raw = await env.STATE.get(SRC_F1_STANDINGS_KEY); } catch {}
+    let cached = null;
+    try { const v = raw ? JSON.parse(raw) : null; if (Array.isArray(v) && v.length) cached = v; } catch {}
+    if (day === today && cached) return { ok: true, via: "jolpica-standings", standings: cached, cached: true };
+    const res = await srcF1FetchJson(SRC_F1_JOLPICA_STANDINGS(season), { timeoutMs: 10000 });
+    if (res && res.ok) {
+      const standings = srcF1ParseJolpicaStandings(res.json);
+      if (standings.length) {
+        try { await env.STATE.put(SRC_F1_STANDINGS_KEY, JSON.stringify(standings), { expirationTtl: SRC_F1_STANDINGS_TTL }); await env.STATE.put(SRC_F1_STANDINGS_DAY_KEY, today, { expirationTtl: SRC_F1_STANDINGS_TTL }); } catch {}
+        return { ok: true, via: "jolpica-standings", standings, cached: false };
+      }
+      return { ok: false, via: "jolpica-standings", reason: "empty", standings: [], cached: false };
+    }
+    if (res && res.status === 429) {
+      if (cached) {
+        try { await env.STATE.put(SRC_F1_STANDINGS_DAY_KEY, today, { expirationTtl: SRC_F1_STANDINGS_TTL }); } catch {}
+        return { ok: true, via: "jolpica-standings", standings: cached, cached: true, stale: true };
+      }
+      await srcF1Guard(env, "jolpica standings " + season + " http 429, no cache");
+      return { ok: false, via: "jolpica-standings", reason: "rate_limited", standings: [], cached: false };
+    }
+    await srcF1Guard(env, "jolpica standings " + season + " " + (res ? "http " + res.status : "fetch_failed"));
+    return { ok: false, via: "jolpica-standings", reason: res ? "http_" + res.status : "fetch_failed", standings: [], cached: false };
+  } catch { return { ok: false, via: "jolpica-standings", reason: "fetch_failed", standings: [], cached: false }; }
+}
+
+export { srcF1Results, srcF1Standings, srcF1ParseJolpica, srcF1ParseOpenf1, srcF1ParseEspn, SRC_F1_ON };
 async function rankingTick(env, o = {}) { // -> {ok, dup?, posted?, updated, ...}; dry=1 builds without posting; dedupe on ranking:last (official release date)
   const dry = !!o.dry;
   const d = await fifaRankingFetch(env);
