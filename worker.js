@@ -3015,6 +3015,16 @@ async function fmBadgeId(env, name) {
   try { const c = await env.STATE.get("fmid:" + k); if (c) return +c || null; } catch {}
   try {
     const today = ymd(new Date());
+    const rk = teamKey(raw).k;
+    // 2026-11-28 (cards radical fix #2): whole-word prefix fallback — the feed
+    // spells some clubs short ("AS FAR") while FotMob spells them long
+    // ("FAR Rabat"). Reuses fmFindMatch's `pref` rule (either direction,
+    // whole-word boundary) and returns only when the candidate is UNIQUE
+    // across both days, so a Manchester-style ambiguity still returns null
+    // instead of a wrong badge. Collected in the same single pass as the exact
+    // match (no extra bundle fetch); the exact match still wins immediately.
+    const pref = (a, b) => a && b && (a === b || a.startsWith(b + " ") || b.startsWith(a + " "));
+    const prefIds = new Set();
     for (const d of [today, ymdShift(today, -1)]) {
       const j = await fmBundleCached(env, d); if (!j) continue;
       for (const lg of (j.leagues || [])) for (const m of (lg.matches || [])) {
@@ -3032,14 +3042,22 @@ async function fmBadgeId(env, name) {
           // removed. The disambiguated key k is deliberately KEPT for the
           // seed/alias/KV lookups: teamKey("Estudiantes (RC)").k is
           // "estudiantes", whose seed entry is La Plata's 10094.
-          if (t && teamKey(t.name || "").k === teamKey(raw).k && t.id) {
-            const candRc = /\(rc\)|rio cuarto/i.test(t.name || "");
-            if (rc !== candRc) continue;
+          if (!t || !t.id) continue;
+          const candRc = /\(rc\)|rio cuarto/i.test(t.name || "");
+          if (rc !== candRc) continue;
+          const tk = teamKey(t.name || "").k;
+          if (tk === rk) {
             try { await env.STATE.put("fmid:" + k, String(t.id), { expirationTtl: 30 * 86400 }); } catch {}
             return t.id;
           }
+          if (pref(tk, rk)) prefIds.add(t.id);
         }
       }
+    }
+    if (prefIds.size === 1) {
+      const id = [...prefIds][0];
+      try { await env.STATE.put("fmid:" + k, String(id), { expirationTtl: 30 * 86400 }); } catch {}
+      return id;
     }
   } catch {}
   return null;

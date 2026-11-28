@@ -39,6 +39,11 @@ const bundle = { leagues: [
   { id: 1000000002, name: "CAF Confederation Cup", ccode: "CAF", matches: [
     { id: 1000022876, home: { id: 102035, name: "FAR Rabat" }, away: { id: 149599, name: "Durban City" }, status: { started: false, finished: false } },
   ] },
+  { id: 999999999, name: "Test League", ccode: "TST", matches: [
+    { id: 9000011, home: { id: 900001, name: "Newcastle United" }, away: { id: 900005, name: "Somebody" }, status: { started: false, finished: false } },
+    { id: 9000012, home: { id: 900002, name: "Newcastle Town" }, away: { id: 900006, name: "Somebody Else" }, status: { started: false, finished: false } },
+    { id: 9000013, home: { id: 900003, name: "Manchester City" }, away: { id: 900004, name: "Manchester United" }, status: { started: false, finished: false } },
+  ] },
 ] };
 const espnTeams = (lg) => {
   if (lg === "caf.champions") return { sports: [{ leagues: [{ teams: [
@@ -111,6 +116,15 @@ const card2 = { homeEn: "Pyramids", awayEn: "Maghreb As De Fès" };
 await cardCrests(env, card2, "caf.champions");
 checkUrl("card pyramids-mas hcr", card2.hcr, 517894);
 checkUrl("card pyramids-mas acr", card2.acr, 102043);
+
+console.log("== fmBadgeId — prefix fallback (PR #2) ==");
+check("fm as far via prefix", await fmBadgeId(env, "AS FAR"), 102035);
+check("fm far rabat exact still wins", await fmBadgeId(env, "FAR Rabat"), 102035);
+checkUrl("crest as far", await crestFor(env, "AS FAR", "caf.confed"), 102035);
+check("fm newcastle ambiguous -> null", await fmBadgeId(env, "Newcastle"), null);
+check("fm manchester ambiguous -> null", await fmBadgeId(env, "Manchester"), null);
+check("fm newcastle united exact", await fmBadgeId(env, "Newcastle United"), 900001);
+check("fm manchester city exact", await fmBadgeId(env, "Manchester City"), 900003);
 
 console.log(`\ncaf-crests-2026-11-28: ${pass} passed, ${fail} failed`);
 if (fail) process.exit(1);
