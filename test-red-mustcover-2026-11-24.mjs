@@ -13,10 +13,12 @@
 //     player:{ name:"Mohammed Waad" }, isHome:false, homeScore:1, awayScore:1 }
 // Cards carry pre-event homeScore/awayScore; timeStr carries spaces
 // ("45 + 2") — the branch strips whitespace like the goals loop does.
-// isSecondYellow ALWAYS returns false: the payload carries no
-// second-yellow discriminator (cardDescription/cardReason null), so a
-// second-yellow red posts only via the feed path — asserted as documented
-// behaviour in R7, never "detected".
+// isSecondYellow: 2026-11-28 (sports audit G1) the discriminator DOES exist
+// — card:"YellowRed" (Fluminense–Cruzeiro 5103724: Jonathan Jesus 72',
+// second yellow after a 58' first yellow; Samuel Xavier 90' is card:"Red").
+// The old "always false, posts only via the feed path" is superseded:
+// mustCover now posts second-yellow reds too (live branch + FT sweep).
+// R7 below pins the new behaviour.
 //
 // KEY NOTE (probe-verified, spec §5 got this wrong): mcRedKey's team tail
 // is teamKey(credited).k = "al sadd" (WITH a space), NOT "alsadd" —
@@ -133,7 +135,8 @@ const KOUL_RED80 = { type: "Card", card: "Red", time: 80, timeStr: "80", player:
   check("R7 mcRedKey differs for a different minute", mcRedKey(6050103, { ...WAAD_RED, timeStr: "51", time: 51 }, "Al Nassr FC", "Al-Sadd", 0) !== k0, k0);
   check("R7 mcRedKey differs for a different player", mcRedKey(6050103, { ...WAAD_RED, player: { name: "Cristiano Ronaldo" } }, "Al Nassr FC", "Al-Sadd", 0) !== k0, k0);
   check("R7 isRedCard: Red true, Yellow false, Goal false", isRedCard(WAAD_RED) === true && isRedCard({ type: "Card", card: "Yellow" }) === false && isRedCard({ type: "Goal" }) === false, JSON.stringify([isRedCard(WAAD_RED), isRedCard({ type: "Card", card: "Yellow" })]));
-  check("R7 isSecondYellow always false (FotMob carries no second-yellow discriminator — documented behaviour, not a detection failure)", isSecondYellow(WAAD_RED) === false, String(isSecondYellow(WAAD_RED)));
+  check("R7 isSecondYellow: YellowRed true, Red false, Yellow false", isSecondYellow({ type: "Card", card: "YellowRed" }) === true && isSecondYellow(WAAD_RED) === false && isSecondYellow({ type: "Card", card: "Yellow" }) === false, JSON.stringify([isSecondYellow({ type: "Card", card: "YellowRed" }), isSecondYellow(WAAD_RED)])); // 2026-11-28 (sports audit G1): the discriminator exists — card:"YellowRed" (Jesus 72', Fluminense–Cruzeiro 5103724). The old "always false" pin is superseded.
+  check("R7 isRedCard: YellowRed true (second yellow IS a dismissal)", isRedCard({ type: "Card", card: "YellowRed" }) === true, String(isRedCard({ type: "Card", card: "YellowRed" }))); // 2026-11-28 (sports audit G1): the old Red-only filter blinded mustCover to second yellows — both branches (live + FT sweep) now see them.
 }
 
 // ---------- R8: ESPN-style minute parses ----------

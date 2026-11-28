@@ -8059,11 +8059,11 @@ function mcGoalKey(fmId, g, home, away, idx) { // position-independent: same goa
   }
   return `mcgoal:${fmId}:${min}:${tk || "?"}:${pk}`;
 }
-function isRedCard(x) { // 2026-11-24 (Waad 45+2'): FotMob Card discriminator, confirmed against the live matchDetails payload for match 6050103 (type:"Card", card:"Red"). A second yellow has NO discriminator in the payload (no secondYellow flag, cardDescription/reason null) — isSecondYellow below returns false (unknown), so a second-yellow red posts only via the feed path, never via mustCover.
-  return !!(x && x.type === "Card" && x.card === "Red");
+function isRedCard(x) { // 2026-11-24 (Waad 45+2'): FotMob Card discriminator, confirmed against the live matchDetails payload for match 6050103 (type:"Card", card:"Red"). 2026-11-28 (sports audit G1, Fluminense–Cruzeiro 5103724): a second yellow IS discriminated after all — card:"YellowRed" (Jonathan Jesus 72', first yellow 58'; the straight red in the same match, Samuel Xavier 90', is card:"Red"). The old Red-only filter made mustCover's live red branch AND the FT missed-red sweep blind to every second-yellow dismissal, so a missed feed post meant no post at all. Both Card values are dismissals; a plain Yellow never matches.
+  return !!(x && x.type === "Card" && (x.card === "Red" || x.card === "YellowRed"));
 }
-function isSecondYellow(r) { // 2026-11-24: FotMob carries no second-yellow discriminator — always false (unknown). Kept as a function so a future payload field can flip it without touching the call sites.
-  return false;
+function isSecondYellow(r) { // 2026-11-28 (sports audit G1): the discriminator DOES exist — card:"YellowRed" (Fluminense–Cruzeiro 5103724, Jesus 72'). The old always-false was written 2026-11-24 on a straight-red-only payload (cardDescription/cardReason null); it is now the caption switch in mustCover's red loop ("Second Yellow (off)" raw, reason "إنذار ثانٍ" via toArabic).
+  return !!(r && r.card === "YellowRed");
 }
 function mcRedKey(fmId, r, home, away, idx) { // mirror of mcGoalKey: minute + credited team + player (initial+surname); unnamed -> pre-red score, else index
   const min = String(r.timeStr ?? r.time ?? "?").replace(/['\s]/g, "");
@@ -8593,7 +8593,7 @@ async function mustCoverTick(env, dry = false) {
           const rplayer = (r.player && r.player.name) || "";
           if (!rplayer) continue; // v81: nameless card is noise, the named rendering follows
           const rcredited = r.isHome ? home : away;
-          const secondYellow = isSecondYellow(r); // always false today: FotMob carries no second-yellow discriminator
+          const secondYellow = isSecondYellow(r); // 2026-11-28 (sports audit G1): true for card:"YellowRed" — the second-yellow discriminator FotMob does carry (Jesus 72', Fluminense–Cruzeiro 5103724)
           const rraw = secondYellow ? `🟥 Second Yellow (off) ${rmin}' — ${rplayer} (${rcredited}). ${home} ${hs}–${as} ${away}. ${lgEn}` : `🟥 Red Card ${rmin}' — ${rplayer} (${rcredited}). ${home} ${hs}–${as} ${away}. ${lgEn}`;
           const rar = toArabic(rraw, "mustcover", { isFinal, isPlayoff });
           const rcard = CARD;
