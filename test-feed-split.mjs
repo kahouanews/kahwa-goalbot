@@ -400,7 +400,7 @@ const okJob = async () => ({ ok: true, status: 200, json: async () => ({ ok: tru
 import { readFileSync } from "node:fs";
 {
   const src = readFileSync(new URL("./worker.js", import.meta.url), "utf-8");
-  const chainLine = src.split("\n").find((l) => l.includes("kickoffTick(env)") && l.includes("mustCoverTick(env)") && l.includes("storyDrain(env)"));
+  const chainLine = src.split("\n").find((l) => l.includes("kickoffTick(env, false, tickToken)") && l.includes("mustCoverTick(env)") && l.includes("storyDrain(env)")); // 2026-11-28 (tick_overlap PR 1): chain now passes the owner token to kickoffTick for renewal (a)
   check("stage2: per-minute chain line exists", typeof chainLine === "string" && chainLine.length > 0);
   check("stage2: chain routes the feed step through feedSplitTick", typeof chainLine === "string" && chainLine.includes(".then(() => feedSplitTick(env)"), chainLine ? chainLine.slice(0, 200) : "no chain line");
   check("stage2: chain does NOT call run(env) directly as the feed step", typeof chainLine === "string" && !chainLine.includes(".then(() => run(env)"), chainLine ? chainLine.slice(0, 200) : "no chain line");
