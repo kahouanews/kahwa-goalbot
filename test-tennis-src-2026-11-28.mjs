@@ -1,15 +1,19 @@
 // test-tennis-src-2026-11-28.mjs — Tennis sources leg (Phase 2, 2026-11-28).
-// LiveScore PRIMARY -> 365Scores ALT1 -> ESPN ATP ALT2, flag SRC_TENNIS OFF by default.
+// LiveScore PRIMARY -> 365Scores ALT1 -> ESPN ATP ALT2, flag SRC_TENNIS
+// DEFAULT ON since activation (2026-11-28): UNSET/null/empty = ON, only
+// an explicit "0" or "false" = OFF. tennisTick(env) activation tick.
 // Harness: mocked globalThis.fetch + in-memory env.STATE (Yanga-test shape).
-// NOTE: verify/ls_tennis_live.json is a 3-byte "404" stub, so the LiveScore
-// payloads below are shaped from the round-2 live proof instead — Stages
-// array, first stage "Davis Cup", event Eid 1923429 (Norrie v Jodar).
+// NOTE: the LiveScore payloads below are shaped from the round-2 live proof
+// instead — Stages array, first stage "Davis Cup", event Eid 1923429
+// (Norrie v Jodar). Section (12) re-verifies the parser against the REAL
+// live payload saved at activation (ls_tennis_20261128.json, next to this file).
 // Run: node test-tennis-src-2026-11-28.mjs (exit 1 on any FAIL)
 import {
   srcTennisDay, srcTnParseLiveScore, srcTnParse365, srcTnParseEspn,
   srcTnFetchLiveScore, srcTnFetch365, srcTnFetchEspn, SRC_TENNIS_ON,
-  guardFlush, subReset,
+  tennisTick, guardFlush, subReset,
 } from "./worker.js";
+import { readFileSync } from "node:fs";
 
 let pass = 0, fail = 0;
 const ok = (name, cond, extra = "") => { if (cond) { pass++; console.log("PASS —", name); } else { fail++; console.log("FAIL —", name, extra); } };
@@ -134,10 +138,11 @@ const setup = (m) => { modes = { ...m }; calls = { ls: 0, s365: 0, espn: 0 }; su
 }
 
 // ---------- (5) flag OFF short-circuit — no fetch at all ----------
+// Activation (2026-11-28): UNSET/null/empty = ON; only "0"/"false" = OFF.
 {
   setup({ ls: "ok", s365: "ok", espn: "ok" });
   const env = fakeEnv(false);
-  ok("FLAG-1 SRC_TENNIS_ON is false when unset/0", SRC_TENNIS_ON(env) === false && SRC_TENNIS_ON({}) === false);
+  ok("FLAG-1 SRC_TENNIS_ON is false for \"0\" and \"false\", true when unset/null/empty/\"1\"", SRC_TENNIS_ON(env) === false && SRC_TENNIS_ON({ SRC_TENNIS: "false" }) === false && SRC_TENNIS_ON({}) === true && SRC_TENNIS_ON({ SRC_TENNIS: null }) === true && SRC_TENNIS_ON({ SRC_TENNIS: "" }) === true && SRC_TENNIS_ON({ SRC_TENNIS: "1" }) === true);
   const out = await srcTennisDay(env, "20261128");
   ok("FLAG-2 off returns { ok:false, via:'off', matches:[] }", out.ok === false && out.via === "off" && Array.isArray(out.matches) && out.matches.length === 0, JSON.stringify(out));
   ok("FLAG-3 off makes zero fetches", calls.ls === 0 && calls.s365 === 0 && calls.espn === 0, JSON.stringify(calls));
@@ -224,6 +229,63 @@ const setup = (m) => { modes = { ...m }; calls = { ls: 0, s365: 0, espn: 0 }; su
   ok("FETCH-2 srcTnFetchEspn returns 2 parsed matches (postponed dropped)", Array.isArray(b) && b.length === 2, JSON.stringify(b?.length));
   const bad = await srcTnFetchLiveScore(env, "");
   ok("FETCH-3 empty day string returns null, never throws", bad === null);
+}
+
+// ---------- (12) activation: flag default ON, tennisTick, live payload ----------
+// ACT-1: UNSET flag -> leg fetches (default ON since activation).
+{
+  setup({ ls: "ok", s365: "ok", espn: "ok" });
+  const env = fakeEnv(true); delete env.SRC_TENNIS;
+  const out = await srcTennisDay(env, "20261128");
+  ok("ACT-1 unset flag -> default ON, via livescore, 3 matches", out.ok === true && out.via === "livescore" && out.matches.length === 3, JSON.stringify(out.via) + " " + out.matches.length);
+  ok("ACT-2 unset flag actually fetched (ls called once)", calls.ls === 1, JSON.stringify(calls));
+}
+// ACT-3: explicit "false" -> off, zero fetches (same as "0").
+{
+  setup({ ls: "ok", s365: "ok", espn: "ok" });
+  const env = fakeEnv(true); env.SRC_TENNIS = "false";
+  const out = await srcTennisDay(env, "20261128");
+  ok("ACT-3 flag \"false\" -> off, zero fetches", out.ok === false && out.via === "off" && calls.ls === 0 && calls.s365 === 0 && calls.espn === 0, JSON.stringify(out) + " " + JSON.stringify(calls));
+}
+// ACT-4: tennisTick happy path -> summary + src_tn_tick guard line.
+{
+  setup({ ls: "ok", s365: "ok", espn: "ok" });
+  const env = fakeEnv(true);
+  const out = await tennisTick(env);
+  ok("ACT-4 tennisTick returns { ok:true, via:'livescore', matches:3, live:1, finished:1 }", out.ok === true && out.via === "livescore" && out.matches === 3 && out.live === 1 && out.finished === 1, JSON.stringify(out));
+  const lines = await guardLines(env);
+  ok("ACT-5 tennisTick guard-logs src_tn_tick with via + counts", lines.some((l) => l.what === "src_tn_tick" && l.text.includes("via=livescore") && l.text.includes("matches=3") && l.text.includes("live=1") && l.text.includes("finished=1")), JSON.stringify(lines.map((l) => l.what + ":" + l.text)));
+}
+// ACT-6: tennisTick with flag off -> ok:false via 'off', zero fetches, still guard-logged.
+{
+  setup({ ls: "ok", s365: "ok", espn: "ok" });
+  const env = fakeEnv(false);
+  const out = await tennisTick(env);
+  ok("ACT-6 tennisTick flag off -> { ok:false, via:'off', matches:0 }, zero fetches", out.ok === false && out.via === "off" && out.matches === 0 && calls.ls === 0 && calls.s365 === 0 && calls.espn === 0, JSON.stringify(out) + " " + JSON.stringify(calls));
+  const lines = await guardLines(env);
+  ok("ACT-7 tennisTick flag off still guard-logs src_tn_tick", lines.some((l) => l.what === "src_tn_tick" && l.text.includes("via=off")), JSON.stringify(lines.map((l) => l.what)));
+}
+// ACT-8: tennisTick never throws when all legs are down -> ok:false summary.
+{
+  setup({ ls: "throw", s365: "500", espn: "throw" });
+  const env = fakeEnv(true);
+  let threw = false, out = null;
+  try { out = await tennisTick(env); } catch { threw = true; }
+  ok("ACT-8 tennisTick all legs down never throws, { ok:false, via:'none', matches:0 }", !threw && out && out.ok === false && out.via === "none" && out.matches === 0, JSON.stringify(out));
+  const lines = await guardLines(env);
+  ok("ACT-9 tennisTick all-down still guard-logs src_tn_tick", lines.some((l) => l.what === "src_tn_tick" && l.text.includes("via=none")), JSON.stringify(lines.map((l) => l.what)));
+}
+// ACT-10: srcTnParseLiveScore against the REAL live payload saved at
+// activation (ls_tennis_20261128.json — HTTP 200, 13,953 B, 28 Nov 2026).
+{
+  const live = JSON.parse(readFileSync(new URL("./ls_tennis_20261128.json", import.meta.url), "utf8"));
+  const m = srcTnParseLiveScore(live);
+  ok("ACT-10 live payload parses 28 matches across 9 stages", m.length === 28, JSON.stringify(m.length));
+  const norrie = m.find((x) => x.id === "1923429");
+  ok("ACT-11 live Norrie v Jodar FT 0-2 parsed (Davis Cup Play-offs)", !!norrie && norrie.home === "Cameron Norrie" && norrie.away === "Rafael Jodar" && norrie.st === "post" && norrie.sets[0] === 0 && norrie.sets[1] === 2 && norrie.ko === "2026-11-28T11:20:00.000Z", JSON.stringify(norrie));
+  const post = m.filter((x) => x.st === "post").length, pre = m.filter((x) => x.st === "pre").length;
+  ok("ACT-12 live status split: 19 finished (FT), 6 scheduled (NS)", post === 19 && pre === 6, `post=${post} pre=${pre}`);
+  ok("ACT-13 every live match has home/away names and a sets pair", m.every((x) => x.home && x.away && Array.isArray(x.sets) && x.sets.length === 2), JSON.stringify(m.filter((x) => !x.home || !x.away).length));
 }
 
 console.log(`\ntennis-src: ${pass} passed, ${fail} failed`);

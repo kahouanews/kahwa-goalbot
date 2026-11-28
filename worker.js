@@ -4344,27 +4344,38 @@ function totwCardUrl(card) { // card: {xi:[{name,team,slot,rating}], round}
 // Phase 1 verdicts (WORKER-ORIGIN-PROOF-2026-11-28.md §6): all three READY from
 // Worker egress. ESPN MUST use site.api.espn.com + EH — the web host 403s from
 // Worker egress (proof §2). ALT2 is main tour only; no Davis Cup (round-2 doc).
-// Flag SRC_TENNIS, default OFF. Entry srcTennisDay(env, day) ->
+// Flag SRC_TENNIS, default ON (activation 2026-11-28, Momo "فعل كل شي").
+// UNSET/null/empty means ON; only an explicit "0" or "false" means OFF.
+// No new Worker variable is added (64-var cap headroom preserved) — the
+// flip is done in code, not in settings, so no settings PATCH can drop
+// bindings. Entry srcTennisDay(env, day) ->
 // { ok, via: "livescore"|"365scores"|"espn"|"none"|"off", matches: [...] }.
 // Normalized match: { id, home, away, sets, st, ko } — sets = [homeSetsWon,
 // awaySetsWon] (nulls when unknown), st = "pre"|"in"|"post"|"postponed"|
 // "cancelled"|"", ko = ISO string or "". Nothing here throws: a failed leg
 // returns null and the entry fails over to the next leg. KV cache TTL 300
-// per leg+day. Fixture note: verify/ls_tennis_live.json is a 3-byte "404"
-// stub (no real payload was saved), so the LiveScore parser is shaped from
-// the round-2 live proof instead — Stages array, first stage "Davis Cup",
-// event Eid 1923429 (Norrie v Jodar) — and written defensively for field
-// variants; re-verify against a live payload at activation.
-const SRC_TENNIS_ON = (env) => FLAG_ON(env.SRC_TENNIS);
+// per leg+day.
+// LiveScore parser re-verified at activation (2026-11-28) against the
+// live payload verify/ls_tennis_20261128.json (HTTP 200, 13,953 B, 9
+// stages, 28 events): Stages[].Events[] shape confirmed, Eid 1923429
+// Norrie v Jodar FT 0-2 parses to { id:"1923429", home:"Cameron Norrie",
+// away:"Rafael Jodar", sets:[0,2], st:"post", ko:"2026-11-28T11:20:00.000Z" }.
+// Note the live Eps values include "Int." and "Ret." (lowercased by
+// srcTnLsStatus to "int."/"ret.") and Tr1/Tr2 arrive as numbers; doubles
+// carry two names in T1/T2 and the parser takes the first.
+const SRC_TENNIS_ON = (env) => { const v = env?.SRC_TENNIS; if (v == null || String(v).trim() === "") return true; const s = String(v).toLowerCase(); return s !== "0" && s !== "false"; };
 const SRC_TENNIS_TTL = 300;
 const SRC_TENNIS_LS_URL = (day) => `https://prod-public-api.livescore.com/v1/api/app/date/tennis/${day}/0?MD=1`;
 const SRC_TENNIS_365_URL = "https://webws.365scores.com/web/games/current/?appTypeId=5&langId=27&sports=3";
 const SRC_TENNIS_ESPN_URL = (day) => `https://site.api.espn.com/apis/site/v2/sports/tennis/atp/scoreboard?dates=${day}`;
 function srcTnNum(v) { if (v == null || v === "") return null; const n = Number(v); return Number.isFinite(n) && n >= 0 ? Math.trunc(n) : null; } // 365Scores uses -1 for "no score yet"
-function srcTnIso(v) { // epoch s/ms, YYYYMMDDHHMMSS, or ISO -> ISO string; "" when unusable; never throws
+function srcTnIso(v) { // epoch s/ms, YYYYMMDDHHMMSS (string OR 14-digit number — the live LiveScore payload sends Esd as a bare number, 20261128112000), or ISO -> ISO string; "" when unusable; never throws
   try {
     if (v == null || v === "") return "";
-    if (typeof v === "number") { const ms = v > 1e12 ? v : v > 1e9 ? v * 1000 : v; const d = new Date(ms); return Number.isNaN(d.getTime()) ? "" : d.toISOString(); }
+    if (typeof v === "number") {
+      if (Number.isInteger(v) && /^\d{14}$/.test(String(v))) { const s = String(v); const t = Date.parse(`${s.slice(0, 4)}-${s.slice(4, 6)}-${s.slice(6, 8)}T${s.slice(8, 10)}:${s.slice(10, 12)}:${s.slice(12, 14)}Z`); return Number.isNaN(t) ? "" : new Date(t).toISOString(); }
+      const ms = v > 1e12 ? v : v > 1e9 ? v * 1000 : v; const d = new Date(ms); return Number.isNaN(d.getTime()) ? "" : d.toISOString();
+    }
     const s = String(v).trim(); if (!s) return "";
     if (/^\d{14}$/.test(s)) { const t = Date.parse(`${s.slice(0, 4)}-${s.slice(4, 6)}-${s.slice(6, 8)}T${s.slice(8, 10)}:${s.slice(10, 12)}:${s.slice(12, 14)}Z`); return Number.isNaN(t) ? "" : new Date(t).toISOString(); }
     const t = Date.parse(s); return Number.isNaN(t) ? "" : new Date(t).toISOString();
@@ -4487,7 +4498,19 @@ async function srcTennisDay(env, day) { // PRIMARY -> ALT1 -> ALT2; never throws
   if (Array.isArray(m)) return { ok: true, via: "espn", matches: m };
   return { ok: false, via: "none", matches: [] };
 }
-export { srcTennisDay, srcTnParseLiveScore, srcTnParse365, srcTnParseEspn, srcTnFetchLiveScore, srcTnFetch365, srcTnFetchEspn, SRC_TENNIS_ON };
+async function tennisTick(env) { // activation tick (2026-11-28): today's day via srcTennisDay; one summary guard line; never throws; no posts, no claims, no KV writes beyond the leg's own caches. NOT wired into scheduled() or the per-minute chain yet — the coordinator wires the chain in a separate final PR.
+  try {
+    const day = ymd(new Date());
+    const r = await srcTennisDay(env, day);
+    const matches = Array.isArray(r?.matches) ? r.matches : [];
+    const live = matches.filter((m) => m?.st === "in").length;
+    const finished = matches.filter((m) => m?.st === "post").length;
+    const out = { ok: !!r?.ok, via: r?.via || "none", matches: matches.length, live, finished };
+    try { await guardLog(env, "src_tn_tick", `tennis tick ${day} via=${out.via} matches=${out.matches} live=${live} finished=${finished}`, ["src", "tennis"]); } catch {}
+    return out;
+  } catch { return { ok: false, via: "none", matches: 0, live: 0, finished: 0 }; }
+}
+export { srcTennisDay, srcTnParseLiveScore, srcTnParse365, srcTnParseEspn, srcTnFetchLiveScore, srcTnFetch365, srcTnFetchEspn, SRC_TENNIS_ON, tennisTick };
 async function awardsTick(env, o = {}) {
   const dry = !!o.dry;
   const out = { ok: true, dry };
