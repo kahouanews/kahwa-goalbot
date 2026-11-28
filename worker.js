@@ -3752,7 +3752,9 @@ async function rankingSeed(env) { // one-time deploy step: mark the current offi
   return { ok: true, seeded: d.updated.iso };
 }
 // ---- F1 sources (wiring Phase 2, 2026-11-28) ----
-// Brand-new sport; no existing function is touched. Flag SRC_F1, default OFF.
+// Brand-new sport; no existing function is touched. Flag SRC_F1, default ON
+// (activation 2026-11-28: unset/null = ON, only explicit "0"/"false" = OFF;
+// no new Worker variable — the 64-var cap headroom is preserved).
 // Failover: Jolpica results -> OpenF1 -> ESPN F1 scoreboard.
 //   PRIMARY Jolpica results (api.jolpi.ca/ergast/f1/{season}/{round}/results.json):
 //     200 proven from Worker egress (Phase 1). Results land HOURS after the
@@ -3780,7 +3782,7 @@ async function rankingSeed(env) { // one-time deploy step: mark the current offi
 //     egress, 31,167 B); confirm against a live payload on first activation.
 // Every fetch function NEVER throws (try/catch -> null/[]/reason object).
 // Parsers are pure and never throw. SUB_N++ once per fetch (budget SUB_LIM 45).
-const SRC_F1_ON = (env) => FLAG_ON(env.SRC_F1);
+const SRC_F1_ON = (env) => { const v = env ? env.SRC_F1 : undefined; if (v == null || v === "") return true; const s = String(v).toLowerCase(); return s !== "0" && s !== "false"; }; // activation 2026-11-28: UNSET/null = ON; only explicit "0"/"false" = OFF (no new Worker var)
 const SRC_F1_JOLPICA_RESULTS = (season, round) => "https://api.jolpi.ca/ergast/f1/" + season + "/" + round + "/results.json";
 const SRC_F1_JOLPICA_STANDINGS = (season) => "https://api.jolpi.ca/ergast/f1/" + season + "/driverStandings.json";
 const SRC_F1_OPENF1_RESULT = (key) => "https://api.openf1.org/v1/session_result?session_key=" + key;
@@ -3788,6 +3790,7 @@ const SRC_F1_OPENF1_SESSION = (key) => "https://api.openf1.org/v1/sessions?sessi
 const SRC_F1_ESPN_SCOREBOARD = (dates) => "https://site.api.espn.com/apis/site/v2/sports/racing/f1/scoreboard?dates=" + dates;
 const SRC_F1_STANDINGS_KEY = "src:f1:standings";
 const SRC_F1_STANDINGS_DAY_KEY = "src:f1:standings:day";
+const SRC_F1_CURRENT_ROUND_KEY = "src:f1:current-round"; // optional KV override for the current round (set by the coordinator); f1Tick READS it, never writes it
 const SRC_F1_STANDINGS_TTL = 86400; // 24h
 const SRC_F1_LIVE_WINDOW_MS = 30 * 60000; // 30 min before start -> 30 min after end
 
@@ -3996,7 +3999,22 @@ async function srcF1Standings(env, season) { // cached-rare: at most 1 fetch/day
   } catch { return { ok: false, via: "jolpica-standings", reason: "fetch_failed", standings: [], cached: false }; }
 }
 
-export { srcF1Results, srcF1Standings, srcF1ParseJolpica, srcF1ParseOpenf1, srcF1ParseEspn, SRC_F1_ON };
+async function f1Tick(env, o = {}) { // activation tick (2026-11-28): results + standings, one guardLog summary; never throws; NO posts, no KV writes beyond the leg's own caches; NOT wired into scheduled() — the coordinator wires the chain in a separate PR
+  try {
+    const now = o.now || Date.now();
+    const season = String(o.season || new Date(now).getUTCFullYear());
+    let round = o.round != null && o.round !== "" ? String(o.round) : null;
+    if (!round) { try { const kv = await env.STATE.get(SRC_F1_CURRENT_ROUND_KEY); if (kv) round = String(kv).trim() || null; } catch {} }
+    if (!round) round = "22"; // fallback: 2026 Qatar GP, verified LIVE vs the Jolpica 2026 schedule 28 Nov 2026 (Las Vegas r21, Qatar r22, Abu Dhabi r23); advance via o.round or the KV key when the round moves
+    const res = await srcF1Results(env, season, round, o);
+    const st = await srcF1Standings(env, season);
+    const summary = { ok: !!(res.ok || st.ok), season, round, via: res.via || "none", results: Array.isArray(res.results) ? res.results.length : 0, standings: Array.isArray(st.standings) ? st.standings.length : 0, standingsCached: !!st.cached, standingsVia: st.via || "", reason: res.ok ? "" : (res.reason || st.reason || "") };
+    try { await guardLog(env, "src_f1_tick", "f1 " + season + "/r" + round + " via=" + summary.via + " results=" + summary.results + " standings=" + summary.standings + (summary.standingsCached ? " cached" : "") + (summary.reason ? " reason=" + summary.reason : ""), ["src", "f1"]); } catch {}
+    return summary;
+  } catch { return { ok: false, season: String((o && o.season) || ""), round: String((o && o.round) || ""), via: "none", results: 0, standings: 0, standingsCached: false, standingsVia: "", reason: "tick_failed" }; }
+}
+
+export { srcF1Results, srcF1Standings, srcF1ParseJolpica, srcF1ParseOpenf1, srcF1ParseEspn, SRC_F1_ON, f1Tick };
 async function rankingTick(env, o = {}) { // -> {ok, dup?, posted?, updated, ...}; dry=1 builds without posting; dedupe on ranking:last (official release date)
   const dry = !!o.dry;
   const d = await fifaRankingFetch(env);

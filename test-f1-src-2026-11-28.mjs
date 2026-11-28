@@ -1,5 +1,7 @@
-// test-f1-src-2026-11-28.mjs — F1 sources leg (wiring Phase 2, 2026-11-28).
-// Failover jolpica -> openf1 -> espn; standings cached-rare; flag SRC_F1 OFF by default.
+// test-f1-src-2026-11-28.mjs — F1 sources leg (wiring Phase 2, 2026-11-28;
+// activation 2026-11-28: flag SRC_F1 ON by default — unset/null = ON, only
+// explicit "0"/"false" = OFF; adds f1Tick + live-payload verification).
+// Failover jolpica -> openf1 -> espn; standings cached-rare; flag SRC_F1 ON by default.
 // Harness pattern: test-yanga-mca-truth-hold-2026-11-28.mjs (import from
 // ./worker.js, PASS/FAIL counting, exit 1 on any FAIL, mocked globalThis.fetch
 // + in-memory env.STATE). Inline payloads are shaped from the ../verify fixtures
@@ -8,8 +10,9 @@
 // Run: node test-f1-src-2026-11-28.mjs (exit 1 on any FAIL)
 import {
   srcF1Results, srcF1Standings, srcF1ParseJolpica, srcF1ParseOpenf1, srcF1ParseEspn,
-  SRC_F1_ON, subReset, subCount, guardFlush,
+  SRC_F1_ON, f1Tick, subReset, subCount, guardFlush,
 } from "./worker.js";
+import { readFileSync, existsSync } from "node:fs";
 
 let pass = 0, fail = 0;
 const ok = (name, cond, extra = "") => { if (cond) { pass++; console.log("PASS —", name); } else { fail++; console.log("FAIL —", name, extra); } };
@@ -106,8 +109,8 @@ async function guardLines(env) {
 const todayStr = () => new Date().toISOString().slice(0, 10);
 const resetMock = () => { mock.jolpicaResults = "ok"; mock.jolpicaStandings = "ok"; mock.openf1 = "ok"; mock.espn = "ok"; mock.calls = []; };
 
-// ---------- (0) flag ----------
-ok("F0 SRC_F1_ON: '1' on, unset/'0' off", SRC_F1_ON({ SRC_F1: "1" }) === true && SRC_F1_ON({}) === false && SRC_F1_ON({ SRC_F1: "0" }) === false);
+// ---------- (0) flag — ACTIVATION: unset/null/"" = ON, only "0"/"false" = OFF ----------
+ok("F0 SRC_F1_ON: unset/null/''/'1'/'true' on, '0'/'false' off", SRC_F1_ON({}) === true && SRC_F1_ON({ SRC_F1: undefined }) === true && SRC_F1_ON({ SRC_F1: null }) === true && SRC_F1_ON({ SRC_F1: "" }) === true && SRC_F1_ON({ SRC_F1: "1" }) === true && SRC_F1_ON({ SRC_F1: "true" }) === true && SRC_F1_ON({ SRC_F1: "0" }) === false && SRC_F1_ON({ SRC_F1: "false" }) === false && SRC_F1_ON({ SRC_F1: "FALSE" }) === false);
 
 // ---------- (1) Jolpica results parse (Vegas shape, P1 Verstappen) ----------
 {
@@ -229,6 +232,114 @@ ok("F0 SRC_F1_ON: '1' on, unset/'0' off", SRC_F1_ON({ SRC_F1: "1" }) === true &&
   const env = fakeEnv();
   const a = await srcF1Standings(env, "2026");
   ok("S8 standings fetch throw -> ok false, fetch_failed, no throw", a.ok === false && a.reason === "fetch_failed", JSON.stringify(a));
+}
+
+async function allGuardLines(env) { // every flushed guard:log line (all puts, not just the last flush)
+  await guardFlush(env);
+  return env.captured.filter(([k]) => k === "guard:log").flatMap(([, v]) => { try { return JSON.parse(v); } catch { return []; } });
+}
+
+// ---------- (9) activation flag — unset fetches, "false" is off ----------
+{
+  resetMock(); subReset(0);
+  const env = fakeEnv(); delete env.SRC_F1;
+  const a = await srcF1Results(env, "2026", "21", { sessionKey: 9854 });
+  ok("A1 flag UNSET -> results fetch (activation default ON)", a.ok === true && a.via === "jolpica" && mock.calls.length === 1, JSON.stringify(a).slice(0, 150) + " calls=" + mock.calls.length);
+}
+{
+  resetMock();
+  const env = fakeEnv(); delete env.SRC_F1;
+  const b = await srcF1Standings(env, "2026");
+  ok("A2 flag UNSET -> standings fetch (activation default ON)", b.ok === true && b.via === "jolpica-standings" && b.cached === false, JSON.stringify(b).slice(0, 150));
+}
+{
+  resetMock(); subReset(0);
+  const env = fakeEnv(); env.SRC_F1 = "false";
+  const a = await srcF1Results(env, "2026", "21", {});
+  ok("A3 flag 'false' -> off, zero fetches", a.ok === false && a.via === "off" && mock.calls.length === 0 && subCount() === 0, JSON.stringify(a));
+}
+
+// ---------- (10) f1Tick ----------
+{
+  resetMock();
+  const env = fakeEnv();
+  const s = await f1Tick(env, { season: "2026", round: "21", sessionKey: 9854 });
+  ok("T1 f1Tick summary: ok, season/round, via jolpica, results 4, standings 2", s.ok === true && s.season === "2026" && s.round === "21" && s.via === "jolpica" && s.results === 4 && s.standings === 2 && s.standingsCached === false, JSON.stringify(s));
+  const lines = await allGuardLines(env);
+  ok("T2 f1Tick guard-logs src_f1_tick (via=jolpica, results=4)", lines.some((l) => l.what === "src_f1_tick" && /via=jolpica/.test(l.text || "") && /results=4/.test(l.text || "")), JSON.stringify(lines.map((l) => l.what)));
+}
+{
+  resetMock(); mock.jolpicaResults = "404"; mock.openf1 = "401"; mock.jolpicaStandings = "500";
+  const env = fakeEnv();
+  const s = await f1Tick(env, { season: "2026", round: "22", sessionKey: 11424, date: "20261129" });
+  ok("T3 f1Tick ESPN failover: via espn, results 3 (mock payload)", s.ok === true && s.via === "espn" && s.results === 3, JSON.stringify(s));
+}
+{
+  resetMock(); mock.jolpicaResults = "404"; mock.espn = "500"; mock.jolpicaStandings = "500";
+  const env = fakeEnv();
+  const s = await f1Tick(env, { season: "2026", round: "22" });
+  ok("T4 f1Tick all legs down -> ok false, 0/0, no throw", s.ok === false && s.via === "none" && s.results === 0 && s.standings === 0 && /jolpica/.test(s.reason || ""), JSON.stringify(s));
+  const lines = await allGuardLines(env);
+  ok("T5 f1Tick all-down still guard-logs src_f1_tick", lines.some((l) => l.what === "src_f1_tick"), JSON.stringify(lines.map((l) => l.what)));
+}
+{
+  resetMock(); mock.jolpicaResults = "throw"; mock.openf1 = "throw"; mock.espn = "500"; mock.jolpicaStandings = "throw";
+  const env = fakeEnv();
+  let threw = false, s = null;
+  try { s = await f1Tick(env, { season: "2026", round: "22" }); } catch { threw = true; }
+  ok("T6 f1Tick never throws when every fetch throws", threw === false && s && s.ok === false && s.results === 0 && s.standings === 0, JSON.stringify(s));
+}
+{
+  resetMock(); subReset(0);
+  const env = fakeEnv(); env.SRC_F1 = "0";
+  const s = await f1Tick(env, { season: "2026", round: "22" });
+  ok("T7 f1Tick flag '0' -> via off, 0/0, zero fetches", s.ok === false && s.via === "off" && s.results === 0 && s.standings === 0 && mock.calls.length === 0 && subCount() === 0, JSON.stringify(s) + " calls=" + mock.calls.length);
+}
+
+// ---------- (11) round derivation: o.round > KV src:f1:current-round > fallback 22 ----------
+{
+  resetMock();
+  const env = fakeEnv();
+  const s = await f1Tick(env, { season: "2026" }); // no round, no KV -> fallback 22
+  ok("D1 f1Tick no round + no KV -> fallback round 22 (Qatar, Jolpica-verified)", s.round === "22" && mock.calls.some((u) => u.includes("/2026/22/results.json")), JSON.stringify(s) + " " + mock.calls.join("|"));
+}
+{
+  resetMock();
+  const env = fakeEnv({ "src:f1:current-round": "23" });
+  const s = await f1Tick(env, { season: "2026" });
+  ok("D2 f1Tick KV src:f1:current-round wins over fallback", s.round === "23" && mock.calls.some((u) => u.includes("/2026/23/results.json")), JSON.stringify(s) + " " + mock.calls.join("|"));
+}
+{
+  resetMock();
+  const env = fakeEnv({ "src:f1:current-round": "23" });
+  const s = await f1Tick(env, { season: "2026", round: "21" });
+  ok("D3 f1Tick explicit o.round wins over KV", s.round === "21" && mock.calls.some((u) => u.includes("/2026/21/results.json")), JSON.stringify(s) + " " + mock.calls.join("|"));
+}
+{
+  resetMock();
+  const env = fakeEnv();
+  const s = await f1Tick(env, { round: "21" });
+  ok("D4 f1Tick season defaults to current UTC year", s.season === String(new Date().getUTCFullYear()), JSON.stringify(s));
+}
+
+// ---------- (12) srcF1ParseEspn against the LIVE ESPN payload (verify/espn_f1_20261128.json) ----------
+{
+  const candidates = [
+    new URL("./espn_f1_20261128.json", import.meta.url),
+    new URL("file:///home/hatch/workspace/kahwa-project/api-football-alternatives-2026-11-28/wiring-activation/verify/espn_f1_20261128.json"),
+  ];
+  let live = null, used = "";
+  for (const u of candidates) { try { const p = decodeURIComponent(u.pathname); if (existsSync(p)) { live = JSON.parse(readFileSync(p, "utf8")); used = p; break; } } catch {} }
+  ok("L0 live ESPN payload loads (verify/espn_f1_20261128.json, 1 event)", !!live && Array.isArray(live.events) && live.events.length === 1, used);
+  if (live) {
+    const ev = live.events[0];
+    ok("L1 live payload is the Qatar GP, 2026-11-27T13:30Z, type.name STATUS_FINAL (type.state 'post')", ev && /Qatar/.test(ev.name || "") && ev.date === "2026-11-27T13:30Z" && ev.status && ev.status.type && ev.status.type.name === "STATUS_FINAL" && ev.status.type.state === "post", JSON.stringify({ name: ev && ev.name, date: ev && ev.date, type: ev && ev.status && ev.status.type }));
+    const r = srcF1ParseEspn(live);
+    ok("L2 live ESPN parse: 22 rows, P1 Kimi Antonelli, order 1", r.length === 22 && r[0].driver === "Kimi Antonelli" && r[0].pos === 1, JSON.stringify(r[0]) + " n=" + r.length);
+    ok("L3 live ESPN parse: P2 Russell, P3 Hadjar, P22 Bottas", r[1].driver === "George Russell" && r[2].driver === "Isack Hadjar" && r[21].driver === "Valtteri Bottas" && r[21].pos === 22, JSON.stringify(r.slice(1, 3)) + " " + JSON.stringify(r[21]));
+    ok("L4 live ESPN parse: time 'Final', status 'post' (type.state), no lap times, no points, no team in payload", r[0].time === "Final" && r[0].status === "post" && r[0].pts === null && r[0].team === "", JSON.stringify(r[0]));
+    ok("L5 live ESPN parse: order preserved 1..22, never throws", r.every((x, i) => x.pos === i + 1) && srcF1ParseEspn(live).length === 22, r.map((x) => x.pos).join(","));
+  }
 }
 
 console.log(`\nf1-src: ${pass} passed, ${fail} failed`);
