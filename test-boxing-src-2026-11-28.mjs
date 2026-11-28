@@ -1,10 +1,12 @@
 // test-boxing-src-2026-11-28.mjs — Boxing leg (wiring Phase 2, 28 Nov 2026).
 // FightMag WP REST (PRIMARY) / BoxingScene RSS (ALT1) / Wikipedia (ALT2),
-// failover PRIMARY->ALT1->ALT2, flag SRC_BOXING default OFF.
+// failover PRIMARY->ALT1->ALT2, flag SRC_BOXING default ON since activation
+// (28 Nov 2026, Momo: "فعل كل شي" — unset/null = ON, only "0"/"false" = OFF),
+// plus the boxingTick wrapper (activation PR).
 // Run: node test-boxing-src-2026-11-28.mjs (exit 1 on any FAIL)
 import {
   srcBoxingResults, srcBxParseFightmag, srcBxParseRss,
-  srcBxParseFightmagText, SRC_BOXING_ON, subReset, subCount, guardFlush,
+  srcBxParseFightmagText, SRC_BOXING_ON, boxingTick, subReset, subCount, guardFlush,
 } from "./worker.js";
 
 let pass = 0, fail = 0;
@@ -157,7 +159,7 @@ ok("5g RSS: garbage -> [] (never throws)", srcBxParseRss("not xml at all").lengt
   const out = await srcBoxingResults(env);
   ok("6a flag OFF -> via off, ok false, no results", out.ok === false && out.via === "off" && out.results.length === 0, JSON.stringify(out));
   ok("6b flag OFF -> zero fetches (short-circuit before network)", fetchCalls.length === 0, fetchCalls.join(","));
-  ok("6c flag helper: SRC_BOXING_ON('1') true, ('0')/unset false", SRC_BOXING_ON({ SRC_BOXING: "1" }) === true && SRC_BOXING_ON({ SRC_BOXING: "0" }) === false && SRC_BOXING_ON({}) === false);
+  ok("6c flag helper: ('1') true, ('0')/('false') false, unset/null/'' true (default ON since activation)", SRC_BOXING_ON({ SRC_BOXING: "1" }) === true && SRC_BOXING_ON({ SRC_BOXING: "0" }) === false && SRC_BOXING_ON({ SRC_BOXING: "false" }) === false && SRC_BOXING_ON({}) === true && SRC_BOXING_ON({ SRC_BOXING: null }) === true && SRC_BOXING_ON({ SRC_BOXING: "" }) === true);
 }
 
 // ---------- (6) entry: FightMag happy path + cache + posts/modified_gmt ----------
@@ -219,6 +221,49 @@ ok("5g RSS: garbage -> [] (never throws)", srcBxParseRss("not xml at all").lengt
   await guardFlush(env);
   const log = JSON.parse((await env.STATE.get("guard:log")) || "[]");
   ok("12b leg failure is guard-logged (src_bx_fail)", log.some((l) => l.what === "src_bx_fail"), JSON.stringify(log.map((l) => l.what)));
+}
+
+// ---------- (10) activation: flag default ON + boxingTick ----------
+// 13a: flag UNSET -> leg fetches (default ON since activation 28 Nov 2026).
+{
+  reset(); fmMode = "result";
+  const env = fakeEnv({ SRC_BOXING: undefined });
+  const out = await srcBoxingResults(env);
+  ok("13a flag UNSET -> ON: leg fetches, via fightmag, 2 results", out.ok === true && out.via === "fightmag" && out.results.length === 2 && fetchCalls.length === 1, JSON.stringify(out) + " | " + fetchCalls.join(","));
+}
+// 13b: boxingTick happy path — summary + guard-log with modified_gmt.
+{
+  reset(); fmMode = "result";
+  const env = fakeEnv();
+  const out = await boxingTick(env);
+  ok("13b boxingTick happy path -> summary {ok, via, results, posts}", out.ok === true && out.via === "fightmag" && out.results.length === 2 && Array.isArray(out.posts) && out.posts.length === 1, JSON.stringify(out));
+  await guardFlush(env);
+  const log = JSON.parse((await env.STATE.get("guard:log")) || "[]");
+  const line = log.find((l) => l.what === "src_bx_tick");
+  ok("13c boxingTick guard-logs src_bx_tick with modified_gmt", !!line && line.text.includes("via=fightmag") && line.text.includes("results=2") && line.text.includes("modified_gmt=2026-11-28T23:15:00"), JSON.stringify(line));
+}
+// 13d: boxingTick preview-only live blog -> ok, results [], posts present.
+{
+  reset(); fmMode = "preview";
+  const env = fakeEnv();
+  const out = await boxingTick(env);
+  ok("13d boxingTick preview-only -> ok, results [], posts[0].modified_gmt present (poll, no failover)", out.ok === true && out.via === "fightmag" && out.results.length === 0 && Array.isArray(out.posts) && out.posts[0].modified_gmt === "2026-11-28T03:11:46", JSON.stringify(out));
+  ok("13e boxingTick preview-only -> no failover fetch (1 fetch total)", fetchCalls.length === 1 && fetchCalls[0].includes("fightmag"), fetchCalls.join(","));
+}
+// 13f: boxingTick all legs down -> ok:false summary, never throws.
+{
+  reset(); fmMode = "throw"; bsMode = "throw"; wkMode = "500";
+  const env = fakeEnv();
+  let threw = false, out = null;
+  try { out = await boxingTick(env); } catch { threw = true; }
+  ok("13f boxingTick all legs down -> ok:false summary, no throw", threw === false && out && out.ok === false && out.via === "none" && out.results.length === 0 && Array.isArray(out.posts), JSON.stringify(out));
+}
+// 13g: boxingTick flag "0" -> off, zero fetches.
+{
+  reset(); fmMode = "result";
+  const env = fakeEnv({ SRC_BOXING: "0" });
+  const out = await boxingTick(env);
+  ok("13g boxingTick flag '0' -> via off, ok false, zero fetches", out.ok === false && out.via === "off" && out.results.length === 0 && fetchCalls.length === 0, JSON.stringify(out) + " | " + fetchCalls.join(","));
 }
 
 console.log(`\nboxing-src: ${pass} passed, ${fail} failed`);
