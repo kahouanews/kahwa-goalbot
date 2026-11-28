@@ -9304,7 +9304,7 @@ async function scorersCard(env, L, dry, out) {
   const lines = top.map((l, i) => `${["🥇", "🥈", "🥉"][rk[i] - 1] || rk[i] + "."} ${names[i][0]} (${names[i][1]}) - ${goalsAr(Math.round(l.value))}`);
   const msg = `⚽ ترتيب هدافي ${L.ar}\n\n${lines.join("\n")}\n\n#[[${L.ar}]] #ترتيب_الهدافين ${TAIL}`;
   if (SC_CAPTURE) { const im = await xurlBig("br/scorers2_base", IL); SC_CAPTURE.res = { image: im, lead: `⚽ هداف المسابقة: ${names[0][0]} (${names[0][1]}) - ${goalsAr(g0)}`, msg }; return; } // album capture (no post)
-  await send2(env, "scorers", (await resolveCheap(msg, env)), dry, out, await xurlBig("br/scorers2_base", IL));
+  return await send2(env, "scorers", (await resolveCheap(msg, env)), dry, out, await xurlBig("br/scorers2_base", IL)); // 2026-11-28 (Fable N3): return the send2 outcome so table2Tick can delete t2scp only on a confirmed publish — the old fire-and-forget return made "published?" unknowable
 }
 // 2026-11-24 (standings round-complete fix, Momo: "بعد نهاية كل جولة"):
 // the old gate (played yesterday + no matches today/tomorrow, daily 10:00)
@@ -10426,7 +10426,7 @@ async function table2Tick(env, o = {}) {
   if (!o.force) { if (await env.STATE.get("t2lock")) return [{ skip: "locked" }]; await env.STATE.put("t2lock", "1", { expirationTtl: 120 }); }
   try {
     if (!o.force && env.ROUND_ALBUM !== "false") { if (EMERALD_ON(env)) { try { const q = JSON.parse((await env.STATE.get("albq")) || "[]"); const due = q.find((x) => (x.due || 0) <= now); if (due) { await guardLog(env, "emerald_endround_blocked", "", ["albq-held", due.key]); out.push({ albumDrain: { key: due.key, held: "emerald_endround_blocked" } }); } } catch {} } else { const ad = await albDrain(env, now, dry); if (ad) { out.push({ albumDrain: ad }); return out; } } } // queued after-round album due -> this tick publishes only that (emerald: held, never drained — a queued legacy album must not post while emerald is on; it goes stale after 14h)
-    if (!o.force) { const sp = await env.STATE.get("t2scp"); if (sp) { await env.STATE.delete("t2scp"); const C = T2_COMPS.find((c) => c.lg === sp); if (C && LG_LOGO[C.lg]) { if (EMERALD_ON(env)) { await guardLog(env, "emerald_endround_blocked", "", [C.lg, "scorers-held"]); out.push({ lg: C.lg, skip: "emerald_endround_blocked (scorers card is legacy-base)" }); } else { try { await scorersCard(env, { k: C.lg, ar: C.ar }, dry, out); } catch {} } } return out; } }
+    if (!o.force) { const sp = await env.STATE.get("t2scp"); if (sp) { const C = T2_COMPS.find((c) => c.lg === sp); if (!C || !LG_LOGO[C.lg]) { await guardLog(env, "t2scp_drop_unknown", String(sp), [String(sp)]); out.push({ lg: String(sp), skip: "t2scp unknown league — dropped" }); await env.STATE.delete("t2scp"); return out; } if (EMERALD_ON(env)) { await guardLog(env, "emerald_endround_blocked", "", [C.lg, "scorers-held"]); out.push({ lg: C.lg, skip: "emerald_endround_blocked (scorers card is legacy-base)" }); return out; } let pub = null; try { pub = await scorersCard(env, { k: C.lg, ar: C.ar }, dry, out); } catch {} if (!dry && pub && (pub.delivered || (pub.settled && pub.why === "dup_block"))) await env.STATE.delete("t2scp"); return out; } } // 2026-11-28 (Fable N3, P0): read-decide-delete — the old code deleted t2scp FIRST, unconditionally, so an emerald-held, dry/paused or unknown-league companion was lost with no retry. Now: delete only on a confirmed live publish (delivered, or dup_block = already out) or a terminal unknown-league drop (guard-logged); emerald-held / dry / failed / no-top-5 keeps the key for the next tick (bounded by its 24 h TTL).
     for (const C of T2_COMPS.filter((c) => !o.lg || c.lg === o.lg)) {
       if (o.force) { const T = await t2Standings(env, C); if (T.err) { out.push({ lg: C.lg, skip: T.err }); continue; } const F = await t2Form(env, C, T); if (F.bad.length) out.push({ lg: C.lg, formMismatch: F.bad }); await t2Publish(env, C, T, o.kind || "round", true, out, "forced preview"); continue; }
       const today = t2ymdDZ(now), tom = t2ymdDZ(now + 86400000);
@@ -10478,7 +10478,7 @@ async function table2Tick(env, o = {}) {
         // P0-7 (2026-11-27): seal ONLY when t2Publish returns success — it returns false on a send2 refusal / render error, and the old unconditional seal lost the round table for 48h (the cap resets at midnight; the next tick retries). The scorers companion rides the confirmed post only.
         if (await t2Publish(env, C, T, kind, dry, out, `${doneT.length} match(es) finished ${today}`, o.sim, now)) {
           if (!dry || o.sim) await env.STATE.put(dayKey, kind, { expirationTtl: 172800 });
-          if (kind === "round" && LG_LOGO[C.lg]) { if (F.fetched <= 4) { try { await scorersCard(env, { k: C.lg, ar: C.ar }, dry, out); } catch {} } else if (!dry || o.sim) await env.STATE.put("t2scp", C.lg, { expirationTtl: 7200 }); } // scorers card now, or next tick (subrequest budget)
+          if (kind === "round" && LG_LOGO[C.lg]) { if (F.fetched <= 4) { try { await scorersCard(env, { k: C.lg, ar: C.ar }, dry, out); } catch {} } else if (!dry || o.sim) await env.STATE.put("t2scp", C.lg, { expirationTtl: 86400 }); } // scorers card now, or next tick (subrequest budget) — 2026-11-28 (Fable N3): 24 h TTL so a permanently-held companion expires instead of accumulating
           break; // F-WAVE F-3 (2026-11-27): one card per tick — break ONLY on success; a failed publish falls through to the next league instead of starving it (UECL is last in T2_COMPS)
         }
       }
@@ -11720,13 +11720,18 @@ const GOALBOT = {
       const r = await resolveNames([tn], q.get("nocache") === "1" ? { STATE: { get: async () => null, put: async () => {} } , VOICE: env.VOICE, VOICE_TOKEN: env.VOICE_TOKEN } : env);
       return Response.json({ q: nq, kind, a: r.got[tn], how: r.how[tn] }); }
     const job = new URL(req.url).searchParams.get("job");
-    if (job === "table2") { const q = new URL(req.url).searchParams; return Response.json(await table2Tick(env, { dry: true, force: true, lg: q.get("lg") || "eng.1", kind: q.get("kind") || "round" })); }
+    if (job === "table2") { // 2026-11-28 (Fable N1 follow-up): was ungated — same QUOTA_KEY gate as /table2 (no legit unauthenticated caller: no cron-job.org job and no repo caller hits ?job=table2; the scheduled slot calls table2Tick in-process)
+      if (!feedAuthOk(req, env)) return new Response("no", { status: 403 });
+      const q = new URL(req.url).searchParams; return Response.json(await table2Tick(env, { dry: true, force: true, lg: q.get("lg") || "eng.1", kind: q.get("kind") || "round" })); }
     if (job === "feed") { // 2026-11-22 (structural fix): feed loop in its own invocation — QUOTA_KEY-gated; dry=1 preview, probe=self transport probe
       if (!feedAuthOk(req, env)) return new Response("no", { status: 403 });
       const q = new URL(req.url).searchParams;
       return Response.json(await feedJob(env, { dry: q.get("dry") === "1", probe: q.get("probe") || null }));
     }
-    if (job) { const f = { fixtures: fixturesRun, lineup: lineupRun, kickoff: (e) => kickoffTick(e, true), mustcover: (e) => mustCoverTick(e, true), standings: (e) => standingsRun(e, true, true), scorers: async (e) => { const o = [], lg = new URL(req.url).searchParams.get("lg"); for (const L of ESPN_LG.filter((x) => LG_LOGO[x.k] && (!lg || x.k === lg))) await scorersCard(e, L, true, o); return o; }, otd: onThisDayRun, cup: (e, d) => cupRun(e, d, new URL(req.url).searchParams.get("lg")), bracket: (e, d) => bracketRun(e, d, new URL(req.url).searchParams.get("lg"), +new URL(req.url).searchParams.get("y") || null) }[job]; if (f) return Response.json(await f(env, true)); }
+    if (job) { // 2026-11-28 (Fable N1, P0 — secret leak): the generic ?job= map was UNGATED and a plain object literal, so ?job=constructor resolved to Object and the handler returned Response.json(env) — the whole worker env (QUOTA_KEY, ZERNIO_KEY, WOOP_KEY, ...) to anyone. Fixed: (1) the whole branch is feedAuthOk-gated (QUOTA_KEY, like ?job=feed); (2) the map is a null-prototype object so Object.prototype members (constructor/__proto__/toString) are unreachable; (3) only own function-valued entries are called — unknown jobs fall through to the read-only status below.
+      if (!feedAuthOk(req, env)) return new Response("no", { status: 403 });
+      const JOBS = Object.assign(Object.create(null), { fixtures: fixturesRun, lineup: lineupRun, kickoff: (e) => kickoffTick(e, true), mustcover: (e) => mustCoverTick(e, true), standings: (e) => standingsRun(e, true, true), scorers: async (e) => { const o = [], lg = new URL(req.url).searchParams.get("lg"); for (const L of ESPN_LG.filter((x) => LG_LOGO[x.k] && (!lg || x.k === lg))) await scorersCard(e, L, true, o); return o; }, otd: onThisDayRun, cup: (e, d) => cupRun(e, d, new URL(req.url).searchParams.get("lg")), bracket: (e, d) => bracketRun(e, d, new URL(req.url).searchParams.get("lg"), +new URL(req.url).searchParams.get("y") || null) });
+      const f = Object.prototype.hasOwnProperty.call(JOBS, job) ? JOBS[job] : null; if (typeof f === "function") return Response.json(await f(env, true)); }
     if (new URL(req.url).searchParams.get("yt") === "1") return Response.json(await ytRun(env, true));
     // P0-1 (2026-11-27, goalbot deep audit): the default path used to run the
     // LIVE feed loop with NO auth — anyone reaching the public URL fired a
