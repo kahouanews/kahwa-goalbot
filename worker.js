@@ -6976,8 +6976,10 @@ async function bufferPost(env, text, image = "", video = "", fbType = "post", op
   }
   published = ok === true; // (chunk04 P1-6) set BEFORE quotaRelease — a throw after a successful publish must not release the pub: claim in the finally
   if (g.ts && (ok !== true || asType !== fbType)) { try { await quotaRelease(env, fbType, g.ts); } catch {} } // reel published as plain video (or nothing published) -> give the slot back; a throwing release never unpublishes
-  if (force) { FORCE_LAST = { t: new Date().toISOString(), forced: force, ok, via: LAST_VIA, text: text.slice(0, 120), image, provider: JSON.parse((await env.STATE.get(force === "shapeless" ? "sok" : force === "hermoso" ? "hok" : "x")) || "null") };
-    await env.STATE.put("force_log:" + force, JSON.stringify(FORCE_LAST), { expirationTtl: 30 * 86400 }); }
+  if (force) { // 2026-11-28 (4-2 PARTIAL): diagnostic-only — a throw here (e.g. JSON.parse on a corrupt provider value) used to escape bufferPost AFTER the send, so the caller saw a failure for a verified publish and released its claim / fell back to Make. Bookkeeping must never un-publish.
+    try { FORCE_LAST = { t: new Date().toISOString(), forced: force, ok, via: LAST_VIA, text: text.slice(0, 120), image, provider: JSON.parse((await env.STATE.get(force === "shapeless" ? "sok" : force === "hermoso" ? "hok" : "x")) || "null") };
+      await env.STATE.put("force_log:" + force, JSON.stringify(FORCE_LAST), { expirationTtl: 30 * 86400 }); } catch {}
+  }
   return ok;
   } finally { if (!published && pubK) await unclaim(env, pubK).catch(() => {}); } // nothing went out (or the tick died mid-flight) -> the caller's Make fallback / a later retry may post it; a published post keeps its pub: claim for the 1h TTL
 }
