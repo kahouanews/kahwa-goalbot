@@ -5201,7 +5201,7 @@ async function run__0(env, dry = false) {
       if (!dry) await foRecord(env, { uri: p.uri, actor, kind, eventTime: p.indexedAt, message: ar.split("\n")[0], full: ar, image, seenAt: new Date().toISOString() }); // failover: record the postable event for the liveness evaluation (full = whole post text for the armed live-post path; message = headline for logs)
       const storyable = top && (kind === "goal" || kind === "ft" || kind === "ko");
       if (!dry && env.MAKE_WEBHOOK) { // 2026-11-27 (N-P1-14): no per-branch ENABLED check here any more — the publish-section gate above already enforced it once (ENABLED is "true" whenever this runs, or this is a dry run, which never reaches this branch)
-        const okb = await bufferPost(env, ar, image);
+        const okb = await bufferPost(env, ar, image, "", "post", { imgDegradedWhat: kind + "_img_degraded" }); // 2026-11-28 (Yanga–MCA, Fix 5): the kind rides through so a degraded card logs <kind>_img_degraded (feed path)
         if (okb === true && storyable) STORY_AFTER.push({ kind, text: ar.split("\n")[0], card: image });
         if (okb === true) { try { const psc = parseScore(ar); await postFixtureRecord(env, { fmId: kind === "goal" ? goalMid : kind === "ft" ? ftMid : kind === "ht" ? htMid : kind === "ko" ? koMid : null, home: (card && card.homeEn) || (psc && psc.home) || "", away: (card && card.awayEn) || (psc && psc.away) || "", day: ymd(new Date(p.indexedAt)), league: (card && card.lgEn) || (psc && psc.league) || "", kind, score: psc ? psc.hs + "-" + psc.as : "", postId: "", actor, via: "feed" }); } catch {} } // DESIGN §7.1: every published post gets a posted-fixture row (the phantom audit's input)
         if (okb) { if (okb !== true) { await capUndo(env); if (evK) await unclaim(env, evK); await unclaimAll(env, evgK); if (skK) await unclaim(env, skK); if (skFmK) await unclaim(env, skFmK); if (okb === "quota_skip" || okb === "budget" || okb === "guard_block") blockedAny = true; } else { if ((kind === "ht" && !htMid) || (kind === "ft" && !ftMid)) { try { await guardLog(env, kind + "_text_key_only", ar, [actor, "no-fm-id"]); } catch {} } if (kind === "goal") { await feedGoalMark(env, goalMid, goalSc, goalGtV, goalScore); if (postAgeMin > GOAL_LATE_SLA_MIN + 3) await guardLog(env, "goal_late_post", ar, [actor, "age_min=" + Math.round(postAgeMin)]); } } continue; } // 2026-11-17 v78: release the shared KO key too; guard_block / dup_block / quota_skip: nothing went out; release the ev claim so a later retry can post. 2026-11-22: "budget" (subrequest limit) must ALSO hold the high-water mark — without it the next tick never re-fetches the item and the goal is swallowed (Bellingham 66'). 2026-11-27 (F-wave P1-K): guard_block holds the mark too — the same swallow, via the guard instead of the budget.
@@ -6325,8 +6325,17 @@ async function bufferPost(env, text, image = "", video = "", fbType = "post", op
   SUB_N++; // P2-35: one publish attempt burns several subrequests across its legs — counted as 1 (lower bound)
   LAST_VIA = ""; FORCE_LAST = null;
   if (fbType === "story" && !(opts && opts.planned)) { await env.STATE.put("spbypass", JSON.stringify({ t: new Date().toISOString(), text: String(text).slice(0, 80) }), { expirationTtl: 604800 }).catch(() => {}); return "plan_block"; } // every story must come through postStory() (story plan)
-  { const g = guardText(text), bi = asList(image).flatMap((u) => guardImageUrl(u)); // pre-publish validator: wrong/unresolved names never go out (truthy -> no Make fallback)
-    if (g.block || bi.length) { await guardLog(env, "blocked", text, [...g.issues, ...bi.map((x) => "img:" + x)]); return "guard_block"; } }
+  { const g = guardText(text), urls = asList(image), bi = urls.flatMap((u) => guardImageUrl(u)); // pre-publish validator: wrong/unresolved names never go out (truthy -> no Make fallback)
+    if (g.block) { await guardLog(env, "blocked", text, [...g.issues, ...bi.map((x) => "img:" + x)]); return "guard_block"; }
+    // 2026-11-28 (Yanga–MCA, Fix 5): img:* issues DEGRADE, never block — the
+    // lineup card URL carries player names as Cloudinary text layers, and a
+    // missing headshot's Latin name used to kill the whole post (Yanga–MCA
+    // blocked 3x over img:Mohamed Bangoura + img:Zakaria Naidji; Betis over
+    // ONE image). Drop only the URLs whose layers are bad, keep the clean
+    // ones, and post text-only when none survive, with a <kind>_img_degraded
+    // line (opts.imgDegradedWhat, threaded by koPublish/send2). Only the
+    // TEXT guard above still blocks (mangled names / Latin caption).
+    if (bi.length) { const good = urls.filter((u) => !guardImageUrl(u).length); await guardLog(env, (opts && opts.imgDegradedWhat) || "img_degraded", text, bi.map((x) => "img:" + x)); image = good.length === 1 && !Array.isArray(image) ? good[0] : good.length ? good : ""; } }
   const pubK = env.PUB_DEDUPE === "false" ? "" : "pub:" + (await sha16([fbType, TAGS_V2_ON ? tgSplit(text)[0] : text, image, video].join("|"))); // hashtag v2: body only
   if (pubK && !(await claimOnce(env, pubK, 3600))) { await guardLog(env, "dup_publish", text, [fbType]); return "dup_block"; } // truthy: callers never fall back to Make. 2026-11-20 (duplicate Ronaldo goal): TTL 12h -> 1h — an orphaned pub: claim (tick killed between claim and release) blocked Galeno's true equalizer for 12h; 1h bounds the orphan window while still deduping same-tick retries. The claim is released on EVERY non-publish return via the try/finally below (quota_skip was the only orphan path; guard_block/plan_block happen before the claim).
   let published = false; // set true only when a leg really posted; the finally below releases pubK on EVERY non-publish path (quota_skip, throw, all legs failed) — 2026-11-20 (duplicate Ronaldo goal): the orphaned pub: claim blocked Galeno's true equalizer
@@ -7476,7 +7485,7 @@ async function koPublish(env, ar, image, top, ev, kind = "ko", via = "detector")
   const rec = async (postId, handed) => { // P1-6 (audit 2026-11-27): every delivered post gets a posted-fixture row — chain posts (postId "" — bufferPost returns no id) AND Make/AP hand-offs (best-effort post id from makeAccept). koPublish is the shared tail for detector KOs and for mustCover/manual (via mcPublish), so one recorder here covers all three.
     try { const psc = kind === "ko" ? null : parseScore(ar); await postFixtureRecord(env, { fmId: (ev && (ev.detFm || ev.fmId)) || (ev && String(ev.id || "").startsWith("fm") ? String(ev.id).slice(2) : null), home: ev?.home || "", away: ev?.away || "", day: (ev && ev.koDay && /^\d{8}$/.test(ev.koDay)) ? ev.koDay : (ev?.date ? ymd(new Date(ev.date)) : ymd(new Date())), league: ev?.lgName || "", kind, score: psc ? psc.hs + "-" + psc.as : "", postId: postId || "", actor: via, via: handed ? via + ":" + handed : via }); } catch {} // F-WAVE P0-2 (2026-11-27): a manual KO's ev carries koDay, not date — the row must land on the event day like the claim does (kickoffTick evs have no koDay, so their date path is untouched) // (chunk04 P1-16) fmId from the already-resolved detFm (kickoffTick resolves it before calling); a KO caption has no score, so parseScore is skipped entirely for kind "ko"
   };
-  const okb = await bufferPost(env, ar, image);
+  const okb = await bufferPost(env, ar, image, "", "post", { imgDegradedWhat: kind + "_img_degraded" }); // 2026-11-28 (Yanga–MCA, Fix 5): the kind rides through so a degraded card logs <kind>_img_degraded (ko / goal / ft / ...)
   if (okb === true) { await rec("", ""); if (top) { try { await postStory(env, { kind: "ko", big: true }, ar.split("\n")[0], image); } catch {} } return { via: "chain:" + (LAST_VIA || "?"), postId: null }; }
   if (okb) return { via: String(okb) }; // guard_block / dup_block / quota_skip: nothing went out, no Make fallback
   const mon = "count:" + new Date().toISOString().slice(0, 7);
@@ -8839,7 +8848,7 @@ async function send2(env, kind, message, dry, out, image = "", allowUaeNt = fals
   const mon = "count2:" + new Date().toISOString().slice(0, 7);
   let c = 0, counted2 = false;
   try {
-    const bp = await bufferPost(env, message, image);
+    const bp = await bufferPost(env, message, image, "", "post", { imgDegradedWhat: kind + "_img_degraded" }); // 2026-11-28 (Yanga–MCA, Fix 5): the kind rides through so a degraded card logs <kind>_img_degraded (lineup / standings / table2 / ...)
     if (bp) {
       if (bp === true) { if (fpIsNU(kind)) fpNote(kind, message.split("\n")[0], { sub: FP_SUB, lg: FP_SUB.split(":")[1] || "" }); return { delivered: true, via: "buffer" }; }
       await capUndo(env);
