@@ -184,7 +184,7 @@ ok("T2 parse garbage -> null", srcUfcParseTsdb(null) === null && srcUfcParseTsdb
   const env = fakeEnv();
   const out = await srcUfcEvent(env, "600062700");
   ok("E3 ESPN scheduled -> via espn, winner null", out.ok === true && out.via === "espn" && out.event.id === "600062700" && out.event.bouts[0].winner === null && calls.espn === 1 && calls.sherdog === 0, JSON.stringify({ via: out.via, calls }));
-  ok("E4 SUB_N counted once per fetch", subCount() === 1, String(subCount()));
+  ok("E4 SUB_N counted once per fetch", subCount(env) === 1, String(subCount(env)));
 }
 {
   resetModes();
