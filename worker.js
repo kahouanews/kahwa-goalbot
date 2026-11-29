@@ -11240,19 +11240,19 @@ async function standingsRun(env, dry = false, force = false) {
 }
 
 async function scorersRun(env, dry = false) {
-  const out = [], d = new Date(), season = d.getUTCMonth() >= 6 ? d.getUTCFullYear() : d.getUTCFullYear() - 1, wk = "sc:" + ymd(d);
+  const out = [], d = new Date(), season = d.getUTCMonth() >= 6 ? d.getUTCFullYear() : d.getUTCFullYear() - 1, wk = "sc:w" + Math.floor((d.getTime() + 262800000) / 604800000); // Algiers week, Mon 00:00 (UTC+1) boundary
   if (!dry && (await env.STATE.get(wk))) return out;
-  const blocks = [], lead = [];
+  const blocks = [], lead = []; let bad = 0;
   for (const L of ESPN_LG.filter((x) => x.dom && !x.src)) {
     try {
-      const j = await (await fetch(`https://site.api.espn.com/apis/site/v2/sports/soccer/${L.k}/statistics`, EH)).json();
+      const r = await fetch(`https://site.api.espn.com/apis/site/v2/sports/soccer/${L.k}/statistics`, EH); if (!r.ok) throw new Error("scorers " + L.k + " " + r.status); const j = await r.json();
       const cat = (j.stats || []).find((c) => c.name === "goalsLeaders");
       const top = (cat?.leaders || []).slice(0, 5); if (!top.length) continue;
       const rows = top.filter((l) => l.athlete?.displayName).map((l, i) => `${i + 1}. ${pl(l.athlete.displayName, l.athlete.team?.displayName || "")}: ${goalsAr(Math.round(l.value))}`);
       if (rows.length) { blocks.push(`🏆 ${L.ar}\n${rows.join("\n")}`); lead.push(`${L.ar.replace("الدوري ", "")}: ${rows[0].replace(/^1\.\s*/, "")}`); }
-    } catch {}
+    } catch { bad++; }
   }
-  if (!blocks.length) return out;
+  if (!blocks.length || bad) return out;
   const msg = await resolveCheap(`⚽ ترتيب الهدافين هذا الأسبوع\n\n${blocks.join("\n\n")}\n\n#ترتيب_الهدافين ${TAIL}`, env);
   const IL = []; xl(IL, "متصدرو الهدافين في الدوريات الكبرى", 42, "FFFFFF", "north", 0, 215); xl(IL, await resolveCheap(lead.join("\n"), env), 42, "FFFFFF", "north_east", 100, 330, "_left_line_spacing_40");
   let wkImg = ""; try { wkImg = await xurlBig("scorers", IL); } catch (e) { try { await guardLog(env, "xurl_chain_fail", msg, ["scorers", String(e && e.message || e).slice(0, 80)]); } catch {} } // F-WAVE chunk05 P2-17: a failed chain posts text-only
@@ -11272,9 +11272,9 @@ async function onThisDayRun(env, dry = false) {
   if (!wt) return out;
   const cands = []; let sec = "", year = "";
   for (const line of wt.split("\n")) {
-    const h = line.match(/^==\s*([^=]+?)\s*==\s*$/); if (h) { sec = h[1]; continue; }
+    const h = line.match(/^==\s*([^=]+?)\s*==\s*$/); if (h) { sec = h[1]; year = ""; continue; }
     if (!/^(أحداث|مواليد)$/.test(sec) || !line.startsWith("*")) continue;
-    const y = line.match(/^\*\s*\[\[(\d{3,4})\]\]/); if (y) year = y[1]; else if (!line.startsWith("**")) continue;
+    const y = line.match(/^\*\s*\[\[(\d{3,4})\]\]/); if (y) year = y[1]; else if (!line.startsWith("**")) { year = ""; continue; }
     if (!/كرة القدم|كرة قدم|كأس العالم|فيفا|كأس الأمم|دوري أبطال/.test(line)) continue;
     const link = (line.replace(/^\*+\s*(\[\[\d{3,4}\]\])?\s*[-–]?\s*/, "").match(/\[\[([^|\]]+)/) || [])[1];
     const text = wclean(line.replace(/^\*+\s*(\[\[\d{3,4}\]\])?\s*[-–]?\s*/, ""));

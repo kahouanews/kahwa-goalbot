@@ -249,7 +249,7 @@ globalThis.Date = RealDate;
 
 // ---------- F-12: scorersRun seals only on a confirmed send2 ----------
 const ymdNow = () => new Date().toISOString().slice(0, 10).replace(/-/g, "");
-const WK = "sc:" + ymdNow();
+const WK = "sc:w" + Math.floor((Date.now() + 262800000) / 604800000); // e3 (29 Nov 2026): weekly Algiers-bucket key — was "sc:" + ymdNow() (day key)
 const pdayToday = "pday:" + new Date().toISOString().slice(0, 10);
 const LEADERS = { stats: [{ name: "goalsLeaders", leaders: [
   { athlete: { displayName: "Erling Haaland", team: { displayName: "Manchester City" } }, value: 12 },
