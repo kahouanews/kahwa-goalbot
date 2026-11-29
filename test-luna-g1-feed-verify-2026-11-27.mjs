@@ -49,13 +49,18 @@ console.log("== N-P0-1: C1 requires the scoring-team post-goal count ==");
   // L1a Luna verbatim: feed claims a home goal at 60' and 3-0; FotMob has
   // a home goal at 60' whose pre-goal score is 1-0 (post 2-0), no later
   // goal, match still live. OLD: confirmed on minute/team alone. NEW: hold.
-  const d = det("65'", [goalEv(60, true, "Some Player", 1, 0)]);
+  // 2026-11-29 (Deportivo T7 re-pin): the det lists the earlier home goal
+  // too, so the header (2-0) is the true score — a real FotMob det lists
+  // all goals; the 60' event's pre [1,0] already implied the earlier one.
+  const d = det("65'", [goalEv(20, true, "Earlier Scorer", 0, 0), goalEv(60, true, "Some Player", 1, 0)]);
   const v = verifyGoalDecide(d, { ...OLY, hs: "3", as: "0" }, 60, "Olympiacos");
   check("L1a luna-verbatim 60' claimed 3-0 vs FotMob post 2-0 -> unknown U6-score-mismatch", v.v === "unknown" && v.why === "U6-score-mismatch", JSON.stringify(v));
 }
 {
   // L1b control: the same event, claimed 2-0 -> confirmed, score 2-0.
-  const d = det("65'", [goalEv(60, true, "Some Player", 1, 0)]);
+  // 2026-11-29 (Deportivo T7 re-pin): same complete event list as L1a —
+  // the header (2-0) is the true score, so T7 does not hold a real goal.
+  const d = det("65'", [goalEv(20, true, "Earlier Scorer", 0, 0), goalEv(60, true, "Some Player", 1, 0)]);
   const v = verifyGoalDecide(d, { ...OLY, hs: "2", as: "0" }, 60, "Olympiacos");
   check("L1b control 60' claimed 2-0 vs FotMob post 2-0 -> confirmed C1, score 2-0", v.v === "confirmed" && v.why === "C1-minute-team" && v.score === "2-0", JSON.stringify(v));
 }
@@ -80,7 +85,10 @@ console.log("== N-P0-1: C1 requires the scoring-team post-goal count ==");
 }
 {
   // L1e away team, both directions: post 0-2 confirms a 0-2 claim, holds a 0-3 claim.
-  const d = det("65'", [goalEv(60, false, "Away Scorer", 0, 1)]);
+  // 2026-11-29 (Deportivo T7 re-pin): the earlier away goal is listed too,
+  // so the header (0-2) is the true score (the 60' event's pre [0,1]
+  // already implied it).
+  const d = det("65'", [goalEv(20, false, "Earlier Away", 0, 0), goalEv(60, false, "Away Scorer", 0, 1)]);
   const ok = verifyGoalDecide(d, { ...OLY, hs: "0", as: "2" }, 60, "AC Milan");
   check("L1e away 60' claimed 0-2 vs FotMob post 0-2 -> confirmed C1", ok.v === "confirmed" && ok.why === "C1-minute-team" && ok.score === "0-2", JSON.stringify(ok));
   const bad = verifyGoalDecide(d, { ...OLY, hs: "0", as: "3" }, 60, "AC Milan");
@@ -89,9 +97,12 @@ console.log("== N-P0-1: C1 requires the scoring-team post-goal count ==");
 {
   // L1f brace disambiguation (E1 shape): 44' post 3-0 + 46' post 4-0; a 45'
   // claim of 3-0 confirms the 44' goal (mmin 44, score 3-0), not the 46'.
+  // 2026-11-29 (Deportivo T7 re-pin): the two earlier home goals are
+  // listed too, so the header (4-0) is the true score — KAB44's pre [2,0]
+  // already implied them.
   const KAB44 = { type: "Goal", time: 44, timeStr: "44", isHome: true, isGoal: true, player: { name: "Kristof Kabongo" }, homeScore: 2, awayScore: 0 };
   const KAB46 = { type: "Goal", time: 46, timeStr: "46", isHome: true, isGoal: true, player: { name: "Kristof Kabongo" }, homeScore: 3, awayScore: 0 };
-  const d = det("47'", [KAB46, KAB44], "Viktoria Plzen", "Benfica");
+  const d = det("47'", [goalEv(10, true, "Earlier One", 0, 0), goalEv(25, true, "Earlier Two", 1, 0), KAB46, KAB44], "Viktoria Plzen", "Benfica");
   const v = verifyGoalDecide(d, { home: "Viktoria Plzen", away: "Benfica", hs: "3", as: "0" }, 45, "Viktoria Plzen");
   check("L1f brace 45' claim 3-0 -> confirmed, mmin 44, score 3-0", v.v === "confirmed" && v.mmin === "44" && v.score === "3-0", JSON.stringify(v));
 }
