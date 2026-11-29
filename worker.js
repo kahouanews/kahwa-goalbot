@@ -1722,7 +1722,7 @@ function ftAllNotLanded(det) { // finished + 2nd-half goals exist, but the All b
   if (!a || !f) return true;
   return a.join(",") === f.join(",");
 }
-function verifyFtStats(det, st, kind) { // PURE: {ok:true} | {ok:false, why, holdable?} — st is the fmStatsFrom/espnStatsFor result (carries internal _period); det is the SAME fmDetails object the FT verification already fetched (no extra HTTP). ESPN-branch stats carry no _period and no det: they are cumulative by construction and pass unchecked.
+function verifyFtStatsLegacy(det, st, kind) { // PURE (legacy sync contract — HT path + test-ft-stats-period-2026-11-24.mjs pin it byte-for-byte): {ok:true} | {ok:false, why, holdable?} — st is the fmStatsFrom/espnStatsFor result (carries internal _period); det is the SAME fmDetails object the FT verification already fetched (no extra HTTP). ESPN-branch stats carry no _period and no det: they are cumulative by construction and pass unchecked. Kept ONLY for HT + the 2026-11-24 regression test: its first-sight pass and All==FH-with-no-2H-goals pass are deliberately overturned for FT by the Pass C trio (the event-list gate hid Brentford's late goals), so the FT path MUST go through verifyFtStatsFinal (ctx) instead. ftAllNotLanded is retained behind this legacy path only.
   if (kind === "ft") {
     if (!st) return { ok: false, why: "FT-stats-missing", holdable: ftAllNotLanded(det) };
     if (st._period && st._period !== "All") return { ok: false, why: "FT-stats-not-All", holdable: ftAllNotLanded(det) };
@@ -1738,6 +1738,163 @@ function verifyFtStats(det, st, kind) { // PURE: {ok:true} | {ok:false, why, hol
   if (st._period === "All") { const P = det?.content?.stats?.Periods || {}; if (!det || !P.FirstHalf) return { ok: true }; return { ok: false, why: "HT-stats-not-FirstHalf" }; } // All is accepted for HT only when FirstHalf is absent (All == FirstHalf at HT)
   return { ok: false, why: "HT-stats-not-FirstHalf" };
 }
+// ===== FT stats final verifier (2026-11-29, audit Pass C E11) =====
+// Brentford 28 Nov: the FT card rendered FotMob's FirstHalf block as final
+// (All == FirstHalf exactly, 2nd-half goals invisible to the guard). The old
+// guard only rejected All == FirstHalf when the EVENT list showed 2nd-half
+// goals — the goals arrived late (goal_late_post 16:50Z, dup_event 16:53Z),
+// so the guard never fired. The new verifier is goal-free (scoreline +
+// additivity + stability) and cause-independent: it cannot distinguish
+// event-lag from a null det, and does not need to.
+function verifyFtStats(det, st, kind, ctx) { // DUAL-MODE (Pass C E11): no ctx -> the legacy sync contract above (HT path + test-ft-stats-period-2026-11-24.mjs pin it — first-sight pass and All==FH-with-no-2H-goals pass are deliberately overturned for FT by the trio, so the FT path MUST pass ctx). With ctx -> the async L0–L5 final verifier below (Promise). FT call sites always pass ctx and await.
+  if (!ctx) return verifyFtStatsLegacy(det, st, kind);
+  return verifyFtStatsFinal(det, st, kind, ctx);
+}
+const FT_STATS_FLOOR_MS = 3 * 60 * 1000; // L0: the All block must be >=3 min past the first finished observation (Opus 3-min age floor; Fable FT+5 is the same direction, longer — implementer pick: the smaller floor, least hold budget)
+const FT_STATS_STABLE_MS = 120 * 1000; // L4: identical All-block hash >=120s apart (GPT-6.2; middle of Opus >=60s / Fable >=6min)
+const FT_STATS_DEGRADE_MS = 12 * 60 * 1000; // degrade deadline from firstSeen (Opus FT+12; earlier of this and attempt>=3)
+const FT_STATS_ESPN_RESERVE = 5; // L5 skipped when subCount() > SUB_LIM(45) - 5
+const FT_STATS_TTL_S = 2 * 3600; // ftstat: record TTL (covers the FT compose window + retries)
+const FT_STATS_KEY = "ftstat:"; // GPT-6.2's key (avoids confusion with the existing ftstats_hold: counter)
+function ftStatsHoldable(det) { // goal-free holdable for a MISSING fm stats block (replaces ftAllNotLanded on the FT path — no event-list dependence, so a late goal list can never hide a stale block): finished + (All missing while FirstHalf exists, or All present but its counting stats incomplete) -> hold; no stats blocks at all -> degrade at once (no coverage to wait for); not finished -> degrade.
+  if (!det?.header?.status?.finished) return false;
+  const P = det?.content?.stats?.Periods || {};
+  if (!P.All && !P.FirstHalf && !P.SecondHalf) return false;
+  if (!P.All) return !!P.FirstHalf;
+  return !fmPeriodNums(P.All);
+}
+async function ftStatsReadRecord(env, fmid) { // read-only ftstat: record {f:firstSeenMs, s:sig, ss:sigSinceMs} | null. Never throws.
+  try { if (!env?.STATE || !fmid) return null; const r = await env.STATE.get(FT_STATS_KEY + fmid, "json"); return (r && typeof r === "object") ? r : null; } catch { return null; }
+}
+async function ftStatsSample(env, fmid, det, nowMs) { // best-effort KV sampler: records the All-block hash on every finished fmDetails fetch (zero extra subrequests — the det is already in hand). First finished observation sets firstSeen; a changed hash restarts the stability clock (sigSince); an unchanged hash costs one KV GET and zero PUTs (no write when nothing changed). Returns the record or null. Never throws.
+  try {
+    if (!env?.STATE || !fmid || !det?.header?.status?.finished) return null;
+    const sig = fmPeriodSig(det?.content?.stats?.Periods?.All);
+    if (!sig) return null; // no counting stats yet — nothing to stabilise
+    const rec = await ftStatsReadRecord(env, fmid);
+    if (rec && rec.s === sig) return rec; // unchanged — the stability clock keeps running
+    const next = { f: (rec && rec.f) || nowMs, s: sig, ss: nowMs };
+    try { await env.STATE.put(FT_STATS_KEY + fmid, JSON.stringify(next), { expirationTtl: FT_STATS_TTL_S }); } catch {}
+    return next;
+  } catch { return null; }
+}
+async function ftStatsHoldCount(env, fmId) { // read-only peek at the ftstats_hold: counter (no increment — the call site increments on hold). STATE down -> 0 (the call site's ftStatsHold then returns 99, so the post degrades anyway).
+  try { if (!env?.STATE || !fmId) return 0; return parseInt((await env.STATE.get("ftstats_hold:" + fmId)) || "0") || 0; } catch { return 0; }
+}
+async function espnProofStats(env, sc, day) { // ESPN summary numbers for one fixture, numeric eid only (fm… ids have no ESPN summary — espnIdFor resolves the numeric id or ""). Returns {home:{poss,shots,onT,corners}, away:{...}} as NUMBERS, or null. Never throws. Costs up to 2 subrequests (scoreboard via espnIdFor's cache + summary) — L5 only, deadline only, budget-reserved.
+  try {
+    const lg = ESPN_FALLBACK_LG(sc.league); if (!lg) return null;
+    const eid = await espnIdFor(env, lg, day, sc.home, sc.away);
+    if (!eid || String(eid).startsWith("fm")) return null;
+    SUB_N++;
+    const r = await fetch(`https://site.api.espn.com/apis/site/v2/sports/soccer/${lg}/summary?event=${eid}`, EH);
+    if (!r.ok) return null;
+    let j; try { j = await r.json(); } catch { return null; }
+    const teams = (j.boxscore || {}).teams || [];
+    const one = (t) => {
+      const arr = t.statistics || [];
+      const get = (n) => { const s = arr.find((x) => x.name === n); return s ? s.displayValue : null; };
+      const poss = parseFloat(get("possessionPct"));
+      if (poss === null || isNaN(poss)) return null;
+      const num = (n) => { const v = get(n); if (v === null) return null; const x = Math.round(parseFloat(v)); return isNaN(x) ? null : x; };
+      const shots = num("totalShots"), onT = num("shotsOnTarget"), corners = num("wonCorners");
+      if ([shots, onT, corners].some((v) => v === null)) return null;
+      return { poss: Math.round(poss), shots, onT, corners };
+    };
+    const h = teams.find((t) => t.homeAway === "home") || teams.find((t) => (t.team || {}).displayName && teamKey(t.team.displayName).k === teamKey(sc.home).k);
+    const a = teams.find((t) => t.homeAway === "away") || teams.find((t) => (t.team || {}).displayName && teamKey(t.team.displayName).k === teamKey(sc.away).k);
+    if (!h || !a) return null;
+    const hs = one(h), as = one(a); if (!hs || !as) return null;
+    const hk = teamKey(h?.team?.displayName || "").k, ak = teamKey(a?.team?.displayName || "").k;
+    if (hk === teamKey(sc.away).k && ak === teamKey(sc.home).k) return { home: as, away: hs };
+    return { home: hs, away: as };
+  } catch { return null; }
+}
+async function verifyFtStatsFinal(det, st, kind, ctx) { // async L0–L5 path (FT only; kind is "ft" at both call sites). ctx: {env, fmid, goals:{home,away}, nowMs, attempt, day, sc, dry}. Returns {ok, why, holdable, decision} — decision ∈ render|hold|drop. The call site acts: render -> attach stats; hold -> bounded retry (ftStatsHold, hn<=2); drop -> plain FT card NOW (the FT post is never delayed past the deadline). Never throws: any internal error degrades to drop — a stale-stats card must never render on an exception path.
+  const env = ctx.env, nowMs = ctx.nowMs || Date.now();
+  const done = (ok, why, holdable, decision) => ({ ok, why, holdable: !!holdable, decision: decision || (ok ? "render" : (holdable ? "hold" : "drop")) });
+  try {
+    const isFm = !!(st && st._period); // fm-sourced (fmStatsFrom) vs ESPN-sourced (no _period — cumulative by construction)
+    // --- sampling first (feeds L0 + L4 + the deadline clock; dry reads only, never writes) ---
+    let rec = null;
+    if (det?.header?.status?.finished) rec = ctx.dry ? await ftStatsReadRecord(env, ctx.fmid) : await ftStatsSample(env, ctx.fmid, det, nowMs);
+    // --- deadline: earlier of attempt>=3 and FT+12min from firstSeen (applies to every block below) ---
+    const held = (typeof ctx.attempt === "number") ? ctx.attempt : (ctx.fmid ? await ftStatsHoldCount(env, ctx.fmid) : 0);
+    const atDeadline = (held + 1 >= 3) || (rec && rec.f && nowMs - rec.f >= FT_STATS_DEGRADE_MS);
+    const block = (why, holdable) => done(false, why, holdable && !atDeadline, (holdable && !atDeadline) ? "hold" : "drop");
+    // --- L1 preconditions ---
+    if (!st) return block("ft-stats-missing", ftStatsHoldable(det));
+    if (isFm && !det) return block("ft-stats-nodet", true); // fm stats with no det to cross-check (fetch failed) — hold, retry next tick
+    if (det && !det?.header?.status?.finished) return block("ft-stats-not-finished", false); // FotMob says not finished — degrade at once (old behaviour; the FT post must not wait on a flapping status)
+    if (st._period && st._period !== "All") return block("ft-stats-not-All", ftStatsHoldable(det));
+    // --- L0 floor: the All block must be >=3 min past the first finished observation ---
+    // fm-sourced stats only: for ESPN-sourced stats (cumulative by construction) the
+    // trio design is L1+L2 only — the floor measures the FM All block's age, so it
+    // must not hold ESPN stats. (The sampling above still runs for both sources: the
+    // record feeds the deadline clock and later fm-sourced verifications.)
+    if (isFm && rec && rec.f && nowMs - rec.f < FT_STATS_FLOOR_MS) return block("ft-stats-too-fresh", true);
+    // --- L2 scoreline consistency (both sources; goals from the FT scoreline the post already carries) ---
+    const gh = parseInt(ctx.goals && ctx.goals.home), ga = parseInt(ctx.goals && ctx.goals.away);
+    if (!isNaN(gh) && !isNaN(ga)) {
+      const num = (v) => { const x = parseInt(v); return isNaN(x) ? null : x; };
+      for (const [side, gl] of [["home", gh], ["away", ga]]) {
+        const s = st[side]; if (!s) return block("ft-stats-missing", ftStatsHoldable(det));
+        const onT = num(s.onTarget), shots = num(s.shots);
+        if (onT === null || shots === null) return block("ft-stats-unparsed", true);
+        if (onT < gl || shots < onT) return block("ft-stats-score-inconsistent", true); // Brentford: onT 3 < 4 goals — the All block is partial, whatever the event list says
+      }
+    }
+    // --- L3 additivity (fm-sourced only; ESPN stats are cumulative by construction) ---
+    let blockWhy = null;
+    if (isFm) {
+      const all = fmPeriodNums(st._all ?? det?.content?.stats?.Periods?.All);
+      const fh = fmPeriodNums(st._fh ?? det?.content?.stats?.Periods?.FirstHalf);
+      const sh = fmPeriodNums(st._sh ?? det?.content?.stats?.Periods?.SecondHalf);
+      if (!all) blockWhy = "ft-stats-no-all"; // fmStatsFrom would have returned null — defensive; treat as unproven
+      else if (!fh || !sh) blockWhy = "ft-stats-no-periods"; // a period block is missing — cannot prove additivity; hold bounded (the block may land)
+      else {
+        let partial = false, allEqFh = true, shNonZero = false;
+        for (const k of ["shots", "onT", "corners"]) for (const i of [0, 1]) {
+          if (all[k][i] < fh[k][i] + sh[k][i]) partial = true;
+          if (all[k][i] !== fh[k][i]) allEqFh = false;
+          if (sh[k][i] > 0) shNonZero = true;
+        }
+        if (allEqFh && shNonZero) blockWhy = "ft-stats-stale-vs-FirstHalf"; // All == FH exactly while the 2nd half produced stats — the snapshot predates the 2nd half (checked BEFORE partial: All==FH with a non-zero SH is also All < FH+SH)
+        else if (partial) blockWhy = "ft-stats-partial";
+        // All == FH with an all-zero SH is a legitimate dead 0-0 second half (0-0-safe) — pass.
+      }
+      // --- L4 stability (fm-sourced only): the current All-block hash unchanged for >=120s ---
+      if (!blockWhy) {
+        const curSig = (st && st._sig) || fmPeriodSig(st._all ?? det?.content?.stats?.Periods?.All);
+        if (!curSig) blockWhy = "ft-stats-no-sig";
+        else if (!rec || rec.s !== curSig || !rec.ss || nowMs - rec.ss < FT_STATS_STABLE_MS) blockWhy = "ft-stats-not-stable";
+      }
+    }
+    if (!blockWhy) return done(true, "ft-stats-final", false, "render");
+    if (!atDeadline) return done(false, blockWhy, true, "hold");
+    // --- L5 ESPN at the deadline only (proof/veto, never a requirement) ---
+    // Applies to L3/L4 blockers only: an L2 scoreline failure is already vetoed by the post's own scoreline, and L1 failures have nothing to compare.
+    if ((blockWhy === "ft-stats-partial" || blockWhy === "ft-stats-stale-vs-FirstHalf" || blockWhy === "ft-stats-not-stable" || blockWhy === "ft-stats-no-periods" || blockWhy === "ft-stats-no-all" || blockWhy === "ft-stats-no-sig") && ctx.sc && subCount() <= SUB_LIM - FT_STATS_ESPN_RESERVE) {
+      const ep = await espnProofStats(env, ctx.sc, ctx.day || ymd(new Date(nowMs)));
+      if (ep) {
+        const all = fmPeriodNums(st._all ?? det?.content?.stats?.Periods?.All);
+        if (all) {
+          let agree = true;
+          for (const [side, e] of [["home", ep.home], ["away", ep.away]]) {
+            const i = side === "home" ? 0 : 1;
+            const aPoss = all.poss ? all.poss[i] : null;
+            if (aPoss !== null && Math.abs(e.poss - aPoss) > 1) agree = false; // possession ±1 (rounded ints)
+            if (e.shots !== all.shots[i] || e.onT !== all.onT[i]) agree = false; // shots and on-target exact
+            if (Math.abs(e.corners - all.corners[i]) > 1) agree = false; // corners ±1
+          }
+          if (agree) return done(true, "ft-stats-espn-proof", false, "render");
+          return done(false, "ft-stats-espn-veto", false, "drop");
+        }
+      }
+    }
+    return done(false, "ft-stats-unproven", false, "drop");
+  } catch { return done(false, "ft-stats-error", false, "drop"); } // never throw into the call site — an exception degrades to the plain FT card
+}
 async function ftStatsHold(env, fmId) { // bounded FT-stats hold counter: returns the attempt count (1-based); STATE down -> 99 (degrade to the plain card, never hold forever). TTL 30 min (the FT freshness window).
   try {
     const k = "ftstats_hold:" + fmId;
@@ -1752,6 +1909,7 @@ async function verifyFeedFt(env, sc, actor) { // {v, why, mid} — FT verificati
     const mid = await fmFindMatch(env, sc, wantKey);
     if (!mid) return { v: "unknown", why: "U1-no-match", mid: null };
     const det = await fmDetails(env, mid);
+    try { await ftStatsSample(env, mid, det, Date.now()); } catch {} // 2026-11-29 (audit Pass C E11): stability sampling — the FT verification fetch is usually the FIRST finished observation, minutes before compose; without it L4 could never pass in time (cold start would hold till degrade). Best-effort only.
     const d = verifyFtDecide(det, sc);
     return { ...d, mid };
   } catch { return { v: "unknown", why: "U1-error", mid: null }; }
@@ -5770,7 +5928,15 @@ async function run__0(env, dry = false) {
         if (card.goal) { if (card.goal.player) card.goal.player = await resolve(card.goal.player, env); if (card.goal.team) card.goal.team = await resolve(card.goal.team, env); }
         if (card.red) { if (card.red.player) card.red.player = await resolve(card.red.player, env); if (card.red.team) card.red.team = await resolve(card.red.team, env); }
         let merged = null; // 2026-11-21 item 56b (Momo: stats INSIDE the FT card — the 16 Nov "FT always standard, merged is HT-only" premise is REVERSED): merged stats card on HT and FT; never a separate stats post
-        if ((kind === "ht" || kind === "ft") && card.hcr && card.acr && card.lgEn) { try { const st = await espnStatsFor(env, { home: card.homeEn, away: card.awayEn, league: card.lgEn, hs: card.hs, as: card.as }, kind); const smid = ftMid || htMid; const sdet = smid ? await fmDetails(env, smid) : null; const sg = verifyFtStats(sdet, st, kind); if (sg.ok && st) { const { _period, ...clean } = st; card.stats = clean; merged = statsCardUrl(kind, card); } else if (kind === "ft") { await guardLog(env, "ft_stats_stale", ar, [actor, sg.why, smid ? "fm" + smid : ""]); if (sg.holdable && !dry) { const hn = await ftStatsHold(env, smid || (card.homeEn + "|" + card.awayEn)); if (hn <= 2) { await capUndo(env); blockedAny = true; continue; } await guardLog(env, "ft_stats_stale", ar, [actor, "held_2ticks_degraded", smid ? "fm" + smid : ""]); } } } catch {} } // 2026-11-24 (stale FT stats): guard rejects a non-All / stale FT block — the plain FT card posts (score/scorers verified, stats dropped), never a stale stats card; a not-yet-landed All block holds the high-water mark (blockedAny) for <=2 ticks, then degrades to plain. _period is stripped before any renderer sees the stats. (HT: a failed guard degrades silently to the plain card, as before — no ft_stats_stale log.)
+        if ((kind === "ht" || kind === "ft") && card.hcr && card.acr && card.lgEn) { try {
+          const st = await espnStatsFor(env, { home: card.homeEn, away: card.awayEn, league: card.lgEn, hs: card.hs, as: card.as }, kind);
+          const smid = ftMid || htMid; const sdet = smid ? await fmDetails(env, smid) : null;
+          // 2026-11-29 (audit Pass C E11): FT uses the async L0–L5 final verifier (ctx + await); HT keeps the legacy sync guard untouched (verifyFtStats without ctx).
+          const sg = kind === "ft" ? await verifyFtStats(sdet, st, kind, { env, fmid: smid ? String(smid) : null, goals: { home: parseInt(card.hs), away: parseInt(card.as) }, nowMs: Date.now(), attempt: smid ? await ftStatsHoldCount(env, smid) : 0, day: ymd(new Date()), sc: { home: card.homeEn, away: card.awayEn, league: card.lgEn, hs: card.hs, as: card.as }, dry }) : verifyFtStats(sdet, st, kind);
+          if (kind === "ft") { try { await guardLog(env, "ft_stats_check", ar, [actor, sg.ok ? "render" : (sg.decision || "drop"), sg.why, smid ? "fm" + smid : ""]); } catch {} } // always-on row: every FT stats decision is decidable from one row (Q4 lesson — the guard never fired for Brentford, so the cause was undecidable)
+          if (sg.ok && st) { const { _period, ...clean } = st; card.stats = clean; merged = statsCardUrl(kind, card); }
+          else if (kind === "ft") { await guardLog(env, "ft_stats_stale", ar, [actor, sg.why, smid ? "fm" + smid : ""]); if (sg.decision === "hold" && !dry) { const hn = await ftStatsHold(env, smid || (card.homeEn + "|" + card.awayEn)); if (hn <= 2) { await capUndo(env); blockedAny = true; continue; } await guardLog(env, "ft_stats_stale", ar, [actor, "held_2ticks_degraded", smid ? "fm" + smid : ""]); } }
+        } catch {} } // 2026-11-24 (stale FT stats): guard rejects a non-All / stale FT block — the plain FT card posts (score/scorers verified, stats dropped), never a stale stats card; a not-yet-landed All block holds the high-water mark (blockedAny) for <=2 ticks, then degrades to plain. _period is stripped before any renderer sees the stats. (HT: a failed guard degrades silently to the plain card, as before — no ft_stats_stale log.)
         image = await cardImageFor(env, kind, card, actor, dry, merged, ar); if (!image && !dry) { try { await guardLog(env, "post_text_only", ar, [actor, kind]); } catch {} } // 2026-11-25: a post going out text-only must be loud in the guard log, never silent
       } // 2026-11-24 emerald swap: cardImageFor owns the flip + loud-fail (legacy chain byte-identical when CARD_TEMPLATE=legacy)
       let evK = "", evgK = [], skK = "", skFmK = ""; // 2026-11-17 v78: retain the shared KO key so a failed post can release it; v81: evgK is now the ARRAY of minute keys (exact ±1) from claimMinKeys; 2026-11-25: skFmK is the canonical fm KO key, released on the same failure paths as skK.
@@ -9933,6 +10099,7 @@ async function mustCoverTick(env, dry = false) {
       // --- FT (finished): one post, scorers from FotMob (names, not just minutes) ---
       // The finished-records sweep (fmFinishedRecs) is the DESIGNATED FT publisher (§5.8): every finished match in a covered league gets its FT from FotMob, whether or not the feed ever mentioned it. The feed FT is a fast path for the same post (dedupe decides which wins), not the only path.
       if (truth.state === "finished") {
+        try { await ftStatsSample(env, rec.fmId, det, Date.now()); } catch {} // 2026-11-29 (audit Pass C E11): stability sampling — the per-tick mustCover det fetch is the earliest finished observation on this path (same role as the verifyFeedFt hook on the feed path). Best-effort only.
         // 2026-11-20 RADICAL: FT freshness guard — a must-cover FT posts only
         // within 5h of kickoff (a cap-blocked FT must not go out hours late).
         const koTs = Date.parse(det?.general?.matchTimeUTCDate || ""); const staleFt = !!(koTs && Date.now() - koTs > 5 * 3600 * 1000); // F-WAVE chunk05 P0-1: staleness guards ONLY the FT post itself — the old early continue also skipped the missed-goal/red sweeps below, so a late-listed goal had no path once KO+5h passed.
@@ -10336,7 +10503,16 @@ async function mcPublish(env, ar, kind, top, ev, claimKey, dry, cardObj, score =
       if (card.red) { if (card.red.player) card.red.player = await resolve(card.red.player, env); if (card.red.team) card.red.team = await resolve(card.red.team, env); }
       if (!dry || env.CREST_DRY === "true") await cardCrests(env, card, "espn");
       let merged = null; // 2026-11-21 item 56b: merged stats card restored on FT on this path too (FotMob/must-cover — the feed path alone would leave every FotMob FT on the standard card); HT unchanged here (standard card, as before — the merged HT card lives on the feed path only)
-      if (kind === "ft" && card.hcr && card.acr && card.lgEn) { try { const st = await espnStatsFor(env, { home: card.homeEn, away: card.awayEn, league: card.lgEn, hs: card.hs, as: card.as }, "ft"); const mfmId = ev && String(ev.id || "").startsWith("fm") ? String(ev.id).slice(2) : null; const mdet = mfmId ? await fmDetails(env, mfmId) : null; const mg = verifyFtStats(mdet, st, "ft"); if (mg.ok && st) { const { _period, ...clean } = st; card.stats = clean; merged = statsCardUrl(kind, card); } else { await guardLog(env, "ft_stats_stale", ar, ["mustcover", mg.why, mfmId ? "fm" + mfmId : ""]); if (mg.holdable && !dry && mfmId) { const hn = await ftStatsHold(env, mfmId); if (hn <= 2) return false; await guardLog(env, "ft_stats_stale", ar, ["mustcover", "held_2ticks_degraded", "fm" + mfmId]); } } } catch {} } // 2026-11-24 (stale FT stats): same guard as the feed path — a stale FT block degrades to the plain FT card (never rendered, never drops the post); a not-yet-landed All block returns false so the next tick retries (bounded <=2 ticks, then plain). _period stripped before render.
+      if (kind === "ft" && card.hcr && card.acr && card.lgEn) { try {
+        const st = await espnStatsFor(env, { home: card.homeEn, away: card.awayEn, league: card.lgEn, hs: card.hs, as: card.as }, "ft");
+        const mfmId = ev && String(ev.id || "").startsWith("fm") ? String(ev.id).slice(2) : null;
+        const mdet = mfmId ? await fmDetails(env, mfmId) : null;
+        // 2026-11-29 (audit Pass C E11): FT uses the async L0–L5 final verifier (ctx + await).
+        const mg = await verifyFtStats(mdet, st, "ft", { env, fmid: mfmId, goals: { home: parseInt(card.hs), away: parseInt(card.as) }, nowMs: Date.now(), attempt: mfmId ? await ftStatsHoldCount(env, mfmId) : 0, day: (ev && ev.day) || ymd(new Date()), sc: { home: card.homeEn, away: card.awayEn, league: card.lgEn, hs: card.hs, as: card.as }, dry });
+        try { await guardLog(env, "ft_stats_check", ar, ["mustcover", mg.ok ? "render" : (mg.decision || "drop"), mg.why, mfmId ? "fm" + mfmId : ""]); } catch {} // always-on row: every FT stats decision is decidable from one row (Q4 lesson)
+        if (mg.ok && st) { const { _period, ...clean } = st; card.stats = clean; merged = statsCardUrl(kind, card); }
+        else { await guardLog(env, "ft_stats_stale", ar, ["mustcover", mg.why, mfmId ? "fm" + mfmId : ""]); if (mg.decision === "hold" && !dry && mfmId) { const hn = await ftStatsHold(env, mfmId); if (hn <= 2) return false; await guardLog(env, "ft_stats_stale", ar, ["mustcover", "held_2ticks_degraded", "fm" + mfmId]); } }
+      } catch {} } // 2026-11-24 (stale FT stats): same guard as the feed path — a stale FT block degrades to the plain FT card (never rendered, never drops the post); a not-yet-landed All block returns false so the next tick retries (bounded <=2 ticks, then plain). _period stripped before render.
       image = await cardImageFor(env, kind, card, "mustcover", dry, merged, ar); if (!image && !dry) { try { await guardLog(env, "post_text_only", ar, ["mustcover", kind]); } catch {} } // 2026-11-25: a post going out text-only must be loud in the guard log, never silent
     }
   } catch (e) { image = ""; try { await guardLog(env, "card_build_throw", ar, ["mustcover", kind, String(e && e.message || e).slice(0, 80)]); } catch {} } // 2026-11-25: a card-build throw must never keep the corrupt /img/*.jpg default — text-only + loud log instead
