@@ -170,7 +170,7 @@ ok("5g RSS: garbage -> [] (never throws)", srcBxParseRss("not xml at all").lengt
   ok("7a FightMag up -> via fightmag, ok true, 2 results", out.ok === true && out.via === "fightmag" && out.results.length === 2, JSON.stringify(out));
   ok("7b FightMag up -> posts carry modified_gmt for caller polling", Array.isArray(out.posts) && out.posts.length === 1 && out.posts[0].modified_gmt === "2026-11-28T23:15:00" && out.posts[0].id === 87852, JSON.stringify(out.posts));
   ok("7c FightMag up -> exactly 1 fetch (no ALT fetches)", fetchCalls.length === 1 && fetchCalls[0].includes("fightmag"), fetchCalls.join(","));
-  ok("7d FightMag up -> SUB_N counted once", subCount() === 1, String(subCount()));
+  ok("7d FightMag up -> SUB_N counted once", subCount(env) === 1, String(subCount(env)));
   const out2 = await srcBoxingResults(env);
   ok("7e second call within TTL 60 -> KV cache, still 1 fetch total", fetchCalls.length === 1 && out2.via === "fightmag" && out2.results.length === 2, fetchCalls.join(","));
 }

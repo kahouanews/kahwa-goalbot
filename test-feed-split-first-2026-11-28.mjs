@@ -67,9 +67,9 @@ console.log("== B. SUB_N accounting ==");
     if (String(url).includes("fotmob.com")) return jsonResp({ leagues: [] });
     return new Response("{}", { status: 404 });
   };
-  subReset(0);
+  subReset(env, 0);
   await fmDayBundle(env, "20261128");
-  check("fmDayBundle fetch counted", subCount() === 1, "subCount=" + subCount());
+  check("fmDayBundle fetch counted", subCount(env) === 1, "subCount=" + subCount(env));
   globalThis.fetch = realFetch;
 }
 {
@@ -78,14 +78,14 @@ console.log("== B. SUB_N accounting ==");
     if (String(url).includes("site.api.espn.com")) return jsonResp({ events: [] });
     return new Response("{}", { status: 404 });
   };
-  subReset(0);
+  subReset(env, 0);
   const r1 = await verifyEspnGoal(env, { league: "CAF Champions League", home: "Zamalek SC", away: "Club Africain" }, 5, "Zamalek SC", "Chico Banze");
-  check("verifyEspnGoal scoreboard fetch counted once", subCount() === 1, "subCount=" + subCount() + " r=" + JSON.stringify(r1));
+  check("verifyEspnGoal scoreboard fetch counted once", subCount(env) === 1, "subCount=" + subCount(env) + " r=" + JSON.stringify(r1));
   const r2 = await verifyEspnGoal(env, { league: "CAF Champions League", home: "Zamalek SC", away: "Club Africain" }, 5, "Zamalek SC", "Chico Banze");
-  check("verifyEspnGoal memo hit counts nothing more", subCount() === 1, "subCount=" + subCount());
-  subReset(0);
+  check("verifyEspnGoal memo hit counts nothing more", subCount(env) === 1, "subCount=" + subCount(env));
+  subReset(env, 0);
   const ok = await espnFinalCheck(env, { league: "CAF Champions League", home: "Zamalek SC", away: "Club Africain" }, 1, 0, "20261128");
-  check("espnFinalCheck fetches both days (2 counted)", subCount() === 2 && ok === false, "subCount=" + subCount() + " ok=" + ok);
+  check("espnFinalCheck fetches both days (2 counted)", subCount(env) === 2 && ok === false, "subCount=" + subCount(env) + " ok=" + ok);
   globalThis.fetch = realFetch;
 }
 {
@@ -112,7 +112,7 @@ console.log("== C. feed_split_fail census + wrapper ==");
 }
 {
   const env = makeEnv({ QUOTA_KEY: "test-key" });
-  subReset(7);
+  subReset(env, 7);
   const started = { mode: "split", call: Promise.reject(new Error("Too many subrequests by single Worker invocation")), t0: Date.now() };
   const out = await feedSplitFinish(env, started);
   check("rejected split call -> skipped", out === "skipped", "out=" + out);

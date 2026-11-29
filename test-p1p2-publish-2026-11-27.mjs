@@ -599,13 +599,14 @@ console.log("== P2-35 feed: actor guard + proactive budget stop ==");
   // Subrequest counting: one empty Bluesky feed per actor.
   if (typeof subReset !== "function" || typeof subCount !== "function") { check("P2-35 subReset/subCount exported", false, "not exported on this tree"); }
   else {
-    subReset(0);
+    const env = makeEnv();
+    subReset(env, 0);
     let fetchCalls = 0;
     globalThis.fetch = async (url) => { if (String(url).includes("bsky.app")) { fetchCalls++; return { ok: true, status: 200, json: async () => ({ feed: [] }) }; } return new Response("{}", { status: 404 }); };
-    await run(makeEnv(), true);
+    await run(env, true);
     globalThis.fetch = realFetch;
-    check("P2-35 count: one subrequest counted per actor fetch", subCount() === fetchCalls && fetchCalls > 0, "subCount=" + subCount() + " calls=" + fetchCalls);
-    subReset(0);
+    check("P2-35 count: one subrequest counted per actor fetch", subCount(env) === fetchCalls && fetchCalls > 0, "subCount=" + subCount(env) + " calls=" + fetchCalls);
+    subReset(env, 0);
   }
 }
 {
@@ -653,7 +654,7 @@ console.log("== P2-35 feed: actor guard + proactive budget stop ==");
     globalThis.fetch = async (url) => {
       if (String(url).includes("bsky.app")) {
         fetchCalls++;
-        if (!seeded) { seeded = true; subReset(44); } // +1 for this fetch itself = 45 by actor 2
+        if (!seeded) { seeded = true; subReset(env, 44); } // +1 for this fetch itself = 45 by actor 2
         return { ok: true, status: 200, json: async () => ({ feed: [] }) };
       }
       return new Response("{}", { status: 404 });
@@ -665,10 +666,10 @@ console.log("== P2-35 feed: actor guard + proactive budget stop ==");
     const log = JSON.parse((await env.STATE.get("guard:log")) || "[]");
     check("P2-35 budget stop: actors after the budget stop are NOT fetched", fetchCalls === 2, "calls=" + fetchCalls);
     check("P2-35 budget stop: feed_budget_stop guard-logged", logHas(log, "feed_budget_stop", /45\/45/), JSON.stringify(log.map((l) => l.what)));
-    subReset(0);
+    subReset(env, 0);
   }
 }
-check("P2-35 source: all six verify gates carry the budget condition", (SRC.match(/SUB_N < SUB_LIM/g) || []).length >= 6, "matches=" + (SRC.match(/SUB_N < SUB_LIM/g) || []).length);
+check("P2-35 source: all six verify gates carry the budget condition", (SRC.match(/runCtx\(env\)\.subN < SUB_LIM/g) || []).length >= 6, "matches=" + (SRC.match(/runCtx\(env\)\.subN < SUB_LIM/g) || []).length);
 check("P2-35 source: SUB_LIM is 45", SRC.includes("const SUB_LIM = 45"), "SUB_LIM line not found");
 
 // ---------- P2-34 seals: verified closed by P0-8/P0-9 (no code change) ----------
