@@ -1208,6 +1208,18 @@ function fmScorersFrom(det, sc, posted) { // same shape as espnScorersFallback {
   if (!lines.length) return null;
   return { blk: `\n\n⚽ الأهداف:\n${lines.join("\n")}`, home: per[sc.home] || [], away: per[sc.away] || [] };
 }
+function fmPeriodNums(per) { // Pass C E11: {poss, shots, onT, corners} number pairs per side | null (null when any counting stat is missing). poss may itself be null (key absent) — callers treat it as unknown, never as zero.
+  const items = (per?.stats || []).flatMap((g) => g.stats || []);
+  const get = (k) => { const x = items.find((s) => s && s.key === k && Array.isArray(s.stats) && typeof s.stats[0] === "number" && typeof s.stats[1] === "number"); return x ? [x.stats[0], x.stats[1]] : null; };
+  const shots = get("total_shots"), onT = get("ShotsOnTarget"), corners = get("corners");
+  if (!shots || !onT || !corners) return null;
+  return { poss: get("BallPossesion"), shots, onT, corners };
+}
+function fmPeriodSig(per) { // Pass C E11: stability signature of one period block ("poss|shots|onT|corners" per side). "" when the block has no counting stats.
+  const n = fmPeriodNums(per); if (!n) return "";
+  const p = (v) => (v === null || v === undefined ? "?" : String(v));
+  return `${p(n.poss && n.poss[0])}|${n.shots[0]}|${n.onT[0]}|${n.corners[0]}/${p(n.poss && n.poss[1])}|${n.shots[1]}|${n.onT[1]}|${n.corners[1]}`;
+}
 function fmStatsFrom(det, kind, sc) { // same shape as espnStatsFor {home, away} with string fields + internal _period ("All"|"FirstHalf") — callers MUST strip _period before the stats reach a renderer. 2026-11-24 (Real Madrid 5-1 PSV FT card carried HT stats): the period is a function of the match state — FT (kind==="ft") OR a finished match reads Periods.All ONLY (never FirstHalf, never SecondHalf alone, never FirstHalf+SecondHalf — possession is a percentage); HT/live reads FirstHalf ?? All (identical at HT).
   const P = det?.content?.stats?.Periods || {};
   const finished = !!det?.header?.status?.finished;
@@ -1236,6 +1248,17 @@ function fmStatsFrom(det, kind, sc) { // same shape as espnStatsFor {home, away}
   // header teams are matchable, else keep the header order (today's behaviour).
   if (sc) { const h0 = teamKey(det?.header?.teams?.[0]?.name || "").k, a1 = teamKey(det?.header?.teams?.[1]?.name || "").k;
     if (h0 === teamKey(sc.away).k && a1 === teamKey(sc.home).k) { const t = res.home; res.home = res.away; res.away = t; } }
+  // 2026-11-29 (audit Pass C E11): verification metadata as NON-ENUMERABLE
+  // props — direct access only (st._all etc.); spread/Object.keys/JSON see
+  // exactly {home, away, _period} as before, so the (g) call-site-strip check
+  // in test-ft-stats-period-2026-11-24.mjs and every renderer stay
+  // byte-identical. _sig is the sig of the RETURNED period block (== All on
+  // the FT path); _fetchedAt is Date.now() at call time — fmDetails exposes
+  // no fetch timestamp (Opus [verify] item), so this is the closest clock.
+  Object.defineProperties(res, {
+    _all: { value: P.All || null }, _fh: { value: P.FirstHalf || null }, _sh: { value: P.SecondHalf || null },
+    _sig: { value: fmPeriodSig(per) }, _fetchedAt: { value: Date.now() },
+  });
   return res;
 }
 async function fotmobScorersByTeams(env, sc) { // FotMob scorers for ANY match (incl. friendlies — no ESPN league needed): find the match by team names + date, then matchDetails. 2026-11-17 (Momo: Malaysia-Yemen FT posted with NO scorers — the feed carried only 2 of 3 scorer names so scorersBlock fail-closed, and "International Friendly" is not in ESPN_FALLBACK_LG so the ESPN fallback returned null). FotMob covers every match; verified live on Malaysia-Yemen (id 6539353): Chin 6', Chin 58', Al-Sheraji 77'.
@@ -1684,11 +1707,8 @@ function verifyFtDecide(det, sc) { // PURE decision on fetched details (null = F
 // holdable=true means FotMob's All block has not landed yet (finished, 2nd-half goals exist, but All
 // is missing or identical to FirstHalf) — the caller may hold/retry, bounded to <=2 ticks, then degrade.
 function fmPeriodCounts(per) { // [shotsH, shotsA, onTH, onTA, cornersH, cornersA] | null — counting stats only (possession is a percentage, never compared for equality)
-  const items = (per?.stats || []).flatMap((g) => g.stats || []);
-  const get = (k) => { const x = items.find((s) => s && s.key === k && Array.isArray(s.stats) && typeof s.stats[0] === "number" && typeof s.stats[1] === "number"); return x ? [x.stats[0], x.stats[1]] : null; };
-  const sh = get("total_shots"), ot = get("ShotsOnTarget"), co = get("corners");
-  if (!sh || !ot || !co) return null;
-  return [sh[0], sh[1], ot[0], ot[1], co[0], co[1]];
+  const n = fmPeriodNums(per); if (!n) return null;
+  return [n.shots[0], n.shots[1], n.onT[0], n.onT[1], n.corners[0], n.corners[1]];
 }
 function fmSecondHalfGoals(det) { // true when FotMob lists a goal after minute 45 (a goal implies a 2nd-half shot on target, so All must exceed FirstHalf)
   return (det?.content?.matchFacts?.events?.events || []).some((x) => x && x.type === "Goal" && (+x.time || 0) > 45);
