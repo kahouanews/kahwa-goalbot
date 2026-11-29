@@ -59,9 +59,9 @@ console.log("== A. source assertions ==");
   ok("A4 koClaimTake precedes the koSharedKey claim", takeIdx > 0 && sharedIdx > 0 && takeIdx < sharedIdx, `take=${takeIdx} shared=${sharedIdx}`);
   // A5: the dup_ko_claim loser path — capUndo + skip, releasing nothing (no unclaim on that line).
   const dupLine = src.split("\n").find((l) => l.includes('skip: "dup_ko_claim"'));
-  ok("A5 loser skips as dup_ko_claim after capUndo, releasing nothing", !!dupLine && dupLine.includes("capUndo(env,") && !dupLine.includes("unclaim") && !dupLine.includes("koClaimRelease"));
+  ok("A5 loser skips as dup_ko_claim after capUndo, releasing nothing", !!dupLine && dupLine.includes("capUndo(env)") && !dupLine.includes("unclaim") && !dupLine.includes("koClaimRelease"));
   // A6: released in the publish-failure block (the line carrying the budget/guard_block failure list).
-  const failLine = src.split("\n").find((l) => l.includes('res.via === "budget"') && l.includes("capUndo(env,"));
+  const failLine = src.split("\n").find((l) => l.includes('res.via === "budget"') && l.includes("capUndo(env)"));
   ok("A6 failure block releases the ko:claim: key too", !!failLine && failLine.includes("koClaimRelease(env, ymd(new Date(e.date)), String(e.id))"));
   // A7: 24 h overwrite + deferred "in" write sit next to the ko:posted: marker write.
   const lines = src.split("\n");

@@ -234,9 +234,9 @@ const fresh = (flag = "1") => { resetModes(); resetCounts(); subReset(0); return
 
 // ---------- (9) subrequest budget: details skipped at the cap, list still returns ----------
 {
-  const env = fresh(); subReset(env, 44); // 1 left: list fetch consumes it, details must be skipped
+  const env = fresh(); subReset(44); // 1 left: list fetch consumes it, details must be skipped
   const out = await srcFootballAlgDay(env, YMD);
-  ok("9a budget-exhausted tick still returns the list (scorers []), via 365scores", out.ok === true && out.via === "365scores" && out.games.length === 4 && out.games.every((g) => g.scorers.length === 0), JSON.stringify({ via: out.via, n: out.games.length, subs: subCount(env) }));
+  ok("9a budget-exhausted tick still returns the list (scorers []), via 365scores", out.ok === true && out.via === "365scores" && out.games.length === 4 && out.games.every((g) => g.scorers.length === 0), JSON.stringify({ via: out.via, n: out.games.length, subs: subCount() }));
   ok("9b no detail fetches happened at the budget cap", fetchCount.s365detail === 0, `details ${fetchCount.s365detail}`);
 }
 

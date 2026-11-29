@@ -156,7 +156,7 @@ ok("F0 SRC_F1_ON: unset/null/''/'1'/'true' on, '0'/'false' off", SRC_F1_ON({}) =
   const env = fakeEnv();
   const a = await srcF1Results(env, "2026", "21", { sessionKey: 9854 });
   ok("R1 Jolpica primary -> via jolpica, P1 Verstappen", a.ok === true && a.via === "jolpica" && a.results[0].driver === "Max Verstappen", JSON.stringify(a).slice(0, 200));
-  ok("R2 one fetch costs exactly SUB_N 1", subCount(env) === 1 && mock.calls.length === 1 && mock.calls[0].includes("api.jolpi.ca"), "SUB_N=" + subCount(env) + " calls=" + mock.calls.join("|"));
+  ok("R2 one fetch costs exactly SUB_N 1", subCount() === 1 && mock.calls.length === 1 && mock.calls[0].includes("api.jolpi.ca"), "SUB_N=" + subCount() + " calls=" + mock.calls.join("|"));
 }
 
 // ---------- (6) failover order ----------
