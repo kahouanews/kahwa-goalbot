@@ -11217,13 +11217,14 @@ async function standingsRun(env, dry = false, force = false) {
         const w = j.parse?.wikitext || "", i = w.indexOf("Sports table"); if (i < 0) { out.push({ id: L.k, skip: "no wiki table" }); continue; }
         const t = w.slice(i, i + 9000);
         const upd = Date.parse((t.match(/\|update\s*=\s*([^\n|<]+)/) || [])[1] || "");
-        if (!force && !(upd >= Date.parse(lastFTDay.slice(0, 4) + "-" + lastFTDay.slice(4, 6) + "-" + lastFTDay.slice(6, 8)))) { out.push({ id: L.k, skip: "wiki not updated yet" }); continue; } // wiki not updated through the last finished match yet, retry later
+        if (!force && Number.isFinite(upd) && !(upd >= Date.parse(lastFTDay.slice(0, 4) + "-" + lastFTDay.slice(4, 6) + "-" + lastFTDay.slice(6, 8)))) { out.push({ id: L.k, skip: "wiki not updated yet" }); continue; } // wiki not updated through the last finished match yet, retry later (unparseable update= falls through to the 2h settle gate)
         const rows = stWikiRowsFromText(w); if (!rows) { out.push({ id: L.k, skip: "no wiki table" }); continue; } // P1-15: rows parsed by the shared helper (also used by the 24h re-check)
         tables = [{ rows, zone: "", suf: "" }];
       } catch { out.push({ id: L.k, skip: "wiki fetch" }); continue; }
     } else {
-      let j; try { j = await (await fetch(`https://site.api.espn.com/apis/v2/sports/soccer/${L.k}/standings`, EH)).json(); } catch { out.push({ id: L.k, skip: "standings fetch" }); continue; }
+      let j; try { const r = await fetch(`https://site.api.espn.com/apis/v2/sports/soccer/${L.k}/standings`, EH); if (!r.ok) throw new Error("http " + r.status); j = await r.json(); if (!Array.isArray(j.children)) throw new Error("no children"); } catch (e) { try { await guardLog(env, "st_standings_fetch", "", [L.k, String(e && e.message || e).slice(0, 80)]); } catch {} out.push({ id: L.k, skip: "standings fetch" }); continue; }
       const kids = j.children || [];
+      if (!kids.length) { await guardLog(env, "standings_empty", "", [L.k]); out.push({ id: L.k, skip: "standings empty" }); continue; }
       tables = kids.map((ch, ci) => {
         const en = ch.standings?.entries || [];
         const st = (e, n) => (e.stats || []).find((s) => s.name === n)?.value ?? 0;
@@ -11231,7 +11232,7 @@ async function standingsRun(env, dry = false, force = false) {
           id: String(e.team?.id || ""), logo: e.team?.logos?.[0]?.href || "", W: st(e, "wins"), D: st(e, "ties"), L: st(e, "losses"), GF: st(e, "pointsFor"), GA: st(e, "pointsAgainst"), GD: st(e, "pointDifferential"), PTS: st(e, "points"), note: e.note?.description || "" })) // 2026-11-24 end-round: full rows for the endpoint payload (the thin {t,p,g,d,r} shape is kept for stTableSig + the caption)
           .sort((a, b) => (a.r || 99) - (b.r || 99) || b.p - a.p || b.d - a.d);
         const zn = (ch.name || "").match(/group\s+([A-F])/i)?.[1]?.toUpperCase() || "";
-        return { rows, zone: kids.length > 1 ? (ST_ZONE_AR[zn] || zn) : "", suf: kids.length > 1 ? `:${ci}` : "" };
+        return { rows, zone: kids.length > 1 ? (ST_ZONE_AR[zn] || zn) : "", suf: kids.length > 1 ? `:${zn ? "ABCDEF".indexOf(zn) : ci}` : "" };
       });
     }
     // 2026-11-27 (Luna N-P1-6): the banned-team policy on the SOURCE rows, before EITHER rendering path (emerald or legacy card) — the legacy path had no row-level check (send2 checks the caption only, which carries no team names; the T2 path does check, in t2Standings). Fail closed for the whole league's tables: no post, no seal, the next tick retries.
@@ -11268,6 +11269,7 @@ async function standingsRun(env, dry = false, force = false) {
           out.push({ id: L.k, skip: "no qualifiers in this zone" }); continue;
         }
         const nextKey = poData.nextKey;
+        if (nextKey && !ST_PLAYOFF_AR[nextKey]) { await guardLog(env, "st_playoff_unmapped", "", [L.k, String(nextKey)]); out.push({ id: L.k, skip: `unmapped playoff stage ${nextKey}` }); continue; } // fail-closed, NO seal: retries after ST_PLAYOFF_AR gains the key
         const head = nextKey ? `✅ المتأهلون إلى ${ST_PLAYOFF_AR[nextKey]} في ${L.ar}${zt}:` : `🏆 بطل ${L.ar}:`;
         const qLines = quals.map((n) => `• ${tr(n)}`);
         const pLines = poData.next.map((p) => `• ${tr(p.home)} × ${tr(p.away)}`);
