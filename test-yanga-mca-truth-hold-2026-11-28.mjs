@@ -109,16 +109,17 @@ const setup = (koMinAgo, st = "in") => {
 ok("KO_TRUTH_RESCUE_MS is 90 min", KO_TRUTH_RESCUE_MS === 90 * 60 * 1000, String(KO_TRUTH_RESCUE_MS));
 ok("koHeldKey is day+id scoped", koHeldKey("20261128", "401932181") === "ko:held:20261128:401932181", koHeldKey("20261128", "401932181"));
 
-// ---------- (1) Fix 4 override: ESPN "in" + inferred postponed-late => KO proceeds ----------
+// ---------- (1) Fix 4 override: ESPN "in" + unknown (ex-postponed-late) => KO proceeds ----------
 // The live incident shape: KO 20 min ago, ESPN says in, FotMob details say
-// started=false with no reason (stale snapshot) => postponed-late.
+// started=false with no reason (stale snapshot) => unknown (2026-11-29 Auxerre
+// fix: the postponed-late inference is gone — a stale snapshot is unknown).
 {
   const { koMs } = setup(20);
   detailsMode = "postponed-late"; bundleStarted = false;
   const env = fakeEnv({ [koStateKey(ESPN_ID, koMs)]: "pre" });
   const out = await kickoffTick(env, true);
   const row = out.find((x) => String(x.id) === ESPN_ID);
-  ok("A1 inferred postponed-late + ESPN in => KO fires (why=flip)", !!row && row.why === "flip" && !row.skip && !!row.message, JSON.stringify(row));
+  ok("A1 unknown (ex-postponed-late) + ESPN in => KO fires (why=flip)", !!row && row.why === "flip" && !row.skip && !!row.message, JSON.stringify(row));
   ok("A2 override is visible (ko_truth_override line)", (await guardLines(env)).some((l) => l.what === "ko_truth_override" && l.text.includes("Young Africans")), JSON.stringify((await guardLines(env)).map((l) => l.what)));
   ok("A3 no held marker is written on the override path", !env._store.has(koHeldKey(ymdOf(koMs), ESPN_ID)));
 }
@@ -134,22 +135,23 @@ ok("koHeldKey is day+id scoped", koHeldKey("20261128", "401932181") === "ko:held
   ok("B2 drop is logged (truth_postponed line)", (await guardLines(env)).some((l) => l.what === "truth_postponed"), JSON.stringify((await guardLines(env)).map((l) => l.what)));
 }
 
-// ---------- (3) Fix 4 hold: not-started still HOLDS, with a ko_truth_hold line + marker ----------
+// ---------- (3) Auxerre fix 2026-11-29: not-started + ESPN in FIRES immediately ----------
 // KO 5 min ago, ESPN in, FotMob details not-started (KO passed <15 min, no
-// reason) — the inference has no live corroboration to beat, so it holds.
-// Non-dry: the hold writes the persistent marker (the publish path is never
-// reached, so no Buffer/DO stubs are needed).
+// reason) — the 8-min wait is gone, so the live signal wins at once and the KO
+// proceeds (the old rule held it under the lag). Non-dry: the KO reaches the
+// publish step and fails there (make_failed — no publish stubs in this env),
+// which proves it passed the truth gate; no held marker is written.
 {
   const { koMs } = setup(5);
   detailsMode = "not-started"; bundleStarted = false;
   const env = fakeEnv({ [koStateKey(ESPN_ID, koMs)]: "pre" });
   const out = await kickoffTick(env, false);
   const row = out.find((x) => String(x.id) === ESPN_ID);
-  ok("C1 not-started still holds (skip=truth_not-started)", !!row && row.skip === "truth_not-started" && !row.message, JSON.stringify(row));
+  ok("C1 not-started + ESPN in 5 min => KO fires past the truth gate (why=flip, publish-step make_failed)", !!row && row.why === "flip" && row.skip === "make_failed" && !row.message, JSON.stringify(row));
   const lines = await guardLines(env);
-  ok("C2 hold is visible (ko_truth_hold line, actor espn)", lines.some((l) => l.what === "ko_truth_hold" && l.text.includes("not-started")), JSON.stringify(lines.map((l) => l.what)));
-  ok("C3 held marker persisted (ko:held: key, not a module Set)", env._store.get(koHeldKey(ymdOf(koMs), ESPN_ID)) === "1", [...env._store.keys()].join(","));
-  ok("C4 ko state is NOT claimed on hold (next=prev, retry next tick)", env._store.get(koStateKey(ESPN_ID, koMs)) === "pre");
+  ok("C2 override is visible (ko_truth_override line, actor espn)", lines.some((l) => l.what === "ko_truth_override" && l.text.includes("not-started")), JSON.stringify(lines.map((l) => l.what)));
+  ok("C3 no held marker is written on the override path", !env._store.has(koHeldKey(ymdOf(koMs), ESPN_ID)), [...env._store.keys()].join(","));
+  ok("C4 ko state stays pre on publish failure (next=prev, retry next tick)", env._store.get(koStateKey(ESPN_ID, koMs)) === "pre");
 }
 
 // ---------- (4) Fix 1: held KO keeps the 90-min ceiling (flip path, dry) ----------
