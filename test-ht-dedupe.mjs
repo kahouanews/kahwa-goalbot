@@ -32,7 +32,7 @@
 //  2. The false comment at the mustCover HT branch is corrected.
 //
 // Run: node test-ht-dedupe.mjs
-import { mustCoverTick, run as runFeed, mcGoalKey, evKey, evMinKey, claimMinKeys, sha16, kvFlush, guardFlush, wrapState } from "./worker.js";
+import { mustCoverTick, run as runFeed, mcGoalKey, goalEvKey, evKey, evMinKey, claimMinKeys, sha16, kvFlush, guardFlush, wrapState } from "./worker.js";
 import { readFileSync } from "node:fs";
 
 let pass = 0, fail = 0;
@@ -102,7 +102,18 @@ const seedMcDay = async (env, fmId, lg = "fra.1") => {
   await env.STATE.put("mcday:" + ymdOf(new Date(Date.now() - 86400000)), JSON.stringify([]));
 };
 const seedGoalsDone = async (env, fmId, goals, home, away) => {
-  for (const g of goals) await env.STATE.put(mcGoalKey(fmId, g, home, away), "1");
+  // Production state at HT (2026-11-29 audit Pass A, E2/E6): the goals
+  // already posted — their stable mcgoal markers AND their score keys
+  // (ev:goal:fm<id>:<h>-<a>) — the HT gate counts the score keys, so a
+  // seed with markers only would hold every HT up to 8 min. The goals
+  // arrays are chronological, so running per-side counts are the
+  // post-goal scores.
+  let h = 0, a = 0;
+  for (const g of goals) {
+    await env.STATE.put(mcGoalKey(fmId, g, home, away), "1");
+    if (g.isHome) h++; else a++;
+    await env.STATE.put(goalEvKey(fmId, h + "-" + a), "feed:" + g.time);
+  }
 };
 
 // --- Canned FotMob matchDetails (HT, newest-first events with PRE-goal scores) ---

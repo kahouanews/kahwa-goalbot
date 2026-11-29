@@ -381,7 +381,7 @@ console.log("== Source-level wiring ==");
   const src = readFileSync(new URL("./worker.js", import.meta.url), "utf8");
   check("S1 verifyGoalDecide takes the claimed scorer", src.includes("function verifyGoalDecide(det, sc, min, team, scorer)"));
   check("S2 verifyFeedGoal threads the scorer", src.includes("verifyGoalDecide(det, sc, min, team, scorer)") && src.includes("verifyEspnGoal(env, sc, min, team, scorer)"));
-  check("S3 run__0 passes gt.p to verifyFeedGoal", src.includes("verifyFeedGoal(env, sc0, goalMin(gt.min), gt.team, actor, gt.p)"));
+  check("S3 run__0 passes gt.p to verifyFeedGoal", /verifyFeedGoal\(env, sc0, [^\n]*?, gt\.team, actor, gt\.p\)/.test(src)); // 2026-11-29 (Pass A regressions, Fable): minute-agnostic pin — Pass A changed the 3rd arg from goalMin(gt.min) to the RAW gt.min (the HT-confirm rule needs the "45+N" form); the scorer arg was never dropped. S3 is the ONLY guard on the run__0 -> verifyFeedGoal wiring, so the pin stays, in tolerant form.
   check("S4 run__0 holds the new U6 goal verdicts", src.includes('v.why === "U6-score-mismatch"') && src.includes('v.why === "U6-scorer-mismatch"'));
   check("S5 verifyFeedKo returns the verified score", src.includes("score: t.score || null"));
   check("S6 KO guard logs ko_score_mismatch", src.includes('"ko_score_mismatch"'));

@@ -25,7 +25,7 @@
 //      (test-ht-dedupe E / F8); unchanged here.
 //
 // Run: node test-ht-canonical.mjs
-import { mustCoverTick, run as runFeed, mcGoalKey, evKey, sha16, toArabic, tr, fmFindMatch, parseScore, kvFlush, guardFlush, wrapState } from "./worker.js";
+import { mustCoverTick, run as runFeed, mcGoalKey, goalEvKey, evKey, sha16, toArabic, tr, fmFindMatch, parseScore, kvFlush, guardFlush, wrapState } from "./worker.js";
 import { readFileSync } from "node:fs";
 
 let pass = 0, fail = 0;
@@ -129,9 +129,21 @@ const seedMcDay = async (env, fix) => {
 };
 // Production state at HT: the first-half goals already posted (their
 // stable mcgoal markers are set), so the goals loop must skip them and
-// only the HT branch can post.
+// only the HT branch can post. 2026-11-29 (audit Pass A, E2/E6): "already
+// posted" also means their SCORE keys (ev:goal:fm<id>:<h>-<a>, claimed by
+// the feed/mustCover goal posts) are held — the HT gate counts those keys,
+// so a seed with markers only would hold every HT up to 8 min. Post-goal
+// scores are running counts in fixture order (the goals array is
+// chronological; each goal's pre-goal homeScore/awayScore + 1 on the
+// credited side gives the same score).
 const seedGoalMarkers = async (env, fix) => {
-  for (let i = 0; i < fix.goals.length; i++) await env.STATE.put(mcGoalKey(fix.fmId, fix.goals[i], fix.home, fix.away, i), "1");
+  let h = 0, a = 0;
+  for (let i = 0; i < fix.goals.length; i++) {
+    const g = fix.goals[i];
+    await env.STATE.put(mcGoalKey(fix.fmId, g, fix.home, fix.away, i), "1");
+    if (g.isHome) h++; else a++;
+    await env.STATE.put(goalEvKey(fix.fmId, h + "-" + a), "feed:" + g.time);
+  }
 };
 
 // Fetch router. bundleFixtures is set per section so mustCoverTick only
@@ -223,6 +235,10 @@ console.log("== D. canonical seed blocks feed (PSG 3-1 Monaco) ==");
   const env = makeEnv(BASE_ENV);
   await env.STATE.put("last:" + LIGUE1, iso(10));
   await env.STATE.put("ev:ht:fm6000004", "1"); // the other path's HT, divergent rendering
+  // The other path posted the HT, so it posted the first-half goals too —
+  // seed their score keys or the HT gate would hold this tick (Pass A E6)
+  // and the dup_event check below would see verify_hold_ht instead.
+  await seedGoalMarkers(env, fix);
   const mark0 = posted.length;
   const out = await runFeed(env, false);
   check("D1 feed posts NO HT when the canonical key is held", htPosts(mark0).length === 0, JSON.stringify(out.map((o) => (o.message || "").slice(0, 60))));

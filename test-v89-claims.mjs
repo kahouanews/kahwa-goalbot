@@ -5,6 +5,9 @@
 // 2026-11-25 (duplicate Sabah-Barcelona HT, 41 min): HT/FT/RED join goals at 6h via
 // evClaimTtl; KO keeps 30 min; the mcgoal claimKey stays 30 min (in-flight guard only).
 // 2026-11-27 (P2-28): var/pen join the 6h set too (single-instance-per-match).
+// 2026-11-29 (audit Pass A, E2): goals go to 48h (the seal must outlive
+// midnight — a 23:xx goal re-fired after 00:00 must still collide on the
+// score key); HT/FT/RED stay 6h.
 // (b) mcPublish releases the mc claimKey on koPublish failure (was NOT released -> 6h poison)
 // (c) regression: the exact Niger-Morocco claim keys (computed from the real captions)
 import { readFileSync } from "node:fs";
@@ -21,9 +24,9 @@ const DAY = "2026-11-17";
 const sixHourClaims = (src.match(/claimOnce\(env, (evK|k|claimKey|evK2), 6 \* 3600/g) || []).length;
 ok("no unconditional 6h TTL on ev:/minute/mcgoal claims", sixHourClaims === 0);
 ok("goal ev: claim uses 6h (2026-11-20 duplicate fix)", src.includes('claimOnce(env, evK, evClaimTtl(kind)'));
-ok("ht/ft/red ev: claims use 6h too (2026-11-25 Sabah-Barcelona HT duplicate)", src.includes('(kind === "goal" || kind === "ht" || kind === "ft" || kind === "red" || kind === "var" || kind === "pen") ? 6 * 3600 : 30 * 60')); // 2026-11-27 (P2-28): var/pen join the 6h set
+ok("ht/ft/red ev: claims use 6h too (2026-11-25 Sabah-Barcelona HT duplicate); goal has its own 48h early return (Pass A)", src.includes('if (kind === "goal") return 48 * 3600;') && src.includes('return (kind === "ht" || kind === "ft" || kind === "red" || kind === "var" || kind === "pen") ? 6 * 3600 : 30 * 60')); // 2026-11-27 (P2-28): var/pen join the 6h set
 ok("no bare goal-only TTL conditional remains", !src.includes('kind === "goal" ? 6 * 3600 : 30 * 60'));
-ok("minute-claim default TTL is still 30 min (callers pass evClaimTtl)", src.includes("async function claimMinKeys(env, kind, ar, actor, ttl = 30 * 60, score = \"\")")); // 2026-11-27 (audit E1): + optional score param
+ok("minute-claim default TTL is still 30 min (callers pass evClaimTtl)", src.includes("async function claimMinKeys(env, kind, ar, actor, ttl = 30 * 60, score = \"\", eventDay = \"\")")); // 2026-11-27 (audit E1): + optional score param; 2026-11-29 (audit Pass A, E2): + optional event day
 ok("mcgoal claimKey uses 30 min", src.includes("claimOnce(env, claimKey, 30 * 60"));
 ok("goal evK2 uses 6h (2026-11-20 duplicate fix)", src.includes('claimOnce(env, evK2, evClaimTtl(kind)'));
 ok("goal minute claims use 6h (run__0)", src.includes('claimMinKeys(env, kind, ar, actor, evClaimTtl(kind)'));
