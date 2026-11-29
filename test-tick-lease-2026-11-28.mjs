@@ -89,11 +89,13 @@ ok("source: renewal (a) in kickoffTick after fetch loops",
   src.includes('await renewLease(env, "tick:lock", token)'));
 ok("source: scheduled() passes tickToken to kickoffTick",
   src.includes("kickoffTick(env, false, tickToken)"));
-ok("source: renewal (b) in chain before storyDrain",
-  src.includes('renewLease(env, "tick:lock", tickToken)') &&
-  src.indexOf('renewLease(env, "tick:lock", tickToken)') < src.indexOf(".then(() => storyDrain(env))"));
-ok("source: max 2 renewLease call sites for tick:lock",
-  (src.match(/renewLease\(env, "tick:lock"/g) || []).length === 2);
+const chainLineForLease = src.split("\n").find((l) => l.includes("kickoffTick(env, false, tickToken)") && l.includes("storyDrain(env)"));
+ok("source: old renewal (b) replaced by a token check after storyDrain",
+  !src.includes('renewLease(env, "tick:lock", tickToken)') &&
+  typeof chainLineForLease === "string" &&
+  chainLineForLease.indexOf("tickLockRead(env)") > chainLineForLease.indexOf(".then(() => storyDrain(env))"));
+ok("source: one bare renewLease call site for tick:lock (renewal (a) only)",
+  (src.match(/renewLease\(env, "tick:lock"/g) || []).length === 1);
 ok("source: serialize comment notes 90s lease", src.includes("TTL 600 s -> 90 s"));
 ok("source: fail-open expiry derives from ttl param",
   src.includes("const exp = Date.now() + ttl * 1000"));
