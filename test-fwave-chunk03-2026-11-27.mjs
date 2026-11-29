@@ -273,6 +273,11 @@ console.log("== E. P1-8 HT control ==");
   feedPosts = [{ uri: "e1", at: isoAt(T0 - 5 * 60000), text: HT11 }];
   currentDet = FT11_DET;
   MOCK_NOW = T0;
+  // Production state at HT (2026-11-29 audit Pass A, E2/E6): the two
+  // first-half goals already posted — their score keys are held, so the HT
+  // gate releases (without them the HT would hold up to 8 min).
+  await env.STATE.put(W.goalEvKey("5989893", "1-0"), "feed:20");
+  await env.STATE.put(W.goalEvKey("5989893", "1-1"), "feed:40");
   const mark0 = posted.length;
   await runFeed(env, false);
   check("E1 HT 1-1 (events prove it) still posts (both — control)", posted.length === mark0 + 1, "posted=" + (posted.length - mark0));

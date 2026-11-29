@@ -22,7 +22,7 @@
 // Item 4 — the duplicate "Brazilian Serie A" key in leagueAr is removed
 // (the second copy in the LG_EN-forms block); the mapping is unchanged.
 // Run: node test-ht-posted-minutes-2026-11-23.mjs
-import { fmScorersFrom, scorersBlock, postedGoalMinutes, mcGoalIdxAppend, guardText, leagueAr, mustCoverTick, mcGoalKey } from "./worker.js";
+import { fmScorersFrom, scorersBlock, postedGoalMinutes, mcGoalIdxAppend, guardText, leagueAr, mustCoverTick, mcGoalKey, goalEvKey } from "./worker.js";
 
 let pass = 0, fail = 0;
 const check = (name, cond, extra = "") => { console.log((cond ? "PASS" : "FAIL") + " — " + name + (cond ? "" : " " + extra)); cond ? pass++ : fail++; };
@@ -148,6 +148,12 @@ try {
     { timeStr: 35, time: 35, overloadTime: 35, player: { name: "Eljif Elmas" }, isHome: true, homeScore: 0, awayScore: 2 },
   ];
   for (let i = 0; i < evs.length; i++) await env.STATE.put(mcGoalKey(FM_ID, evs[i], "Atalanta", "Inter", i), "1");
+  // Production state at HT (2026-11-29 audit Pass A, E2/E6): the score keys
+  // for the three first-half goals (16' 0-1, 32' 0-2, 35' 1-2), so the HT
+  // gate releases instead of holding up to 8 min.
+  await env.STATE.put(goalEvKey(FM_ID, "0-1"), "feed:16");
+  await env.STATE.put(goalEvKey(FM_ID, "0-2"), "feed:32");
+  await env.STATE.put(goalEvKey(FM_ID, "1-2"), "feed:35");
   const out = await mustCoverTick(env, true);
   const ht = out.filter((o) => o.kind === "ht");
   check("HT dry-run: exactly one HT entry", ht.length === 1, JSON.stringify(out));

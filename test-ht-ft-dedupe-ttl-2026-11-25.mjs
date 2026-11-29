@@ -57,7 +57,7 @@
 //       and pub: stays 1h (deliberate, unchanged).
 //
 // Run: node test-ht-ft-dedupe-ttl-2026-11-25.mjs
-import { mustCoverTick, run as runFeed, mcPublish, mcGoalKey, evKey, sha16, claimOnce, setDoQPct, getDoQPct } from "./worker.js";
+import { mustCoverTick, run as runFeed, mcPublish, mcGoalKey, goalEvKey, evKey, sha16, claimOnce, setDoQPct, getDoQPct } from "./worker.js";
 import { readFileSync } from "node:fs";
 
 let pass = 0, fail = 0;
@@ -123,7 +123,7 @@ console.log("== A. evClaimTtl values ==");
   check("A2 ht -> 6h (21600)", typeof evClaimTtl === "function" && evClaimTtl("ht") === 21600, String(typeof evClaimTtl === "function" && evClaimTtl("ht")));
   check("A3 ft -> 6h (21600)", typeof evClaimTtl === "function" && evClaimTtl("ft") === 21600, String(typeof evClaimTtl === "function" && evClaimTtl("ft")));
   check("A4 red -> 6h (21600)", typeof evClaimTtl === "function" && evClaimTtl("red") === 21600, String(typeof evClaimTtl === "function" && evClaimTtl("red")));
-  check("A5 goal -> 6h (21600, unchanged)", typeof evClaimTtl === "function" && evClaimTtl("goal") === 21600, String(typeof evClaimTtl === "function" && evClaimTtl("goal")));
+  check("A5 goal -> 48h (172800, Pass A 2026-11-29: the seal must outlive midnight)", typeof evClaimTtl === "function" && evClaimTtl("goal") === 172800, String(typeof evClaimTtl === "function" && evClaimTtl("goal")));
   check("A6 ko -> 30 min (1800, unchanged: 6h ko:shared: key covers it)", typeof evClaimTtl === "function" && evClaimTtl("ko") === 1800, String(typeof evClaimTtl === "function" && evClaimTtl("ko")));
   check("A7 var/pen -> 6h (21600, P2-28)", typeof evClaimTtl === "function" && evClaimTtl("var") === 21600 && evClaimTtl("pen") === 21600, String(typeof evClaimTtl === "function" && evClaimTtl("var"))); // 2026-11-27 (P2-28): var/pen join the 6h set (same single-instance-per-match rationale as reds)
 }
@@ -142,7 +142,17 @@ const seedMcDay = async (env, fix) => {
   await env.STATE.put("mcday:" + ymdOf(new Date(Date.now() - 86400000)), JSON.stringify([]));
 };
 const seedGoalMarkers = async (env, fix) => {
-  for (let i = 0; i < fix.goals.length; i++) await env.STATE.put(mcGoalKey(fix.fmId, fix.goals[i], fix.home, fix.away, i), "1");
+  // Production state at HT (2026-11-29 audit Pass A, E2/E6): markers AND
+  // score keys — see test-ht-canonical.mjs seedGoalMarkers. The goals
+  // array is chronological, so running per-side counts are the post-goal
+  // scores.
+  let h = 0, a = 0;
+  for (let i = 0; i < fix.goals.length; i++) {
+    const g = fix.goals[i];
+    await env.STATE.put(mcGoalKey(fix.fmId, g, fix.home, fix.away, i), "1");
+    if (g.isHome) h++; else a++;
+    await env.STATE.put(goalEvKey(fix.fmId, h + "-" + a), "feed:" + g.time);
+  }
 };
 let ligue1Posts = [];
 const posted = []; // captured Buffer post texts, in order
@@ -278,10 +288,10 @@ console.log("== E. source-level ==");
 {
   const src = readFileSync(new URL("./worker.js", import.meta.url), "utf8");
   check("E1 feed ev: claim uses evClaimTtl", src.includes("claimOnce(env, evK, evClaimTtl(kind)"));
-  check("E2 feed minute claims use evClaimTtl", src.includes("claimMinKeys(env, kind, ar, actor, evClaimTtl(kind), kind === \"goal\" ? goalScore : \"\")")); // 2026-11-27 (audit E1): + verified post-goal score for goals
+  check("E2 feed minute claims use evClaimTtl", src.includes("claimMinKeys(env, kind, ar, actor, evClaimTtl(kind), kind === \"goal\" ? goalScore : \"\", new Date(p.indexedAt).toISOString().slice(0, 10))")); // 2026-11-27 (audit E1): + verified post-goal score for goals; 2026-11-29 (audit Pass A, E2): + fixture event day
   check("E3 mustCover evK2 uses evClaimTtl", src.includes("claimOnce(env, evK2, evClaimTtl(kind)"));
   check("E4 mustCover evK3 (HT text key) uses evClaimTtl", src.includes("claimOnce(env, evK3, evClaimTtl(kind)"));
-  check("E5 mustCover minute claims use evClaimTtl", src.includes('claimMinKeys(env, kind, ar, "mustcover", evClaimTtl(kind), score)')); // 2026-11-27 (audit E1): + post-goal score
+  check("E5 mustCover minute claims use evClaimTtl", src.includes('claimMinKeys(env, kind, ar, "mustcover", evClaimTtl(kind), score, evDay)')); // 2026-11-27 (audit E1): + post-goal score; 2026-11-29 (audit Pass A, E2): + fixture event day
   check("E6 no bare goal-only TTL conditional remains", !src.includes('kind === "goal" ? 6 * 3600 : 30 * 60'));
   check("E7 evClaimTtl is exported", src.includes("evClaimTtl") && (mod.evClaimTtl !== undefined || src.includes("evKey, evClaimTtl,")));
   check("E8 mc claimKey stays 30 min (in-flight guard only; 1-day marker after publish)", src.includes("claimOnce(env, claimKey, 30 * 60"));

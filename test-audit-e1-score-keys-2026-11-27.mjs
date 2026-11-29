@@ -193,14 +193,14 @@ console.log("== G. incident replay (feed + mustCover, shared store) ==");
 console.log("== F. source-level ==");
 {
   const src = readFileSync(new URL("./worker.js", import.meta.url), "utf8");
-  check("F1 claimMinKeys takes an optional score param", src.includes("async function claimMinKeys(env, kind, ar, actor, ttl = 30 * 60, score = \"\")"));
+  check("F1 claimMinKeys takes an optional score param", src.includes("async function claimMinKeys(env, kind, ar, actor, ttl = 30 * 60, score = \"\", eventDay = \"\")")); // 2026-11-29 (audit Pass A, E2): + optional event day (day-scoped minute keys)
   check("F2 scorer keys carry the score (sk|gm|score)", src.includes('want.push(basePrefix + sk + "|" + r + (sc ? "|" + sc : ""))'));
   check("F3 scorer-less exact-minute key stays score-less", src.includes('want.push(basePrefix + String(gm)); // exact-minute scorer-less key: stays score-less'));
   check("F4 verifyGoalDecide C1 returns score", src.includes('score: ph + "-" + pa'));
   check("F5 feed path sets goalScore from v.score", src.includes('if (v.v === "confirmed" && v.score) goalScore = v.score;'));
-  check("F6 feed path passes goalScore to claimMinKeys", src.includes('claimMinKeys(env, kind, ar, actor, evClaimTtl(kind), kind === "goal" ? goalScore : "")'));
+  check("F6 feed path passes goalScore to claimMinKeys", src.includes('claimMinKeys(env, kind, ar, actor, evClaimTtl(kind), kind === "goal" ? goalScore : "", new Date(p.indexedAt).toISOString().slice(0, 10))')); // 2026-11-29 (audit Pass A, E2): + fixture event day
   check("F7 mcPublish takes an optional score param", src.includes("async function mcPublish(env, ar, kind, top, ev, claimKey, dry, cardObj, score = \"\", goalMinStr = \"\")")); // 2026-11-27 (G4 P1-18): + goalMinStr after score
-  check("F8 mcPublish passes score to claimMinKeys", src.includes('claimMinKeys(env, kind, ar, "mustcover", evClaimTtl(kind), score)'));
+  check("F8 mcPublish passes score to claimMinKeys", src.includes('claimMinKeys(env, kind, ar, "mustcover", evClaimTtl(kind), score, evDay)')); // 2026-11-29 (audit Pass A, E2): + fixture event day
   check("F9 missed-goal sweep passes the frozen post-goal score", src.includes('mcPublish(env, sar, "goal", top, ev, skey, dry, scard, sh + "-" + sa, smin)')); // 2026-11-27 (G4 P1-18): + smin after the score
   check("F10 live goal loop passes the frozen post-goal score", src.includes('mcPublish(env, ar, "goal", top, ev, key, dry, gcard, h + "-" + a, min)')); // 2026-11-27 (G4 P1-18): + min after the score
 }

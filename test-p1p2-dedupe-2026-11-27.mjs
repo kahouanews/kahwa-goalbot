@@ -12,7 +12,7 @@
 import * as W from "./worker.js";
 import { readFileSync } from "node:fs";
 const { run: runFeed, kickoffTick, manualFtTick, mcPublish, claimOnce, unclaim, claimMinKeys, evClaimTtl, koSharedKey, koFmKey, koKey, koCaption, resolve, tagify, sha16, evKey, mcGoalKey, postedGoalKey, feedGoalMark, mcGoalScore, guardFlush, guardLog, wrapState, teamKey, teamLookup, goalMin, fmMinStr, toArabic, TEAMS, TEAMS_EXTRA } = W;
-const goalEvKey = W.goalEvKey, koPostedKey = W.koPostedKey, teamCanon = W.teamCanon, pruneClaimMem = W.pruneClaimMem;
+const goalEvKey = W.goalEvKey, goalEvKeyOld = W.goalEvKeyOld, koPostedKey = W.koPostedKey, teamCanon = W.teamCanon, pruneClaimMem = W.pruneClaimMem;
 const SRC = readFileSync(new URL("./worker.js", import.meta.url), "utf-8");
 
 let pass = 0, fail = 0;
@@ -93,7 +93,7 @@ const koClaimKeys1 = async (env, fix) => {
 console.log("== F. P2-28 evClaimTtl ==");
 chk("F1 evClaimTtl('var') === 6h", evClaimTtl("var") === 21600, String(evClaimTtl("var")));
 chk("F2 evClaimTtl('pen') === 6h", evClaimTtl("pen") === 21600, String(evClaimTtl("pen")));
-chk("F3 keepers: goal/ht/ft/red stay 6h", evClaimTtl("goal") === 21600 && evClaimTtl("ht") === 21600 && evClaimTtl("ft") === 21600 && evClaimTtl("red") === 21600);
+chk("F3 keepers: goal 48h (Pass A 2026-11-29), ht/ft/red stay 6h", evClaimTtl("goal") === 172800 && evClaimTtl("ht") === 21600 && evClaimTtl("ft") === 21600 && evClaimTtl("red") === 21600);
 chk("F4 ko stays 30 min (covered by the 6h ko:shared: key)", evClaimTtl("ko") === 1800, String(evClaimTtl("ko")));
 
 // ---------- §G P2-29: one club, one key (teamCanon) ----------
@@ -196,15 +196,16 @@ const manualEntry = (kind, extra = {}) => ({ key: "rm-psv-" + kind, kind, round:
   chk("M3c manual KO claims ko:fm: (FotMob id, fixture day)", (await env.STATE.get(koFmKey(YMD, 6106001))) !== null, koFmKey(YMD, 6106001));
 }
 {
-  // M4: manual goal for a LIVE fixture — posts, and claims ev:goal:fm<id>:<min>.
+  // M4: manual goal for a LIVE fixture — posts, and claims ev:goal:fm<id>:<score>
+  // (1-0 here — 2026-11-29 audit Pass A, E2: the score key, not the minute key).
   fmMode = "live";
   const env = makeEnv1({ BUFFER_ON: "true", BUFFER_KEY: "test" });
   await env.STATE.put("manual:ft", JSON.stringify([manualEntry("goal", { key: "rm-psv-g32", hs: 1, as: 0, min: 32, player: "A. Player", team: "Real Madrid" })]));
   const out = await manualFtTick(env);
   const e0 = out && out[0];
   chk("M4 manual goal 32' (live, fm 6106001): posted", !!e0 && e0.posted === true, JSON.stringify(e0));
-  const gk = goalEvKey ? goalEvKey(6106001, "32") : "ev:goal:fm6106001:32";
-  chk("M4b manual goal claims the canonical ev:goal:fm6106001:32 key", (await env.STATE.get(gk)) !== null, gk + "=" + String(await env.STATE.get(gk)));
+  const gk = goalEvKey ? goalEvKey(6106001, "1-0") : "ev:goal:fm6106001:1-0";
+  chk("M4b manual goal claims the canonical ev:goal:fm6106001:1-0 key", (await env.STATE.get(gk)) !== null, gk + "=" + String(await env.STATE.get(gk)));
 }
 
 // ---------- §D P2-1: the separate ko:posted: marker ----------
@@ -325,7 +326,7 @@ const FT_MCA = "🏁 FULLTIME — MC Alger 2–0 JS Kabylie. Ligue 1";
 
 // ---------- §A P1-18: the canonical goal key both paths share ----------
 console.log("== A. P1-18 canonical goal key ==");
-chk("A1a goalEvKey('90+4') === goalEvKey(94) === 'ev:goal:fm6106001:94' (feed fmMinStr vs mustCover fmMinStr agree)", !!goalEvKey && goalEvKey(6106001, "90+4") === "ev:goal:fm6106001:94" && goalEvKey(6106001, 94) === "ev:goal:fm6106001:94", typeof goalEvKey === "function" ? goalEvKey(6106001, "90+4") : "goalEvKey undefined on main");
+chk("A1a goalEvKey takes the post-goal score (Pass A: score key, not minute) + goalEvKeyOld keeps the minute form", !!goalEvKey && goalEvKey(6106001, "1-0") === "ev:goal:fm6106001:1-0" && !!goalEvKeyOld && goalEvKeyOld(6106001, "90+4") === "ev:goal:fm6106001:94" && goalEvKeyOld(6106001, 94) === "ev:goal:fm6106001:94", typeof goalEvKeyOld === "function" ? goalEvKeyOld(6106001, "90+4") : "goalEvKeyOld undefined on main");
 chk("A1b goalEvKey('44') === 'ev:goal:fm6106001:44'", !!goalEvKey && goalEvKey(6106001, "44") === "ev:goal:fm6106001:44");
 chk("A3a feed path claims goalEvKey(goalMid, goalVMin || goalGt.min)", SRC.includes("goalEvKey(goalMid, goalVMin || goalGt.min)"));
 chk("A3b mcPublish claims goalEvKey(fmId, goalMinStr)", SRC.includes("goalEvKey(fmId, goalMinStr)"));

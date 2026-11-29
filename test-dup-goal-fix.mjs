@@ -176,14 +176,14 @@ console.log("== A. incident replay (mustCoverTick, FotMob path) ==");
   check("A2 phase-1 text is Ronaldo, frozen score 0-1", t1.includes("رونالدو") && t1.includes("🔸 الأهلي: 0") && t1.includes("🔸 النصر: 1"), t1.slice(0, 120));
   check("A3 phase-1 text is NOT 1-1", !t1.includes("🔸 الأهلي: 1"), t1.slice(0, 120));
   // The cross-path dedupe: the feed path's ev: key + minute keys for this
-  // goal must be claimed in STATE with the 6h TTL (they are what blocks a
+  // goal must be claimed in STATE with the 48h TTL (they are what blocks a
   // feed-path replay of the same goal — see section C). 2026-11-27 (P1-18):
-  // the shared ev: key is the CANONICAL goalEvKey(fmId, minute) now, not the
-  // caption hash — Ronaldo 14' on fm 5970153.
-  const evK = goalEvKey(FM_ID, "14");
+  // the shared ev: key is the CANONICAL goalEvKey(fmId, score) now, not the
+  // minute key — Ronaldo 14' made it 0-1 (2026-11-29 audit Pass A, E2).
+  const evK = goalEvKey(FM_ID, "0-1");
   check("A4 feed ev: key claimed in STATE after phase 1", (await env.STATE.get(evK)) != null, evK);
-  const goalPuts = env._puts.filter(([k, o]) => o && o.expirationTtl === 21600 && (k.startsWith("ev:") || k.startsWith("goalmin|")));
-  check("A5 goal ev:/minute claims written with 6h TTL (21600)", goalPuts.length >= 2, JSON.stringify(goalPuts.map(([k]) => k).slice(0, 6)));
+  const goalPuts = env._puts.filter(([k, o]) => o && o.expirationTtl === 172800 && (k.startsWith("ev:") || k.startsWith("goalmin|")));
+  check("A5 goal ev:/minute claims written with 48h TTL (172800, Pass A)", goalPuts.length >= 2, JSON.stringify(goalPuts.map(([k]) => k).slice(0, 6)));
   const mcKeys1 = [...env._store.keys()].filter((k) => k.startsWith("mcgoal:5970153:"));
   check("A6 exactly 1 stable mcgoal marker after phase 1", mcKeys1.length === 1, JSON.stringify(mcKeys1));
 
@@ -192,15 +192,16 @@ console.log("== A. incident replay (mustCoverTick, FotMob path) ==");
   // production) — the test reuses one env across both phases, so clear the
   // per-invocation cache to model the next tick's fresh env (STATE survives).
   // Phase 2 now also posts the HT summary (the HT branch is new 2026-11-21):
-  // posts are [Ronaldo, HT, Galeno], and the HT caption names Ronaldo as a
-  // first-half scorer, so A9 checks goal posts only.
+  // posts are [Ronaldo, Galeno, HT] — goals post BEFORE the HT branch since
+  // 2026-11-29 (audit Pass A, E6), so the HT caption names Ronaldo as a
+  // first-half scorer, and A9 checks goal posts only.
   delete env.__fmDetails;
   const out2 = await mustCoverTick(env);
-  check("A7 phase-2 posts exactly 2 more (HT + Galeno)", posted.length - mark0 === 3, JSON.stringify(out2.map((o) => [o.kind || o.player, o.posted, o.skip])));
-  const t2 = posted[mark0 + 2] || "";
+  check("A7 phase-2 posts exactly 2 more (Galeno + HT)", posted.length - mark0 === 3, JSON.stringify(out2.map((o) => [o.kind || o.player, o.posted, o.skip])));
+  const t2 = posted[mark0 + 1] || ""; // 2026-11-29 (audit Pass A, E6): phase-2 posts are [Galeno, HT] now — the Galeno post is at mark0+1, the HT at mark0+2 (was [HT, Galeno]).
   check("A8 phase-2 text is Galeno, score 1-1", t2.includes("غالينو") && t2.includes("🔸 الأهلي: 1") && t2.includes("🔸 النصر: 1"), t2.slice(0, 120));
   check("A9 NO second Ronaldo goal post", !posted.slice(mark0 + 1).some((t) => t.startsWith("⚽") && t.includes("رونالدو")), JSON.stringify(posted.slice(mark0).map((t) => t.slice(0, 40))));
-  check("A10 phase-2 out is [HT posted, Galeno posted], no Ronaldo entry", out2.length === 2 && out2[0].kind === "ht" && out2[0].posted === true && out2[1].player === "Galeno" && out2[1].posted === true, JSON.stringify(out2));
+  check("A10 phase-2 out is [Galeno posted, HT posted], no Ronaldo entry (goals before HT — Pass A E6)", out2.length === 2 && out2[0].player === "Galeno" && out2[0].posted === true && out2[1].kind === "ht" && out2[1].posted === true, JSON.stringify(out2));
   const mcKeys2 = [...env._store.keys()].filter((k) => k.startsWith("mcgoal:5970153:"));
   check("A11 exactly 2 stable mcgoal markers after phase 2", mcKeys2.length === 2, JSON.stringify(mcKeys2));
   check("A12 markers are stable keys, not index keys (:0/:1)", mcKeys2.every((k) => !/:(0|1):/.test(k) && !/:0$/.test(k) && !/:1$/.test(k)), JSON.stringify(mcKeys2));
@@ -227,7 +228,7 @@ console.log("== B. stale guard at HT (late recovery) ==");
   const outB = await mustCoverTick(env);
   check("B1 Benzema (14') posts at HT via late recovery (never posted before)", outB.some((o) => o.player === "Karim Benzema" && o.posted === true), JSON.stringify(outB.map((o) => [o.player, o.posted, o.skip])));
   check("B2 Al-Dawsari (40') still posts at HT", outB.some((o) => o.player === "Salem Al-Dawsari" && o.posted === true), JSON.stringify(outB.map((o) => [o.player, o.posted, o.skip])));
-  check("B3 fresh-env HT tick posts 3 (HT summary + Benzema recovery + Al-Dawsari goal)", posted.length - mark0 === 3 && posted[mark0].includes("نهاية الشوط الأول") && posted[mark0 + 1].startsWith("⚽") && posted[mark0 + 1].includes("الهلال") && posted[mark0 + 2].startsWith("⚽") && posted[mark0 + 2].includes("الهلال"), JSON.stringify(posted.slice(mark0).map((t) => t.slice(0, 60))));
+  check("B3 fresh-env HT tick posts 3 (Benzema recovery + Al-Dawsari goal + HT summary, goals before HT — Pass A E6)", posted.length - mark0 === 3 && posted[mark0].startsWith("⚽") && posted[mark0 + 1].startsWith("⚽") && posted[mark0 + 2].includes("نهاية الشوط الأول"), JSON.stringify(posted.slice(mark0).map((t) => t.slice(0, 60))));
 }
 
 // ---------- (C) Feed + FotMob same-goal collision (one post, not two) ----------
@@ -312,7 +313,7 @@ console.log("== F. source-level ==");
   check("F7 tick lock claimed (tick:lock, 90s, token)", src.includes('claimOnce(env, "tick:lock", 90, tickToken)')); // 2026-11-28 (tick_overlap PR 1): TTL 600->90s — the 600s pin is superseded (P1-14's 180->600s history stays in git)
   check("F8 tick_overlap logged", src.includes('"tick_overlap"'));
   check("F9 tick lock released in finally (token-gated)", src.includes('unclaimIf(env, "tick:lock", tickToken)')); // 2026-11-27 (P1-14): release is now token-gated via unclaimIf — a foreign/stale lock is never deleted by this tick
-  check("F10 claimMinKeys takes a ttl param", src.includes("async function claimMinKeys(env, kind, ar, actor, ttl = 30 * 60, score = \"\")")); // 2026-11-27 (audit E1): + optional score param (score-aware scorer keys)
+  check("F10 claimMinKeys takes a ttl param", src.includes("async function claimMinKeys(env, kind, ar, actor, ttl = 30 * 60, score = \"\", eventDay = \"\")")); // 2026-11-27 (audit E1): + optional score param (score-aware scorer keys); 2026-11-29 (audit Pass A, E2): + optional event day (day-scoped minute keys)
   check("F11 run__0 goal ev: uses 6h TTL via evClaimTtl", src.includes('claimOnce(env, evK, evClaimTtl(kind)'));
   check("F12 mcPublish goal evK2 uses 6h TTL via evClaimTtl", src.includes('claimOnce(env, evK2, evClaimTtl(kind)'));
   check("F13 mcPublish releases claimKey when evK2 fails", src.includes('if (!(await claimOnce(env, evK2, evClaimTtl(kind), "mustcover"))) { await capUndo(env); await unclaim(env, claimKey); return false; }'));
