@@ -81,6 +81,13 @@ const LIVE_HT_DET = { // 2026-11-27 (P0-4): E7's HT is now SCORE-verified, so th
   },
   content: { matchFacts: { events: { events: [] } } },
 };
+const LIVE_HT_DET2 = { // 2026-11-29 (Pass A regressions, E7c/E7d): a second HT det for a FRESH fixture (ES Sétif vs MC Oran, fm 5989902) — E7 claimed the USM Alger/JS Kabylie pair keys in this same process (CLAIM_MEM is module-level), so E7c/E7d must not reuse it. Same shape as LIVE_HT_DET: FotMob at HT, header 1-1, no goal events.
+  header: {
+    status: { cancelled: false, started: true, finished: false, ongoing: true, liveTime: { short: "HT", long: "", maxTime: 90 } },
+    teams: [{ name: "ES Sétif", score: 1 }, { name: "MC Oran", score: 1 }],
+  },
+  content: { matchFacts: { events: { events: [] } } },
+};
 const NOT_STARTED_DET = det({ cancelled: false, started: false, finished: false });
 const FINISHED_DET = det({ cancelled: false, started: true, finished: true });
 const CANCELLED_DET = det({ cancelled: true, started: false, finished: false, reason: { short: "CAN", shortKey: "cancelled_short", long: "Cancelled", longKey: "cancelled" } });
@@ -105,6 +112,7 @@ const ALG_BUNDLE = { leagues: [{ name: "Ligue 1", ccode: "ALG", matches: [
   { id: 5989893, home: { name: "CR Belouizdad" }, away: { name: "CS Constantine" }, status: { started: false, finished: false } },
   { id: 5989900, home: { name: "MC Alger" }, away: { name: "JS Kabylie" }, status: { started: true, finished: false } }, // second fixture for E4 (a fresh pair/fm key — claimOnce's module-level CLAIM_MEM would collide with E2's CRB/CSC keys in the same process)
   { id: 5989901, home: { name: "USM Alger" }, away: { name: "JS Kabylie" }, status: { started: true, finished: false } }, // third fixture for E7 (fresh pair/fm key — E4 claimed MCA/JSK)
+  { id: 5989902, home: { name: "ES Sétif" }, away: { name: "MC Oran" }, status: { started: true, finished: false } }, // fourth fixture for E7c/E7d (fresh pair/fm key — E7 claimed USM Alger/JSK)
 ] }] };
 const EMPTY_BUNDLE = { leagues: [] };
 function stubFotmob({ bundle = ALG_BUNDLE, details = PHANTOM_DET, detailsOk = true, bundleOk = true } = {}) {
@@ -248,7 +256,7 @@ function bskyFeed(posts) {
 globalThis.fetch = async (url, opts) => {
   const u = String(url);
   if (u.includes("matchDetails?matchId=")) {
-    const d = detailsMode === "live" ? LIVE_DET : detailsMode === "liveHT" ? LIVE_HT_DET : detailsMode === "notstarted" ? NOT_STARTED_DET : PHANTOM_DET;
+    const d = detailsMode === "live" ? LIVE_DET : detailsMode === "liveHT" ? LIVE_HT_DET : detailsMode === "liveHT2" ? LIVE_HT_DET2 : detailsMode === "notstarted" ? NOT_STARTED_DET : PHANTOM_DET;
     return { ok: true, json: async () => d };
   }
   if (u.includes("matches?date=")) return { ok: true, json: async () => ALG_BUNDLE };
@@ -395,6 +403,49 @@ const HT11 = "⏸️ HALFTIME — CR Belouizdad 1–1 CS Constantine. Ligue 1";
   await runFeed(env, false);
   checkBool("E7 real half (KO+HT, started): BOTH posted", posted.length - mark0 === 2, JSON.stringify(posted.slice(mark0).map((t) => t.slice(0, 60))));
   checkBool("E7b first post is the kickoff (🔔), second the HT (⏸️)", (posted[mark0] || "").startsWith("🔔") && (posted[mark0 + 1] || "").startsWith("⏸️"), JSON.stringify(posted.slice(mark0).map((t) => t.slice(0, 30))));
+}
+{
+  // E7c: the ordering case — same tick, newest first: HT 1-1, a first-half goal
+  // FotMob cannot confirm (LIVE_HT_DET2 carries no goal events, so verifyFeedGoal
+  // holds it unknown), then the KO. The goal is unresolved, so the HT MUST be
+  // HELD (the E6 ordering guarantee); the KO still posts; the high-water mark
+  // must NOT advance past the held HT. 2026-11-29 (Pass A regressions, Fable):
+  // this is the test Opus's n-count rule would fail (n = 0 posted goals) and
+  // the pending-based ordering gate passes.
+  detailsMode = "liveHT2";
+  feedPosts = [
+    { uri: "ht7c", at: iso(5), text: "⏸️ HALFTIME — ES Sétif 1–1 MC Oran. Ligue 1" },
+    { uri: "g7c", at: iso(10), text: "GOAL! 23' — Karim Aribi scores for ES Sétif. ES Sétif 1–0 MC Oran. Ligue 1" },
+    { uri: "ko7c", at: iso(20), text: "⚽ KICKOFF — ES Sétif 0–0 MC Oran. Ligue 1" },
+  ];
+  const env = makeEnv(BASE_ENV);
+  const seededLast = iso(30);
+  await env.STATE.put("last:algeria.goalbot.dev", seededLast);
+  const mark0 = posted.length;
+  await runFeed(env, false);
+  checkBool("E7c goal held (unknown) => HT held, KO posted (1 post)", posted.length - mark0 === 1, JSON.stringify(posted.slice(mark0).map((t) => t.slice(0, 60))));
+  checkBool("E7c the one post is the kickoff (🔔)", (posted[mark0] || "").startsWith("🔔"), (posted[mark0] || "").slice(0, 60));
+  const g7c = await readGuardLog();
+  checkBool("E7c guard log records verify_hold_ht goal_pending", g7c.some((x) => x.what === "verify_hold_ht" && String(x.issues || []).includes("goal_pending")), JSON.stringify(g7c.map((x) => [x.what, x.issues]).slice(-6)));
+  checkBool("E7c high-water mark did NOT advance past the held HT", (await env.STATE.get("last:algeria.goalbot.dev")) === seededLast, "mark=" + JSON.stringify(await env.STATE.get("last:algeria.goalbot.dev")) + " seeded=" + seededLast);
+}
+{
+  // E7d: only the OLD minute index is seeded (mcgoalidx:5989902 with 2 entries —
+  // both first-half goals posted before this deploy, holding minute keys only,
+  // no score keys), followed by HT 1-1. The HT MUST post: the goals are
+  // accounted for, and no goal is pending. 2026-11-29 (Pass A regressions,
+  // Fable): the old-minute-index release condition.
+  detailsMode = "liveHT2";
+  feedPosts = [
+    { uri: "ht7d", at: iso(5), text: "⏸️ HALFTIME — ES Sétif 1–1 MC Oran. Ligue 1" },
+  ];
+  const env = makeEnv(BASE_ENV);
+  await env.STATE.put("last:algeria.goalbot.dev", iso(30));
+  await env.STATE.put("mcgoalidx:5989902", JSON.stringify([["23", teamKey("ES Sétif").k, "karibi"], ["38", teamKey("MC Oran").k, "bplayer"]]));
+  const mark0 = posted.length;
+  await runFeed(env, false);
+  checkBool("E7d old minute index (2 entries) => HT posts", posted.length - mark0 === 1, JSON.stringify(posted.slice(mark0).map((t) => t.slice(0, 60))));
+  checkBool("E7d the post is the HT (⏸️)", (posted[mark0] || "").startsWith("⏸️"), (posted[mark0] || "").slice(0, 60));
 }
 
 // ---------- (F) Source-level: the gate is present, the old hole is gone ----------
