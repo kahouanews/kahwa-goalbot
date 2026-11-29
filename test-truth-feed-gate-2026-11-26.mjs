@@ -54,6 +54,14 @@ const LIVE_GOAL_DET = det(
   [{ name: "CR Belouizdad", score: 1 }, { name: "CS Constantine", score: 0 }],
   [{ type: "Goal", time: 32, overloadTime: 0, isHome: true, homeScore: 0, awayScore: 0, player: { name: "A. Player" } }]
 );
+const LIVE_GOAL3_DET = det(
+  { cancelled: false, started: true, finished: false, ongoing: true, liveTime: { short: "45'", long: "", maxTime: 90 } },
+  [{ name: "USM Alger", score: 1 }, { name: "JS Kabylie", score: 0 }],
+  [{ type: "Goal", time: 45, overloadTime: 0, isHome: true, homeScore: 0, awayScore: 0, player: { name: "I. Player" } }]
+); // USM Alger vs JS Kabylie, fm 5989901 — F11's fixture (2026-11-29: F6
+// already claimed MC Alger–JS Kabylie's KO keys in-process, so F11 moved
+// here — its own det, minute 45, scorer I. Player, so no evK collides
+// with F2's 32' CRB goal or F6's 32' MCA goal in the same process)
 const LIVE_GOAL2_DET = det(
   { cancelled: false, started: true, finished: false, ongoing: true, liveTime: { short: "45'", long: "", maxTime: 90 } },
   [{ name: "MC Alger", score: 1 }, { name: "JS Kabylie", score: 0 }],
@@ -64,6 +72,14 @@ const FINISHED_11_DET = det(
   [{ name: "CR Belouizdad", score: 1 }, { name: "CS Constantine", score: 1 }],
   []
 );
+const FINISHED_JSK_DET = det(
+  { cancelled: false, started: true, finished: true },
+  [{ name: "JS Kabylie", score: 1 }, { name: "CR Belouizdad", score: 0 }],
+  []
+); // JS Kabylie vs CR Belouizdad, fm 5989903 — F4's fixture (2026-11-29: F2
+// already claimed CRB–CSC's KO keys in-process and F6/F11 need MC Alger
+// and USM Alger; ES Setif does not resolve in toArabic at all, so F4 moved
+// here — its own finished det, 1-0)
 const NOT_STARTED_DET = det(
   { cancelled: false, started: false, finished: false },
   [{ name: "CR Belouizdad", score: 0 }, { name: "CS Constantine", score: 0 }],
@@ -75,13 +91,14 @@ const ALG_BUNDLE = { leagues: [{ name: "Ligue 1", ccode: "ALG", matches: [
   { id: 5989900, home: { name: "MC Alger" }, away: { name: "JS Kabylie" }, status: { started: true, finished: false } },
   { id: 5989901, home: { name: "USM Alger" }, away: { name: "JS Kabylie" }, status: { started: true, finished: false } },
   { id: 5989902, home: { name: "ES Setif" }, away: { name: "US Biskra" }, status: { started: true, finished: false } },
+  { id: 5989903, home: { name: "JS Kabylie" }, away: { name: "CR Belouizdad" }, status: { started: true, finished: false } },
 ] }] };
 
 // ---------- (F) End-to-end: run__0 with the truth gate ----------
 // Same harness as test-ko-status-gate-2026-11-26.mjs: Map KV, mock DO, Buffer + Cloudinary stubs.
 console.log("== F. run__0 end-to-end (truth gate) ==");
-function makeEnv(vars = {}) {
-  const store = new Map(); const putCalls = [];
+function makeEnv(vars = {}, sharedStore) {
+  const store = sharedStore || new Map(); const putCalls = [];
   const STATE = {
     get: async (k, _t) => { const v = store.has(k) ? store.get(k) : null; if (_t === "json" && v != null) { try { return JSON.parse(v); } catch { return null; } } return v; },
     put: async (k, v, opts) => { store.set(k, String(v)); putCalls.push([k, opts || null]); },
@@ -126,7 +143,7 @@ const readGuardLog = async () => {
 const iso = (minsAgo) => new Date(Date.now() - minsAgo * 60000).toISOString();
 const posted = []; // captured Buffer post texts, in order
 let feedPosts = []; // Bluesky posts for the algeria actor this scenario
-let detailsMode = "phantom"; // phantom | live | livegoal | livegoal2 | finished11 | notstarted | outage
+let detailsMode = "phantom"; // phantom | live | livegoal | livegoal2 | livegoal3 | finished11 | finishedJsk | notstarted | outage
 function bskyFeed(posts) {
   return { feed: posts.map((p) => ({ post: { uri: "at://x/" + p.uri, author: { handle: "algeria.goalbot.dev" }, indexedAt: p.at, record: { text: p.text } } })) };
 }
@@ -134,7 +151,7 @@ globalThis.fetch = async (url, opts) => {
   const u = String(url);
   if (u.includes("fotmob.com") && detailsMode === "outage") throw new Error("fotmob down");
   if (u.includes("matchDetails?matchId=")) {
-    const d = detailsMode === "live" ? LIVE_DET : detailsMode === "livegoal" ? LIVE_GOAL_DET : detailsMode === "livegoal2" ? LIVE_GOAL2_DET : detailsMode === "finished11" ? FINISHED_11_DET : detailsMode === "notstarted" ? NOT_STARTED_DET : PHANTOM_DET;
+    const d = detailsMode === "live" ? LIVE_DET : detailsMode === "livegoal" ? LIVE_GOAL_DET : detailsMode === "livegoal2" ? LIVE_GOAL2_DET : detailsMode === "livegoal3" ? LIVE_GOAL3_DET : detailsMode === "finished11" ? FINISHED_11_DET : detailsMode === "finishedJsk" ? FINISHED_JSK_DET : detailsMode === "notstarted" ? NOT_STARTED_DET : PHANTOM_DET;
     return { ok: true, json: async () => d };
   }
   if (u.includes("matches?date=")) return { ok: true, json: async () => ALG_BUNDLE };
@@ -155,6 +172,23 @@ const FT11 = "🏁 FULLTIME — CR Belouizdad 1–1 CS Constantine. Ligue 1";
 const HT11 = "⏸️ HALFTIME — CR Belouizdad 1–1 CS Constantine. Ligue 1";
 const RED50 = "🟥 Red Card 50' — A. Player (CR Belouizdad). CR Belouizdad 1–0 CS Constantine. Ligue 1";
 const KO00 = "⚽ KICKOFF — CR Belouizdad 0–0 CS Constantine. Ligue 1";
+const KO_MCA = "⚽ KICKOFF — MC Alger 0–0 JS Kabylie. Ligue 1";
+// postKoFirst(env store, koText, mode): the KO-first seed tick the Auxerre
+// KO-order gate requires — a goal/FT posts only once the KO is sealed
+// (ko_posted). The seed tick posts the KO; the main tick posts the event.
+// Two ticks share the KV store but NOT the env (production: a fresh env per
+// tick over persistent KV). The KO is indexed at iso(20), NEWER than the
+// seed high-water mark iso(30) (an item older than the mark never reaches
+// the loop) and older than the event at iso(5).
+const postKoFirst = async (store, koText, mode) => {
+  detailsMode = mode;
+  feedPosts = [{ uri: "seed-ko", at: iso(20), text: koText }];
+  const env = makeEnv(BASE_ENV, store);
+  await env.STATE.put("last:algeria.goalbot.dev", iso(30));
+  const mark0 = posted.length;
+  await runFeed(env, false);
+  return { env, koPosted: posted.length - mark0 === 1 && (posted[mark0] || "").startsWith("🔔") };
+};
 {
   // F1: a goal for the POSTPONED fixture — the truth gate drops it BEFORE verifyFeedGoal
   // (no U3/U4 25-min hold, no silent age-out). The fixture is blocklisted + trust −25.
@@ -172,11 +206,16 @@ const KO00 = "⚽ KICKOFF — CR Belouizdad 0–0 CS Constantine. Ligue 1";
 }
 {
   // F2: a REAL goal (live fixture, FotMob lists the goal at 32') — posts with a card.
-  // Positive control: the truth gate does not block real goals.
+  // Positive control: the truth gate does not block real goals. 2026-11-29
+  // (Auxerre KO-order gate): the goal posts only once the KO is sealed, so
+  // the KO goes out on a seed tick first (postKoFirst) and the goal on the
+  // main tick — the production shape (the KO card lands before the goal).
+  const store = new Map();
+  const seed = await postKoFirst(store, KO00, "livegoal");
+  checkBool("F2 seed tick: the KO posts first", seed.koPosted, JSON.stringify(posted.slice(-1).map((t) => t.slice(0, 60))));
   detailsMode = "livegoal";
   feedPosts = [{ uri: "g2", at: iso(5), text: GOAL10 }];
-  const env = makeEnv(BASE_ENV);
-  await env.STATE.put("last:algeria.goalbot.dev", iso(10));
+  const env = makeEnv(BASE_ENV, store);
   const mark0 = posted.length;
   await runFeed(env, false);
   checkBool("F2 real goal (live, C1-confirmed): posted", posted.length - mark0 === 1, JSON.stringify(posted.slice(mark0).map((t) => t.slice(0, 60))));
@@ -196,11 +235,20 @@ const KO00 = "⚽ KICKOFF — CR Belouizdad 0–0 CS Constantine. Ligue 1";
   checkBool("F3c the fixture is blocklisted after the drop", await isBlocked(env, { home: "CR Belouizdad", away: "CS Constantine", day: TODAY }));
 }
 {
-  // F4: a REAL FT (finished 1–1, FotMob agrees) — posts. Positive control for the FT hook.
-  detailsMode = "finished11";
-  feedPosts = [{ uri: "f4", at: iso(5), text: FT11 }];
-  const env = makeEnv(BASE_ENV);
-  await env.STATE.put("last:algeria.goalbot.dev", iso(10));
+  // F4: a REAL FT (finished 1–0, FotMob agrees) — posts. Positive control for the FT hook.
+  // 2026-11-29 (Auxerre KO-order gate): the KO is seeded while the match is
+  // still live (a KO for a finished fixture would contradict — the match is
+  // over), then the FT posts on the main tick via the KO claim. Fixture JS
+  // Kabylie vs CR Belouizdad (fm 5989903): F2 already claimed CRB–CSC's KO
+  // keys in-process, and F6/F11 need MC Alger and USM Alger.
+  const FT_JSK = "🏁 FULLTIME — JS Kabylie 1–0 CR Belouizdad. Ligue 1";
+  const KO_JSK = "⚽ KICKOFF — JS Kabylie 0–0 CR Belouizdad. Ligue 1";
+  const store = new Map();
+  const seed = await postKoFirst(store, KO_JSK, "livegoal");
+  checkBool("F4 seed tick: the KO posts first (while live)", seed.koPosted, JSON.stringify(posted.slice(-1).map((t) => t.slice(0, 60))));
+  detailsMode = "finishedJsk";
+  feedPosts = [{ uri: "f4", at: iso(5), text: FT_JSK }];
+  const env = makeEnv(BASE_ENV, store);
   const mark0 = posted.length;
   await runFeed(env, false);
   checkBool("F4 real FT (finished, C3-confirmed): posted", posted.length - mark0 === 1, JSON.stringify(posted.slice(mark0).map((t) => t.slice(0, 60))));
@@ -228,10 +276,15 @@ const KO00 = "⚽ KICKOFF — CR Belouizdad 0–0 CS Constantine. Ligue 1";
   // big-7 so the both-big gate passes): claimOnce's module-level CLAIM_MEM would
   // collide on F2's CRB/CSC goal evK in the same process (the KO test's E4/E7 do
   // the same for the same reason).
+  // 2026-11-29 (Auxerre KO-order gate): the KO for MC Alger–JS Kabylie goes
+  // out on a seed tick first (livegoal mode — the det is live), then the goal
+  // posts on the outage tick via the KO claim + the outage fail-open.
+  const store = new Map();
+  const seed = await postKoFirst(store, KO_MCA, "livegoal");
+  checkBool("F6 seed tick: the KO posts first (while live)", seed.koPosted, JSON.stringify(posted.slice(-1).map((t) => t.slice(0, 60))));
   detailsMode = "outage";
   feedPosts = [{ uri: "g6", at: iso(5), text: "GOAL! 32' — B. Player scores for MC Alger. MC Alger 1–0 JS Kabylie. Ligue 1" }];
-  const env = makeEnv(BASE_ENV);
-  await env.STATE.put("last:algeria.goalbot.dev", iso(10));
+  const env = makeEnv(BASE_ENV, store);
   const mark0 = posted.length;
   await runFeed(env, false);
   checkBool("F6 outage goal: posted (the design's one fail-open)", posted.length - mark0 === 1, JSON.stringify(posted.slice(mark0).map((t) => t.slice(0, 60))));
@@ -306,13 +359,23 @@ const KO00 = "⚽ KICKOFF — CR Belouizdad 0–0 CS Constantine. Ligue 1";
   // guard log has dup_event (not truth_*). This is the dup-goal-fix C3 mechanism
   // when the fixture IS resolvable (C3's fixture is not, so the truth gate holds it).
   // A DIFFERENT fixture+scorer from F2 (CRB/CSC, A. Player) and F6 (MC/JSK,
-  // B. Player): MC Alger vs JS Kabylie, E. Player — claimOnce's module-level
+  // B. Player): USM Alger vs JS Kabylie, I. Player — claimOnce's module-level
   // CLAIM_MEM would collide on either of those evKs in the same process.
-  detailsMode = "livegoal2";
-  const GOAL11 = "GOAL! 45' — E. Player scores for MC Alger. MC Alger 1–0 JS Kabylie. Ligue 1";
+  // 2026-11-29 (Auxerre KO-order gate): the KO for USM Alger–JS Kabylie goes
+  // out on a seed tick first (livegoal3 mode — the det is live, teams match),
+  // then the goal posts on the main tick via the KO claim; the replay tick
+  // asserts the dedupe. (USM Alger, not MC Alger: F6 already claimed
+  // MC Alger–JS Kabylie's KO keys in-process, and claimHeld reads the store
+  // only — a fresh store would not see F6's claim, so the seed KO would dup
+  // on CLAIM_MEM and the goal would hold.)
+  detailsMode = "livegoal3";
+  const GOAL11 = "GOAL! 45' — I. Player scores for USM Alger. USM Alger 1–0 JS Kabylie. Ligue 1";
+  const KO_USMA = "⚽ KICKOFF — USM Alger 0–0 JS Kabylie. Ligue 1";
+  const store = new Map();
+  const seed = await postKoFirst(store, KO_USMA, "livegoal3");
+  checkBool("F11 seed tick: the KO posts first", seed.koPosted, JSON.stringify(posted.slice(-1).map((t) => t.slice(0, 60))));
   feedPosts = [{ uri: "g11", at: iso(5), text: GOAL11 }];
-  const env = makeEnv(BASE_ENV);
-  await env.STATE.put("last:algeria.goalbot.dev", iso(10));
+  const env = makeEnv(BASE_ENV, store);
   const mark0 = posted.length;
   await runFeed(env, false);
   checkBool("F11a first post of the real goal posts", posted.length - mark0 === 1, JSON.stringify(posted.slice(mark0).map((t) => t.slice(0, 60))));
@@ -329,7 +392,7 @@ const KO00 = "⚽ KICKOFF — CR Belouizdad 0–0 CS Constantine. Ligue 1";
 console.log("== G. source-level ==");
 {
   const src = readFileSync(new URL("./worker.js", import.meta.url), "utf8");
-  checkBool("G1 TRUTH_DROP_STATES / TRUTH_HOLD_STATES defined + exported (HOLD includes postponed-late — 2026-11-26 false-postponed fix)", src.includes('const TRUTH_DROP_STATES = ["postponed", "cancelled", "suspended", "abandoned"]') && src.includes('const TRUTH_HOLD_STATES = ["not-started", "absent", "unknown", "postponed-late"]') && src.includes("TRUTH_DROP_STATES, TRUTH_HOLD_STATES"));
+  checkBool("G1 TRUTH_DROP_STATES / TRUTH_HOLD_STATES defined + exported (postponed-late is GONE — 2026-11-29 Auxerre fix: a stale snapshot is unknown, never postponed-late; suspended/abandoned HOLD, they are not proven-dead)", src.includes('const TRUTH_DROP_STATES = ["postponed", "cancelled"]') && src.includes('const TRUTH_HOLD_STATES = ["not-started", "absent", "unknown", "suspended", "abandoned"]') && !TRUTH_DROP_STATES.includes("postponed-late") && !TRUTH_HOLD_STATES.includes("postponed-late") && TRUTH_HOLD_STATES.includes("unknown") && src.includes("TRUTH_DROP_STATES, TRUTH_HOLD_STATES"));
   checkBool("G2 goal hook calls fixtureTruth before verifyFeedGoal", src.includes("const tG = await fixtureTruth(env, { home: sc0.home, away: sc0.away, league: sc0.league, actor })") && src.includes("truthOutage ? { v: \"confirmed\", why: \"outage-text-only\", mid: tG.fmId }"));
   checkBool("G3 FT hook calls fixtureTruth before verifyFeedFt + F4 hold", src.includes("const tF = await fixtureTruth(env, { home: sc0.home, away: sc0.away, league: sc0.league, actor })") && src.includes('"truth_not_finished_yet"'));
   checkBool("G4 KO hook blocklists + trustDec on contradicted (score-suspect drops WITHOUT a 7-day block since P2-19, 2026-11-27 — suspicion alone never blocklists; the contradicted branch above is the only KO block writer)", src.includes('await truthBlockWrite(env, { fmId: v.mid, home: sc0.home, away: sc0.away, day: ymd(new Date(p.indexedAt)), reason: v.why, actor })') && src.includes('"truth_score_mismatch"'));
