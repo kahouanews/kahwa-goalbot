@@ -18,17 +18,26 @@ const goalEv = (time, isHome, player, hs, as, extra = {}) => ({
   time, timeStr: time, type: "Goal", isHome, player: { id: 1, name: player },
   homeScore: hs, awayScore: as, ...extra,
 });
-const setifDet = (clockShort, finished = false, events = null) => ({
-  header: {
-    status: { finished, started: true, ongoing: !finished, liveTime: { short: clockShort, long: "", maxTime: 90 } },
-    teams: [{ name: "ES Setif", score: events ? events.filter((g) => g.isHome).length : 0 },
-             { name: "US Biskra", score: events ? events.filter((g) => !g.isHome).length : 0 }],
-  },
-  content: { matchFacts: { events: { events: events ?? [
+const setifDet = (clockShort, finished = false, events = null) => {
+  // 2026-11-29 (Deportivo T7 re-pin): the header is computed from the
+  // events actually listed (default included) — a real FotMob det's header
+  // always reflects its events. The old builder defaulted the header to
+  // [0,0] when events was null while the content got the default events,
+  // modelling a header 0-0 vs event 0-1 payload that FotMob never sends —
+  // and T7 (live header vs goal event) correctly holds on exactly that.
+  const evs = events ?? [
     goalEv(32, false, "Mohammed Belkhadem", 0, 0),
     goalEv(55, true, "Merouane Zerrouki", 0, 1),
-  ] } } },
-});
+  ];
+  return {
+    header: {
+      status: { finished, started: true, ongoing: !finished, liveTime: { short: clockShort, long: "", maxTime: 90 } },
+      teams: [{ name: "ES Setif", score: evs.filter((g) => g.isHome).length },
+              { name: "US Biskra", score: evs.filter((g) => !g.isHome).length }],
+    },
+    content: { matchFacts: { events: { events: evs } } },
+  };
+};
 const scSetif = parseScore("GOAL! 9' — S. Akkal scores for ES Setif. ES Setif 1–0 US Biskra. Ligue 1");
 const scBiskra = parseScore("M. Belkhadem 32' — Goal for US Biskra. ES Setif 0–1 US Biskra. Ligue 1");
 
