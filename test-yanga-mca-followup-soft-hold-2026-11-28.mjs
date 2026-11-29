@@ -120,16 +120,16 @@ const setup = (koMinAgo, st = "in", detail = "") => {
   ok("C2 override is visible (ko_truth_override, FotMob not-started)", lines.some((l) => l.what === "ko_truth_override" && l.text.includes("not-started")), JSON.stringify(lines.map((l) => l.what + ": " + String(l.text).slice(0, 90))));
 }
 
-// ---------- (2) not-started + ESPN in 5 min => still held (threshold) ----------
+// ---------- (2) Auxerre fix 2026-11-29: not-started + ESPN in 5 min => FIRES immediately (no 8-min wait) ----------
 {
   const { koMs } = setup(5);
   detailsMode = "not-started"; bundleMode = "present";
   const env = fakeEnv({ [koStateKey(ESPN_ID, koMs)]: "pre" });
   const out = await kickoffTick(env, true);
   const row = out.find((x) => String(x.id) === ESPN_ID);
-  ok("C3 not-started + ESPN in 5 min => HELD (skip=truth_not-started)", !!row && row.skip === "truth_not-started", JSON.stringify(row));
+  ok("C3 not-started + ESPN in 5 min => KO fires immediately (why=flip)", !!row && row.why === "flip" && !row.skip && !!row.message, JSON.stringify(row));
   const lines = await guardLines(env);
-  ok("C4 held line exists, no override below the threshold", lines.some((l) => l.what === "ko_truth_hold") && !lines.some((l) => l.what === "ko_truth_override"), JSON.stringify(lines.map((l) => l.what)));
+  ok("C4 override line exists, no hold line (threshold gone)", lines.some((l) => l.what === "ko_truth_override") && !lines.some((l) => l.what === "ko_truth_hold"), JSON.stringify(lines.map((l) => l.what)));
 }
 
 // ---------- (3) suspended stays a HARD hold even at 20 min ----------
