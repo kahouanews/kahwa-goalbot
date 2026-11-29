@@ -242,7 +242,8 @@ const src = readFileSync("./worker.js", "utf8");
 checkTrue("mustCoverTick calls fmFinishedRecs", src.includes("await fmFinishedRecs(env, [day])"));
 checkTrue("mustCoverTick merges finished recs deduped by fmId", src.includes("haveF.has(String(r.fmId))"));
 checkTrue("mustCoverTick computes isFinal from cupFinalRound(det)", src.includes("cupFinalRound(det) === \"final\""));
-checkTrue("mustCoverTick FT+HT+goals branches pass { isFinal, isPlayoff }", (src.match(/toArabic\(raw, "mustcover", \{ isFinal, isPlayoff \}\)/g) || []).length === 3); // was { isFinal } before the 2026-11-26 playoff rule (FT + goals + HT)
+checkTrue("mustCoverTick FT+HT+goals branches pass { isFinal, isPlayoff }", (src.match(/toArabic\(raw, "mustcover", \{ isFinal, isPlayoff \}\)/g) || []).length === 2); // was 3 before the 2026-11-29 shootout fix: the FT branch now passes { isFinal, isPlayoff, ...(pens ? { pens } : {}) } — HT + goals still pass exactly { isFinal, isPlayoff }
+checkTrue("mustCoverTick FT branch threads shootout pens", src.includes('toArabic(raw, "mustcover", { isFinal, isPlayoff, ...(pens ? { pens } : {}) })')); // 2026-11-29 (pre-flight MEDIUM-1): Vélez–Independiente 1–1, pens 1–3 — the FT branch must name the shootout winner; no pens in opts when there is no shootout
 checkTrue("mustCoverTick Egypt structured guard", src.includes("isEgyDomestic(lgEn, \"mustcover\") && !egyImportantMatch(home, away, lgEn, \"mustcover\", { isFinal })"));
 checkTrue("kickoffTick has the FotMob loop (src fotmob)", src.includes("ESPN_LG.filter((x) => x.src === \"fotmob\")"));
 checkTrue("kickoffTick loop uses fmKoEvent", src.includes("fmKoEvent(L, e)"));
