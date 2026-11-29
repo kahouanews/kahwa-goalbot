@@ -91,10 +91,10 @@ const fmDetails = (fmId) => {
   return {
     header: {
       teams: [{ name: f.home, score: d.hs ?? 0 }, { name: f.away, score: d.as ?? 0 }],
-      status: { started: !!d.started, finished: !!d.finished, ongoing: !!d.started && !d.finished, utcTime: new Date(d.koMs || Date.now()).toISOString(), ...(d.reason ? { reason: d.reason } : {}) },
+      status: { started: !!d.started, finished: !!d.finished, ongoing: !!d.started && !d.finished, utcTime: new Date(d.koMs || Date.now()).toISOString(), ...(d.reason ? { reason: d.reason } : {}), ...(d.liveShort ? { liveTime: { short: d.liveShort } } : {}) },
     },
     general: { matchTimeUTCDate: new Date(d.koMs || Date.now()).toISOString() },
-    content: { matchFacts: { events: { events: (d.goals || []).map((g) => ({ ...g, type: "Goal", timeStr: `${g.time}'` })) } } },
+    content: { matchFacts: { events: { events: [...(d.goals || []).map((g) => ({ ...g, type: "Goal" })), ...(d.cards || []).map((c) => ({ ...c, type: "Card" }))] } } },
   };
 };
 globalThis.fetch = async (url) => {
@@ -160,10 +160,10 @@ const seedMcday = (store, recs) => {
   store.set("mcday:" + yesterday, JSON.stringify([]));
 };
 const mcRec = (f) => ({ fmId: f.fmId, espnId: f.espnId, lg: f.lgKey, day: today });
-const setFixture = (f, { koMinAgo, started, bundleStarted, espnSt = "in", espnDetail = null, goals = null, hs = 0, as = 0, finished = false, reason = null }) => {
+const setFixture = (f, { koMinAgo, started, bundleStarted, espnSt = "in", espnDetail = null, goals = null, hs = 0, as = 0, finished = false, reason = null, cards = null, liveShort = null }) => {
   const koMs = Date.now() - koMinAgo * 60000;
   FIXREG.set(f.fmId, f);
-  detByFm[f.fmId] = { koMs, started, finished, reason, goals, hs, as };
+  detByFm[f.fmId] = { koMs, started, finished, reason, goals, hs, as, cards, liveShort };
   bundleStartedByFm[f.fmId] = !!bundleStarted;
   // Append/replace by ESPN id: a block re-setting the same fixture refreshes
   // its event; two fixtures in one league (test 8) coexist.
@@ -502,6 +502,116 @@ const sealKo = async (env, f) => {
   // And the LG_EN display name of every covered top league resolves.
   for (const k of ["eng.1", "esp.1", "ita.1", "ger.1", "fra.1", "bra.1", "arg.1", "sau.1", "uefa.champions", "uefa.europa", "caf.champions"]) {
     ok(`9 LG_EN[${k}] resolves to an ESPN slug`, ESPN_FALLBACK_LG(LG_EN[k]) !== "", `${k} -> ${JSON.stringify(LG_EN[k])} -> ${JSON.stringify(ESPN_FALLBACK_LG(LG_EN[k]))}`);
+  }
+}
+
+// ---------- 10. TWO-TICK HOLD TESTS (trio Q6: explicit hold/release per kind) ----------
+// Four explicit two-tick hold tests (goal, red, HT, FT): tick 1 the event
+// holds (posted:false + the hold reason), tick 2 — once the KO is sealed —
+// it posts (posted:true). Plus the FotMob-only negative (a live goal with
+// no KO seal and ESPN down never seals) and the KO-hold re-sweep cap (a KO
+// hold counts toward the N=3 cap, exactly like an unknown hold in §3).
+// The tick-2 seal uses this file's own sealKo helper (the same claim the
+// detector KO writes — §1b/§5 use it the same way); the seal's REAL sources
+// (detector KO, ESPN in/final, prior in-match post) are covered by §1a/§4,
+// the feed-gate tests and the replay. Dry mode throughout except §10f:
+// mcPublish returns true in dry mode (after the record gate), so posted:true
+// is a real assertion on the out row; the mcunk counter is non-dry-only,
+// so the cap test runs non-dry like §3.
+{
+  // Distinct Ligue 1 fixtures (fresh fmIds + team pairs — no CLAIM_MEM or
+  // shared-key collision with §1/§5/§8 in this process).
+  const T10G = { home: "Lille", away: "Marseille", lg: "Ligue 1", lgKey: "fra.1", fmId: 5803010, espnId: "401876410" };
+  const T10R = { home: "Rennes", away: "Paris Saint-Germain", lg: "Ligue 1", lgKey: "fra.1", fmId: 5803011, espnId: "401876411" };
+  const T10H = { home: "Toulouse", away: "Marseille", lg: "Ligue 1", lgKey: "fra.1", fmId: 5803012, espnId: "401876412" };
+  const T10F = { home: "Lens", away: "Marseille", lg: "Ligue 1", lgKey: "fra.1", fmId: 5803013, espnId: "401876413" };
+  const T10N = { home: "Le Havre", away: "Angers", lg: "Ligue 1", lgKey: "fra.1", fmId: 5803014, espnId: "401876414" };
+  const T10C = { home: "Nantes", away: "Brest", lg: "Ligue 1", lgKey: "fra.1", fmId: 5803015, espnId: "401876415" };
+  const twoTick = async (f, setup, kind) => {
+    // Tick 1: KO unsealed -> the event holds at the record gate.
+    resetCats(); subReset(0); await drainGuard(); resetFixtures();
+    setFixture(f, setup);
+    const store = new Map();
+    seedMcday(store, [mcRec(f)]);
+    const mkEnv = () => { const e = fakeEnv(); e._store.clear(); for (const [k, v] of store) e._store.set(k, v); return e; };
+    const syncBack = (e) => { for (const [k, v] of e._store) store.set(k, v); };
+    let env = mkEnv();
+    let out = await mustCoverTick(env, true);
+    syncBack(env);
+    const holdRow = out.find((x) => x && String(x.fmId) === String(f.fmId) && x.skip === "ko_order_hold");
+    ok(`10 ${kind} tick 1: holds while the KO is unsealed (posted:false, ko_order_hold)`, !!holdRow && !out.some((x) => x && String(x.fmId) === String(f.fmId) && x.kind === kind && x.posted === true), JSON.stringify(out.map((x) => [x.kind, x.skip || x.posted])));
+    // Tick 2: the KO is sealed -> the event posts.
+    env = mkEnv();
+    await sealKo(env, f);
+    syncBack(env);
+    env = mkEnv();
+    out = await mustCoverTick(env, true);
+    syncBack(env);
+    const row = out.find((x) => x && String(x.fmId) === String(f.fmId) && x.kind === kind);
+    ok(`10 ${kind} tick 2: posts once the KO is sealed (posted:true)`, !!row && row.posted === true && row.skip !== "ko_order_hold", JSON.stringify(row));
+  };
+  // 10a goal (Giroud 5', Lille 1-0 Marseille). The event's homeScore/
+  // awayScore are the PRE-goal scores (0-0) — mcGoalScore adds the goal.
+  await twoTick(T10G, { koMinAgo: 9, started: true, bundleStarted: true, goals: [{ time: 5, isHome: true, player: { name: "Olivier Giroud" }, homeScore: 0, awayScore: 0 }], hs: 1 }, "goal");
+  // 10b red (Hakimi 30', Paris Saint-Germain, Rennes 0-0 PSG).
+  await twoTick(T10R, { koMinAgo: 32, started: true, bundleStarted: true, cards: [{ time: 30, card: "Red", isHome: false, player: { name: "Achraf Hakimi" } }] }, "red");
+  // 10c HT (Toulouse 0-0 Marseille at the break; no first-half goals to wait for).
+  await twoTick(T10H, { koMinAgo: 50, started: true, bundleStarted: true, liveShort: "HT" }, "ht");
+  // 10d FT (Lens 1-1 Marseille; KO 80 min ago — INSIDE the 90-min rescue
+  // window, so the gate holds on tick 1. A real FT is ~105+ min out and
+  // releases instead (see §7f); the window is what the gate reads, and
+  // this pins the hold side of it.)
+  await twoTick(T10F, { koMinAgo: 80, started: false, bundleStarted: true, finished: true, hs: 1, as: 1, goals: [{ time: 23, isHome: true, player: { name: "Wesley Saïd" }, homeScore: 1, awayScore: 0 }, { time: 67, isHome: false, player: { name: "Mason Greenwood" }, homeScore: 1, awayScore: 1 }] }, "ft");
+
+  // 10e NEGATIVE: FotMob-only live goal holds — ESPN down, no KO seal, the
+  // live snapshot alone never seals (no ko_posted, no espn_in, no prior
+  // post). The seal stays false even after the tick.
+  resetCats(); subReset(0); await drainGuard(); resetFixtures();
+  espnOk = false;
+  setFixture(T10N, { koMinAgo: 32, started: true, bundleStarted: true, goals: [{ time: 30, isHome: true, player: { name: "Abdoulaye Touré" }, homeScore: 1, awayScore: 0 }], hs: 1 });
+  {
+    const env = fakeEnv();
+    seedMcday(env._store, [mcRec(T10N)]);
+    const out = await mustCoverTick(env, true);
+    const holdRow = out.find((x) => x && String(x.fmId) === String(T10N.fmId) && x.skip === "ko_order_hold");
+    ok("10e FotMob-only live goal holds (posted:false, ko_order_hold, ESPN down)", !!holdRow && !out.some((x) => x && x.kind === "goal" && x.posted === true), JSON.stringify(out.map((x) => [x.kind, x.skip || x.posted])));
+    ok("10e seal is still false after the hold (FotMob-live never seals)", (await koSealedFor(env, { fmId: T10N.fmId, day: today, home: T10N.home, away: T10N.away })) === false);
+    ok("10e no ko_seal_source line (nothing sealed it)", !(await guardLines(env)).some((l) => l.what === "ko_seal_source"), JSON.stringify((await guardLines(env)).map((l) => l.what)));
+  }
+  espnOk = true;
+
+  // 10f CAP: a KO hold counts toward the N=3 re-sweep cap — same shape as
+  // §3, but the hold reason is ko_order_hold (truth is live/decidable, so
+  // no truth_unknown anywhere). Non-dry: the mcunk increment is non-dry.
+  // bundleStarted=false here (the bundle lags the live det — a real lag
+  // shape): with bundleStarted=true the live fixture would ALSO arrive via
+  // fmLiveRecs in the yesterday iteration and the mcunk counter would
+  // increment TWICE per tick (the per-tick memo only dedupes within one
+  // iteration's read), capping on tick 3 instead of tick 4. §3's stale
+  // fixture never appears in fmLiveRecs, so it counts once per tick; this
+  // keeps the same once-per-tick count for a live fixture.
+  resetCats(); subReset(0); await drainGuard(); resetFixtures();
+  setFixture(T10C, { koMinAgo: 32, started: true, bundleStarted: false, goals: [{ time: 30, isHome: true, player: { name: "Moses Simon" }, homeScore: 1, awayScore: 0 }], hs: 1 });
+  {
+    const store = new Map();
+    seedMcday(store, [mcRec(T10C)]);
+    for (let tick = 1; tick <= 4; tick++) {
+      const env = fakeEnv();
+      env._store.clear();
+      for (const [k, v] of store) env._store.set(k, v);
+      const before = fetchCats.details;
+      const out = await mustCoverTick(env, false);
+      const dDet = fetchCats.details - before;
+      const skips = out.map((x) => x && x.skip).filter(Boolean);
+      if (tick <= 3) ok(`10f tick ${tick}: KO-hold (ko_order_hold), details fetch spent`, skips.includes("ko_order_hold") && !skips.includes("truth_unknown") && dDet >= 1, JSON.stringify({ skips, dDet }));
+      else {
+        ok("10f tick 4: re-sweep capped (mc_resweep_cap), NO details fetch", skips.includes("mc_resweep_cap") && dDet === 0, JSON.stringify({ skips, dDet }));
+        ok("10f tick 4: cap logged once (mc_resweep_cap line)", (await guardLines(env)).some((l) => l.what === "mc_resweep_cap"), JSON.stringify((await guardLines(env)).map((l) => l.what)));
+      }
+      for (const [k, v] of env._store) store.set(k, v);
+    }
+    const unkN = parseInt(store.get("mcunk:" + T10C.fmId) || "0", 10);
+    ok("10f KO-hold counter stopped at the N=3 cap", unkN === 3, `mcunk=${unkN}`);
   }
 }
 
