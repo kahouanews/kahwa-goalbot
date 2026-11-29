@@ -402,7 +402,7 @@ import { readFileSync } from "node:fs";
   const src = readFileSync(new URL("./worker.js", import.meta.url), "utf-8");
   const chainLine = src.split("\n").find((l) => l.includes("kickoffTick(env, false, tickToken)") && l.includes("mustCoverTick(env)") && l.includes("storyDrain(env)")); // 2026-11-28 (tick_overlap PR 1): chain now passes the owner token to kickoffTick for renewal (a)
   check("stage2: per-minute chain line exists", typeof chainLine === "string" && chainLine.length > 0);
-  check("stage2: chain issues the feed split FIRST via feedSplitStart before kickoffTick", typeof chainLine === "string" && chainLine.includes("feedSplitStart(env)") && chainLine.indexOf("feedSplitStart(env)") < chainLine.indexOf("kickoffTick(env)"), chainLine ? chainLine.slice(0, 200) : "no chain line");
+  check("stage2: chain issues the feed split FIRST via feedSplitStart before kickoffTick", typeof chainLine === "string" && chainLine.includes("feedSplitStart(env)") && chainLine.indexOf("feedSplitStart(env)") < chainLine.indexOf("kickoffTick(env, false, tickToken)"), chainLine ? chainLine.slice(0, 200) : "no chain line");
   check("stage2: chain awaits the feed step via feedSplitFinish at the chain end", typeof chainLine === "string" && chainLine.includes(".then(() => feedSplitFinish(env, feedStarted)"), chainLine ? chainLine.slice(0, 200) : "no chain line");
   check("stage2: chain does NOT call run(env) directly as the feed step", typeof chainLine === "string" && !chainLine.includes(".then(() => run(env)"), chainLine ? chainLine.slice(0, 200) : "no chain line");
   check("stage2: feedSplitTick is exported", typeof feedSplitTick === "function");
