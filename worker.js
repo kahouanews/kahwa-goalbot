@@ -8154,6 +8154,42 @@ async function trustWrite(env, actor, rec) { // persist one trust record (D1 + K
 }
 async function trustDec(env, actor, n, reason) { // decrement by n (truth −25, score −10); the streak resets. Returns the new {score, streak}. Logs trust_kill once when the score hits 0 (the kill-switch engages).
   if (!actor) return { score: TRUTH_TRUST_START, streak: 0 };
+  return trustLocked(env, actor, () => trustDecInner(env, actor, n, reason));
+}
+// 2026-11-30 (g79): per-actor in-isolate serialization for the trust
+// read-modify-write (trustDec/trustBump). The atomic D1 UPDATEs (P1-24)
+// close the race when the row EXISTS, but the no-row fallbacks still
+// read-then-write: two concurrent first-decrements for a fresh actor both
+// computed 100-n and both INSERT OR REPLACE-d the same value (one decrement
+// lost, node-proven: 75 stored instead of 50); trustBump's null-read-back
+// fallback likewise trustWrite-s a stale pre-read over a concurrent
+// decrement (50 instead of 25). Concurrent invocations on one isolate
+// interleave on the shared env object, so a per-actor promise chain on env
+// serializes them; the chain is per actor, never global, and the wait is
+// bounded (5 s) so a cut-off invocation can never wedge later trust ops for
+// the actor — on timeout the op proceeds unlocked (old behavior).
+// Cross-isolate races remain: the complete fix is a DB-level upsert, which
+// cannot keep the pinned 5-param INSERT shape (C1e) — see trio brief g79-F03.
+const TRUST_LOCK_WAIT_MS = 5000;
+function trustLockAcquire(env, actor) {
+  try {
+    if (!env.__trustLocks) env.__trustLocks = new Map();
+    const prev = env.__trustLocks.get(actor) || Promise.resolve();
+    let release = () => {};
+    const mine = new Promise((res) => { release = res; });
+    const chained = prev.then(() => mine);
+    env.__trustLocks.set(actor, chained);
+    return { wait: prev, done: () => { try { release(); } catch {} if (env.__trustLocks && env.__trustLocks.get(actor) === chained) env.__trustLocks.delete(actor); } };
+  } catch { return null; }
+}
+async function trustLocked(env, actor, fn) {
+  const lk = trustLockAcquire(env, actor);
+  if (!lk) return fn();
+  try { await Promise.race([lk.wait.catch(() => {}), new Promise((res) => setTimeout(res, TRUST_LOCK_WAIT_MS))]); } catch {}
+  try { return await fn(); } finally { lk.done(); }
+}
+async function trustDecInner(env, actor, n, reason) {
+  if (!actor) return { score: TRUTH_TRUST_START, streak: 0 };
   if (d1On(env)) { // P1-24 (audit 2026-11-27): the decrement is ONE atomic UPDATE on D1 — the old read-then-write lost decrements when two invocations raced (both read 100, both wrote 75). The write never depends on the pre-read (it is for the trust_kill log decision ONLY). The result is read back DIRECTLY from D1: a live row is authoritative — the atomic UPDATE already folded in any concurrent change — and meta.changes is never trusted (a store may report changes it never applied). Only a null read-back (no live row: none existed, or it expired) falls to an INSERT of the computed value.
     try {
       const cur = await trustGet(env, actor);
@@ -8181,6 +8217,10 @@ async function trustDec(env, actor, n, reason) { // decrement by n (truth −25,
   return next;
 }
 async function trustBump(env, actor) { // one truth-confirmed item: streak +1; at 100 consecutive confirmed -> score +1 (cap 100), streak reset. Returns the new {score, streak}.
+  if (!actor) return { score: TRUTH_TRUST_START, streak: 0 };
+  return trustLocked(env, actor, () => trustBumpInner(env, actor));
+}
+async function trustBumpInner(env, actor) {
   if (!actor) return { score: TRUTH_TRUST_START, streak: 0 };
   if (d1On(env)) { // P1-24: same atomicity as trustDec — one UPDATE with the streak/score transition in SQL, so a concurrent decrement cannot be overwritten by a stale read. The result is read back directly from D1 (same rule as trustDec: a live row is authoritative, meta.changes is never trusted); only a null read-back falls to computing from the pre-read.
     try {
