@@ -6915,14 +6915,27 @@ async function woopPost(env, text, image = "", video = "", fbType = "post") {
 // Secret ZERNIO_KEY (profile-scoped key "kahwa-goalbot-worker"), var ZERNIO_ON=true, ZERNIO_ACCOUNT, ZERNIO_DAILY. KV zskip / zday:<date> / zok / zerr.
 async function zernioFind(api, H, text, why) { // -> {ok, pid, why}; found & not failed = published/going out; lookup impossible = assumed (never risk a duplicate)
   const fb = (p) => (p?.platforms || []).find((x) => x.platform === "facebook") || {};
+  const match = (L) => (L || []).find((p) => String(p.content || "").trim() === String(text).trim() && Date.now() - Date.parse(p.createdAt || 0) < 900e3);
+  const verdict = (hit) => { const st = fb(hit).status || hit.status; return st === "failed" || st === "cancelled" ? { ok: false, pid: hit._id, why: why + " | found " + st } : { ok: true, pid: hit._id, why: "found after error (" + st + ")" }; };
   for (let i = 0; i < 2; i++) {
     try {
       const r = await fetch(`${api}?limit=10`, { headers: H, signal: AbortSignal.timeout(12000) });
       if (!r.ok) throw new Error("list " + r.status);
-      const L = (await r.json())?.posts || [];
-      const hit = L.find((p) => String(p.content || "").trim() === String(text).trim() && Date.now() - Date.parse(p.createdAt || 0) < 900e3);
-      if (hit) { const st = fb(hit).status || hit.status; return st === "failed" || st === "cancelled" ? { ok: false, pid: hit._id, why: why + " | found " + st } : { ok: true, pid: hit._id, why: "found after error (" + st + ")" }; }
-    } catch (e) { return { ok: true, pid: null, why: "assumed (no response, lookup failed): " + why }; }
+      const hit = match((await r.json())?.posts);
+      if (hit) return verdict(hit);
+      // 2026-11-30 (g67 F4): page 1 holds only the newest 10 — a post created in a burst (>10 Zernio posts in 15 min) sits on page 2. The last attempt re-reads page 1 first (a late-appearing post lands on top), then walks page 2 before concluding "not created". Limit stays 10: the docs say above-maximum limits 400 instead of clamping, and the maximum is unstated, so raising it could turn every lookup into a 400 -> phantom "assumed".
+      if (i === 1) {
+        const r2 = await fetch(`${api}?limit=10&page=2`, { headers: H, signal: AbortSignal.timeout(12000) });
+        if (!r2.ok) throw new Error("list p2 " + r2.status);
+        const hit2 = match((await r2.json())?.posts);
+        if (hit2) return verdict(hit2);
+      }
+    } catch (e) {
+      // 2026-11-30 (g67 F5+F1): a pre-send budget error means the lookup NEVER ran — it is not evidence the post published, so it surfaces as "budget" (chain stops, next tick retries) instead of the phantom "assumed" that used to record a zok for a post that may never have gone out. Any other transient error gets ONE retry (the 6 s sleep) before assuming.
+      if (isPreSendErr(e)) return { ok: false, pid: null, why: "budget: lookup never sent", budget: true };
+      if (!i) { await new Promise((res) => setTimeout(res, 6000)); continue; }
+      return { ok: true, pid: null, why: "assumed (no response, lookup failed): " + why };
+    }
     if (!i) await new Promise((res) => setTimeout(res, 6000));
   }
   return { ok: false, pid: null, why: why + " | not created" };
@@ -6951,7 +6964,9 @@ async function zernioPost(env, text, image = "", video = "", fbType = "post") {
     let st = fb(d?.post).status, err = fb(d?.post).errorMessage;
     if (r.status === 409 && d?.details?.existingPostId) { // same content already sent within 24h: success only if that one is published
       const r2 = await fetch(`${api}/${d.details.existingPostId}`, { headers: H, signal: AbortSignal.timeout(10000) });
-      st = fb((await r2.json().catch(() => ({})))?.post).status; ok = st === "published"; why = "409 dup " + st;
+      st = fb((await r2.json().catch(() => ({})))?.post).status;
+      if (st === undefined || st === null) { const f = await zernioFind(api, H, text, "409 dup lookup failed"); if (f.budget) zBudget = true; else ({ ok, pid, why } = f); } // 2026-11-30 (g67 F2): the GET came back unreadable — "409 dup undefined" used to fail the leg and hand the post to Woop, duplicating a post Zernio says already exists. Fall back to the content lookup, which knows published/failed by content. (A dup older than the lookup's 15-min window still reads as not-created and falls through, as before.)
+      else { ok = st === "published"; why = "409 dup " + st; }
     } else if (r.status === 429) {
       const ra = Math.max(60, Math.min(3600, parseInt(r.headers.get("retry-after") || "300") || 300));
       await env.STATE.put("zskip", "429", { expirationTtl: ra }); why = "429 " + JSON.stringify(d).slice(0, 250);
@@ -6964,15 +6979,17 @@ async function zernioPost(env, text, image = "", video = "", fbType = "post") {
       }
       if (st === "published") ok = true;
       else if (st === "failed" || st === "cancelled") why = `${r.status} ${st} ${String(err || "").slice(0, 250)}`;
-      else { // still pending: cancel so Make does not double-post; a published post cannot be deleted (400) -> it went out
+      else { // still pending: cancel so the next leg does not double-post; a published post cannot be deleted (400) -> it went out
         const r3 = await fetch(`${api}/${pid}`, { method: "DELETE", headers: H, signal: AbortSignal.timeout(10000) }).catch(() => null);
         const t3 = r3 ? await r3.text().catch(() => "") : "";
-        if (r3 && r3.status === 400 && /publish/i.test(t3)) ok = true; else why = `timeout status ${st}; delete ${r3 && r3.status}`;
+        if (r3 && (r3.status === 200 || r3.status === 204)) why = `timeout status ${st}; delete ${r3.status}`; // confirmed cancelled: safe for the next leg to try
+        else if (r3 && r3.status === 400 && /publish/i.test(t3)) ok = true; // published post cannot be deleted -> it went out
+        else { ok = true; why = "assumed (still " + st + "; delete " + (r3 ? r3.status : "no response") + ")"; } // 2026-11-30 (g67 F3): the delete is UNPROVEN (network fail, 429, 5xx, or a 400/404 that does not say "published") — the post is still in flight and may no longer be cancellable, so assuming published is the anti-duplicate rule this file states above sha16 and woopPost already applies at its own delete. Only a confirmed 200/204 delete proves it safe to hand to the next leg.
       }
     }
   } catch (e) { why = String(e).slice(0, 300);
     if (!zResp && isPreSendErr(why)) zBudget = true; /* 2026-11-22: subrequest budget on the CREATE itself — the POST never left the Worker, so there is nothing to find; do NOT call zernioFind (its lookup would also throw and return a phantom "assumed") */
-    else ({ ok, pid, why } = await zernioFind(api, H, text, why)); // 2026-11-27 (chunk03 P0-4): the lookup used to run ONLY when the POST got no response (!zResp) — exactly when the post was created at Zernio and a LATER call threw (status poll, subrequest-limit), no lookup ran, ok stayed false and the caller fell through to Woop -> duplicate post. Now the lookup runs whenever zResp is true as well; the skip is reserved for a pre-send error on the create call itself. Timeout/network: it may have been published (2026-10-27 15:01 duplicate)
+    else { const f = await zernioFind(api, H, text, why); if (f.budget) zBudget = true; else ({ ok, pid, why } = f); } // 2026-11-27 (chunk03 P0-4): the lookup used to run ONLY when the POST got no response (!zResp) — exactly when the post was created at Zernio and a LATER call threw (status poll, subrequest-limit), no lookup ran, ok stayed false and the caller fell through to Woop -> duplicate post. Now the lookup runs whenever zResp is true as well; the skip is reserved for a pre-send error on the create call itself. 2026-11-30 (g67 F5): zernioFind can now report budget (its lookup never ran) — propagate it instead of letting the "assumed" it used to return masquerade as a publish. Timeout/network: it may have been published (2026-10-27 15:01 duplicate)
   }
   if (!zBudget) await kcIncr(env, day); // zday = ATTEMPTS (drives zernioCapped / ZERNIO_DAILY) — see the counter note above the ?*stat handlers; a budget failure never reached Zernio, so it must not burn the daily cap. 2026-11-27 (chunk03 P2-18): atomic increment — the read above is only the cap gate; the count itself must not undercount concurrent ticks.
   if (!ok) await env.STATE.put("zerr", JSON.stringify({ t: new Date().toISOString(), why, pid, type: fbType, text: text.slice(0, 80) }), { expirationTtl: 1209600 });
