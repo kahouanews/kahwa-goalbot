@@ -9371,7 +9371,7 @@ async function nbaFetchDay(env, day) { // ESPN NBA scoreboard for one US date (Y
 function nbaSeriesId(g) { if (!g.homeId || !g.awayId) return ""; return [g.homeId, g.awayId].sort().join("-"); }
 function nbaSeriesText(g, hw, aw, completed) { // Arabic series line from win counts; "" when unusable
   const hAr = NBA_AR[g.home] || "", aAr = NBA_AR[g.away] || ""; if (!hAr || !aAr) return "";
-  if (completed) { const wAr = hw > aw ? hAr : aAr; return `${wAr} يحسم السلسلة ${Math.max(hw, aw)}–${Math.min(hw, aw)}`; }
+  if (completed && hw !== aw && Math.max(hw, aw) >= 4) { const wAr = hw > aw ? hAr : aAr; return `${wAr} يحسم السلسلة ${Math.max(hw, aw)}–${Math.min(hw, aw)}`; } // best-of-7 clinch needs a 4-win leader: a completed flag with a tie or a sub-4 leader is corrupt data, not a clinch — fall through to the tie/lead line instead of printing a false "يحسم السلسلة" (g91, 2026-11-30)
   if (hw === aw) return `السلسلة متعادلة ${hw}–${aw}`;
   const leadAr = hw > aw ? hAr : aAr; return `${leadAr} يتقدم ${Math.max(hw, aw)}–${Math.min(hw, aw)} في السلسلة`;
 }
@@ -9408,6 +9408,7 @@ function nbaScorerAr(g) { // top scorer name transliterated to Arabic; "" when u
 function nbaSummaryLine(g, seriesLine) { // winner-first result line, e.g. "ممفيس 117–111 تشارلوت (جيروم 29 نقطة)"
   const hAr = NBA_AR[g.home], aAr = NBA_AR[g.away];
   if (!hAr || !aAr) return ""; // (chunk04 P2-17) an unmapped team name must not emit "undefined" into a published caption
+  if (!Number.isFinite(g.hs) || !Number.isFinite(g.as) || g.hs === g.as) return ""; // (g91) a tie has no winner — the old code printed the away team as winner "112–112"; NBA games cannot tie, so this only fires on corrupt data
   const homeWon = g.hs > g.as;
   const wAr = homeWon ? hAr : aAr, lAr = homeWon ? aAr : hAr;
   const ws = homeWon ? g.hs : g.as, ls = homeWon ? g.as : g.hs;
@@ -9428,6 +9429,7 @@ function nbaSummaryCaption(games, lines) { // all results + top scorer per game 
 }
 function nbaGameCaption(g, phase, seriesLine) { // result + series standing + top scorer; champion angle on the clincher
   const hAr = NBA_AR[g.home], aAr = NBA_AR[g.away]; if (!hAr || !aAr) return "";
+  if (!Number.isFinite(g.hs) || !Number.isFinite(g.as) || g.hs === g.as) return ""; // (g91) same tie guard as nbaSummaryLine — no false "يفوز" on a tied score
   const homeWon = g.hs > g.as;
   const wAr = homeWon ? hAr : aAr, lAr = homeWon ? aAr : hAr;
   const ws = homeWon ? g.hs : g.as, ls = homeWon ? g.as : g.hs;
@@ -9459,7 +9461,7 @@ async function nbaPost(env, caption, kind, card, evId, dry) { // publish via the
   let res = null;
   try { res = await koPublish(env, caption, image, false, { id: evId || "nba" }); } catch { res = null; }
   // 2026-11-27 P0-9: "budget" (subrequest budget exhausted — nothing went out) is a publish FAILURE, not a post. The old list omitted it, so a budget-exhausted NBA post was recorded posted:true and the nba:summary / nba:ft: claim stayed held with no retry. Callers already unclaim on !r.posted.
-  if (!res || res.via === "guard_block" || res.via === "dup_block" || res.via === "quota_skip" || res.via === "make_cap" || res.via === "make_failed" || res.via === "ap_failed" || res.via === "budget") return { posted: false, via: res ? res.via : "publish_fail", image };
+  if (!res || res.via === "guard_block" || res.via === "dup_block" || res.via === "quota_skip" || res.via === "make_cap" || res.via === "make_failed" || res.via === "ap_failed" || res.via === "budget" || res.via === "disabled") return { posted: false, via: res ? res.via : "publish_fail", image }; // (g91) "disabled" added: koPublish returns it when ENABLED flips to "false" mid-tick — the old list recorded posted:true with the claim held and no retry (same P0-9 family as "budget"; kickoffTick :9024 and mcPublish :10876 already list it)
   return { posted: true, via: res.via, image };
 }
 async function nbaSeasonStaleGuard(env, day) { // (chunk04 P2-19) the NBA_PHASES table is hardcoded 2026-27 — when the date passes its last end, the leg silently stops. Emit one guard line per day (KV latch, 1-day TTL) so the staleness is visible instead of silent. Never throws; never fires for pre-season dates.
