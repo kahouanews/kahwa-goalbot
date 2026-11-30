@@ -8246,6 +8246,7 @@ const koFmKey = (day, fmId) => `ko:shared:${day}:fm${fmId}`; // 2026-11-25 (Saba
 const KO_SHARED_TTL = 6 * 3600; // 2026-11-27 (P1-20): the manual-KO shared/fm claims live 6h — match identity, like the detector's ko:shared: key (the v89 "no unconditional 6h TTL" rule explicitly allows the KO shared key 6h). A named constant, not a literal, so the v89 regex (which counts claimOnce(..., 6 * 3600) literals) is not tripped by this allowed 6h.
 const goalEvKey = (fmId, score) => `ev:goal:fm${fmId}:${String(score || "").trim()}`; // 2026-11-29 (audit Pass A, E2): the CANONICAL goal key both paths share — FotMob id + POST-GOAL SCORE "H-A", never the minute. Every goal changes the score by exactly 1, so braces, two goals in the same minute and own goals always get different keys, and a ±1 minute correction (Gomes 27'->26') can never re-post the goal: the re-fire claims the same key. The minute rides as the claim's VALUE (see claimGoalScoreKey) so the VAR collision rule can tell a correction from a disallowed-then-real goal. Callers pass the FotMob-verified post-goal score (feed: verifyFeedGoal's score; mustCover: mcGoalScore's frozen score); a goal with no verified score falls back to the text key (as before). The old minute form lives on as goalEvKeyOld, read-only, for the 6h migration window.
 const goalEvKeyOld = (fmId, min) => `ev:goal:fm${fmId}:${goalMin(min)}`; // 2026-11-29 (audit Pass A, E2): PRE-DEPLOY minute key — migration READ only (never written). A goal posted before this deploy claimed this key; a post-deploy re-fire probes it before claiming the score key, so the deploy boundary cannot double-post.
+const minTrue = (m) => { const s = String(m ?? "").trim(); return /^\d+\s*(?:\+\s*\d+)?$/.test(s) ? goalMin(s) : NaN; }; // 2026-11-30 (per-file g81, F1+F2): STRICT true-minute parse — goalMin() maps EVERY garbage input ("", undefined, null, "abc", "27'") to 0, so the !isFinite guard in claimGoalScoreKey could never fire and a missing-minute re-fire always guessed a :b key (duplicate post); and parseInt("90+4") is 90 while goalMin("90+4") is 94, so the stored side compared a BASE minute against a TRUE minute and a same-goal stoppage re-report (90+4 -> 97, |94-97|=3) wrongly claimed :b. minTrue returns NaN for anything that is not digits with an optional "+digits" stoppage part, so both sides compare true minutes and unknown minutes suppress. Explicit "0" stays valid (byte-identical to goalMin("0")).
 async function claimGoalScoreKey(env, fmId, score, min, actor) { // 2026-11-29 (audit Pass A, E2): claim the score key for one goal, with the trio's VAR collision rule (Opus) + the 6h migration read. Returns {ok:true, key} when the key (or the :b key) was claimed, {ok:false, why, key} otherwise. The claim VALUE is "actor:minute" so a later fire can read the stored minute back (d1ClaimGetAny). Never throws: a store error on the value read is "held, minute unknown" (fail-closed — a missed post is recoverable via the FT sweep, a duplicate is not).
   const key = goalEvKey(fmId, score);
   const val = String(actor || "goal") + ":" + String(min ?? "");
@@ -8264,11 +8265,11 @@ async function claimGoalScoreKey(env, fmId, score, min, actor) { // 2026-11-29 (
   // re-reported a minute off (Gomes 27'->26'): suppress, never re-post.
   // A bigger gap is a VAR-disallowed goal followed by a real one at the
   // same score: claim the :b key so the real goal posts.
-  const newMin = goalMin(min);
+  const newMin = minTrue(min);
   if (!Number.isFinite(newMin)) return { ok: false, why: "dup", key }; // no minute to compare: suppress, never guess a :b
   let stored = null;
   try { stored = await d1ClaimGetAny(env, key); } catch { stored = null; }
-  const oldMin = stored != null ? parseInt(String(stored).split(":").pop(), 10) : NaN;
+  const oldMin = stored != null ? minTrue(String(stored).split(":").pop()) : NaN;
   if (Number.isFinite(oldMin)) {
     if (Math.abs(oldMin - newMin) <= 3) {
       try { await guardLog(env, "dup_goal_corrected", `fm${fmId} ${score} old=${oldMin} new=${newMin}`, [String(actor || "goal")]); } catch {}
