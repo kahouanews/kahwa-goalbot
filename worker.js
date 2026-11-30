@@ -13398,8 +13398,8 @@ async function cxRoundTick(env, C, now, dry, out, doPost) {
     const R2 = await cxChain(env, `kahwa_br/cxr_${need}_v2`, IL, "cxr"); if (R2.err) { out.push({ id: C.id, skip: R2.err }); return ""; }
     const lines = T.map((t, i) => `• ${names[2 * i]} على حساب ${names[2 * i + 1]} (${t.sc})`).join("\n");
     const msg = await resolveCheap(`✅ المتأهلون إلى ${next} في ${C.ar}:\n\n${lines}${pend ? `\n⏳ ${pend === 1 ? "مباراة واحدة مؤجلة لم تُلعب بعد" : "مباراتان مؤجلتان لم تُلعبا بعد"}` : ""}\n\n#[[${C.ar}]]`, env);
-    if (!dry) await env.STATE.put(pk, "1", { expirationTtl: 200 * 86400 });
     const ok = await cxPublish(env, "cxround", msg, R2.card, R2.story, dry, out, { id: C.id, slug, ties: T.length });
+    if (ok && !dry) await env.STATE.put(pk, "1", { expirationTtl: 200 * 86400 }); // 2026-11-30 (g132 F1): seal ONLY after a confirmed publish — the old seal-before-publish poisoned cxrp: on any send2 refusal (banned word / day cap / stop), so the round card never retried; same poison cxGroupTick fixed 2026-11-17 and cxCupJob P1-21
     return ok ? "posted" : "";
   }
   if (C.src === "wiki" && doPost !== null) return await cxWikiKO(env, C, now, dry, out, doPost); // qualified cards for big Algerian clubs + final
@@ -13445,8 +13445,8 @@ async function cxFinalPost(env, C, b, fin, dry, out, qk, crests = {}) {
   const so = (v) => (v != null ? ` (${v})` : "");
   const head = fin ? `🏆 ${Wa} يتوج بلقب ${C.ar} على حساب ${La}` : `✅ ${Wa} يتأهل في ${C.ar}${C.round ? ` (${C.round})` : ""} على حساب ${La}`;
   const msg = await resolveCheap(`${head}${pens ? " " + pens : ""}\n\n${nm[0]} ${b.s1}${so(b.p1)}\n${nm[1]} ${b.s2}${so(b.p2)}${pens ? "\n(ركلات الترجيح بين القوسين)" : ""}\n\n${fin ? "" : "🔜 المنافس القادم يتحدد بالقرعة.\n\n"}#[[${C.ar}]] #[[${Wa}]]`, env);
-  if (!dry) await env.STATE.put(qk, "1", { expirationTtl: 200 * 86400 });
   const ok = await cxPublish(env, fin ? "champion" : "qualified", msg, R.card, R.story, dry, out, { id: C.id }, fin);
+  if (ok && !dry) await env.STATE.put(qk, "1", { expirationTtl: 200 * 86400 }); // 2026-11-30 (g132 F2): seal ONLY after a confirmed publish — same poison as F1 (cxWikiKO/cxFinalTick both gate on qk, so a refused champion/qualified card never retried)
   return ok;
 }
 // one-match finals outside ESPN (TheSportsDB event / Wikipedia footballbox)
@@ -13456,10 +13456,10 @@ async function cxFinalTick(env, F, now, dry, out, doPost) {
   if (F.src === "tsdb") {
     let e = null; try { const r = await fetch(`https://www.thesportsdb.com/api/v1/json/123/lookupevent.php?id=${F.ev}`, EH); if (r.status === 429) return ""; e = (await r.json()).events?.[0]; } catch { return ""; }
     if (!e) return "";
-    const ko = Date.parse((e.strTimestamp || `${e.dateEvent}T${e.strTime}`) + "Z");
+    const ko = tsdbParseKo(e); if (!ko) return ""; // 2026-11-30 (g132 F3): the in-file helper — a Z-suffixed strTimestamp ("...T13:00:00Z") made the naive +"Z" parse NaN, so the final never posted and never sealed "old" (NaN comparisons are false); helper also falls back to dateEvent+strTime. An unparseable KO still retries, as before.
     if (!(now > ko + 105 * 60000)) return "";
     if (now - ko > 5 * 3600000) { if (!dry) await env.STATE.put(qk, "old", { expirationTtl: 200 * 86400 }); return ""; }
-    if (!/^(FT|AET|PEN|AP|Match Finished)/i.test(e.strStatus || "") || e.intHomeScore == null || e.intHomeScore === "") return "";
+    if (!/^(FT|AET|PEN|AP|Match Finished)/i.test(e.strStatus || "") || e.intHomeScore == null || e.intHomeScore === "" || e.intAwayScore == null || e.intAwayScore === "") return ""; // 2026-11-30 (g132 F4): the away score was unchecked — a null away score posted as a fabricated 0 (+"null" is 0); same bar as the home score
     b = { t1: e.strHomeTeam, t2: e.strAwayTeam, s1: +e.intHomeScore, s2: +e.intAwayScore, p1: null, p2: null, ko, win: +e.intHomeScore > +e.intAwayScore ? "h" : +e.intHomeScore < +e.intAwayScore ? "a" : null };
     crests = { h: e.strHomeTeamBadge || "", a: e.strAwayTeamBadge || "" };
     if (!b.win && F.wiki) { const W = await cxWikiBoxes(env, F.wiki, 600); const x = (W || []).find((y) => y.win && y.p1 != null); if (x && teamKey(x.t1).k === teamKey(b.t1).k && x.s1 === b.s1 && x.s2 === b.s2) { b.p1 = x.p1; b.p2 = x.p2; b.win = x.win; } }
