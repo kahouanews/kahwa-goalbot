@@ -7593,7 +7593,7 @@ async function hermosoPost(env, text, image = "", video = "", fbType = "post") {
 async function pubHealth(env) {
   const T = (ms) => AbortSignal.timeout(ms);
   const zid = env.ZERNIO_ACCOUNT || "6adfe7ed36dd6c3b8548414a";
-  // 2026-11-21: the 3 probes run IN PARALLEL with 2.5 s caps each (was sequential: Zernio-health 15 s, Shapeless 15 s, Hermoso channels 15 s + pages 20 s — one hung upstream stalled GET /health past the watchdog's 12 s cap). Probe logic unchanged, only sequencing + timeouts. 2.5 s (not 5 s): the watchdog re-reads /health after an 8 s wait when an issue is NEW, inside a 15 s publishers budget — a 5 s first read overflows it (5+8+5=18); 2.5 s fits (2.5+8+2.5=13). Healthy upstreams answer in <1 s from the worker (Zernio ~0.9 s, Buffer ~0.4 s measured live), so 2.5 s is still 2.5x+ headroom.
+  // 2026-11-21: the 3 probes run IN PARALLEL with 2.5 s caps each (was sequential: Zernio-health 15 s, Shapeless 15 s, Hermoso channels 15 s + pages 20 s — one hung upstream stalled GET /health past the watchdog's 12 s cap). Probe logic unchanged, only sequencing + timeouts. 2.5 s (not 5 s): the watchdog re-reads /health after an 8 s wait when an issue is NEW, inside a 15 s publishers budget — a 5 s first read overflows it (5+8+5=18); 2.5 s fits (2.5+8+2.5=13). Healthy upstreams answer in <1 s from the worker (Zernio ~0.9 s, Buffer ~0.4 s measured live), so 2.5 s is still 2.5x+ headroom. 2026-11-30 (g73 F02): Hermoso's two sequential fetches share ONE 2.5 s deadline (hT0) — two fresh caps had made hP alone ~5 s, i.e. the same 5 s first read this comment records.
   const zP = (async () => { try { if (env.ZERNIO_KEY) { // live Meta token probe (does not disconnect anything)
     const r = await fetch(`https://zernio.com/api/v1/accounts/${zid}/health`, { signal: T(2500), headers: { authorization: "Bearer " + env.ZERNIO_KEY.trim(), "user-agent": "kahwa-goalbot" } });
     const j = await r.json().catch(() => null);
@@ -7609,12 +7609,13 @@ async function pubHealth(env) {
   } else return { err: "no key" }; } catch (e) { return { err: String(e).slice(0, 200) }; } })();
   const hP = (async () => { try { if (env.HERMOSO_KEY) {
     const H = { authorization: "Bearer " + env.HERMOSO_KEY.trim(), "user-agent": "kahwa-goalbot" };
+    const hT0 = Date.now(); // 2026-11-30 (g73 F02): Hermoso's TWO sequential fetches share ONE 2.5 s deadline — two fresh T(2500) caps made hP alone ~5 s, overflowing the watchdog math in the comment above (5+8+5=18 > 15 s)
     const r = await fetch("https://app.hermoso.ai/v1/channels", { signal: T(2500), headers: H });
     const j = await r.json().catch(() => null);
     const f = (j?.data || []).find((x) => x.id === "facebook");
     const o = { http: r.status, fb: f ? { connected: f.connected, needs_reconnect: f.needs_reconnect, account: f.account } : null, err: r.ok ? null : JSON.stringify(j).slice(0, 150) };
     if (f?.connected) { // live Meta read through Hermoso's token (read budget, no credits)
-      const p = await fetch("https://app.hermoso.ai/v1/tools/list_meta_pages", { method: "POST", signal: T(2500), headers: { ...H, "content-type": "application/json" }, body: "{}" });
+      const p = await fetch("https://app.hermoso.ai/v1/tools/list_meta_pages", { method: "POST", signal: T(Math.max(50, 2500 - (Date.now() - hT0))), headers: { ...H, "content-type": "application/json" }, body: "{}" }); // shared 2.5 s deadline (g73 F02): only the time left from the channels fetch
       const pj = await p.json().catch(() => null);
       const pages = pj?.data?.pages || [];
       o.page = { http: p.status, found: pages.some((x) => x.id === (env.HERMOSO_PAGE || "1376897938841799")), err: p.ok ? null : String(pj?.error?.message || JSON.stringify(pj)).slice(0, 200) };
@@ -7637,12 +7638,14 @@ async function bufferPost0(env, text, image = "", video = "", fbType = "post") {
   if (env.BUFFER_ON !== "true" || !env.BUFFER_KEY) return false;
   if (await env.STATE.get("bskip")) return false; // Buffer/Facebook daily limit hit today -> straight to Make until 00:00 UTC
   const day = "bday:" + new Date().toISOString().slice(0, 10);
-  const n = parseInt((await env.STATE.get(day)) || "0");
-  if (n >= parseInt(env.BUFFER_DAILY || "230")) return false; // free API: 250 req/24h
+  const n = parseInt((await env.STATE.get(day)) || "0") || 0; // 2026-11-30 (g73 F03): a non-numeric stored value parsed as NaN — the cap never tripped and "NaN" was re-stored forever
+  const capRaw = parseInt(env.BUFFER_DAILY || "230");
+  const cap = Number.isFinite(capRaw) ? capRaw : 230; // non-numeric BUFFER_DAILY made the cap NaN (never trips)
+  if (n >= cap) return false; // free API: 250 req/24h
   const assets = video ? [{ video: { url: video } }] : asList(image).map((u) => ({ image: { url: u } })); // album = several images
   const query = `mutation P($i: CreatePostInput!) { createPost(input: $i) { ... on PostActionSuccess { post { id status } } ... on MutationError { message } } }`;
   const input = { text, channelId: env.BUFFER_CHANNEL || "6adf24302f1f5ed648d6e3a0", schedulingType: "automatic", mode: "shareNow", metadata: { facebook: { type: fbType } }, assets };
-  let ok = false, why = "", bResp = false, bBudget = false;
+  let ok = false, why = "", bResp = false, bBudget = false, assumed = false; // assumed: lookup failed after retry — still returns true (never risk a duplicate) but is NOT a verified success (no bok/bokday)
   try {
     const r = await fetch("https://api.buffer.com", { method: "POST", signal: AbortSignal.timeout(40000), headers: { "content-type": "application/json", authorization: "Bearer " + env.BUFFER_KEY.trim() }, body: JSON.stringify({ query, variables: { i: input } }) });
     bResp = true;
@@ -7662,14 +7665,17 @@ async function bufferPost0(env, text, image = "", video = "", fbType = "post") {
   } catch (e) { why = String(e).slice(0, 300);
     if (!bResp) { if (isPreSendErr(why)) { bBudget = true; } // 2026-11-22: subrequest budget — the createPost never left the Worker; skip the lookup entirely (it would throw too and phantom-assume a publish that never happened)
       else { // createPost sent, no answer: look it up (it may be out already)
+      for (let li = 0; li < 2; li++) { // 2026-11-30 (g73 F01): ONE retry (6 s) before assuming, mirroring zernioFind — a single transient Buffer list failure used to become an immediate phantom publish recorded as a VERIFIED success (bok + bokday)
       try {
         const q = `query { posts(first: 8, input:{organizationId:"6adf23d9fdbdc81be0f3a049", filter:{channelIds:[${JSON.stringify(input.channelId)}]}, sort:[{field: dueAt, direction: desc}]}) { edges { node { id status text createdAt } } } }`;
         const r2 = await fetch("https://api.buffer.com", { method: "POST", signal: AbortSignal.timeout(12000), headers: { "content-type": "application/json", authorization: "Bearer " + env.BUFFER_KEY.trim() }, body: JSON.stringify({ query: q }) });
-        const E = (await r2.json())?.data?.posts?.edges;
+        const E = (await r2.json().catch(() => null))?.data?.posts?.edges; // unguarded r2.json() used to turn a malformed (HTML) error body alone into an assume
         if (!E) throw new Error("no list");
         const hit = E.map((x) => x.node).find((p) => String(p.text || "").trim() === String(text).trim() && Date.now() - Date.parse(p.createdAt || 0) < 900e3);
         if (hit && !/error|fail/i.test(hit.status || "")) { ok = true; why = "found after timeout " + hit.status; }
-      } catch { ok = true; why = "assumed (no response, lookup failed): " + why; }
+        break; // lookup answered (hit or clean miss) — no retry
+      } catch { if (!li) { await new Promise((res) => setTimeout(res, 6000)); continue; } assumed = true; ok = true; why = "assumed (no response, lookup failed): " + why; }
+      } // close the retry loop
       } // close the else (pre-send skips the lookup above)
     }
   }
@@ -7680,6 +7686,7 @@ async function bufferPost0(env, text, image = "", video = "", fbType = "post") {
   }
   if (!bBudget) await env.STATE.put(day, String(n + 1), { expirationTtl: 172800 }); // bday = ATTEMPTS (drives BUFFER_DAILY) — see the counter note above the ?*stat handlers; a budget failure never reached Buffer, so it must not burn the daily cap
   if (!ok) await env.STATE.put("berr", JSON.stringify({ t: new Date().toISOString(), why, text: text.slice(0, 80) }), { expirationTtl: 1209600 });
+  else if (assumed) await env.STATE.put("bassumed", JSON.stringify({ t: new Date().toISOString(), why, text: text.slice(0, 80) }), { expirationTtl: 1209600 }); // assumed, NOT verified: never bok / never bumpOkDay (bokday = verified successes only)
   else { await env.STATE.put("bok", new Date().toISOString(), { expirationTtl: 1209600 }); await bumpOkDay(env, "bokday:"); } // bokday = verified successes only
   return bBudget ? "budget" : ok;
 }
