@@ -399,26 +399,33 @@ function guardImageUrl(url) { // decode Cloudinary text layers and check them
 // putBatched. A lost batch is diagnostics only — never a publish decision.
 let GUARD_BUF = [];
 let GUARD_OVERFLOW_N = 0; // P2-36 (audit 2026-11-27): cumulative guard lines dropped by the 50-row buffer cap, per isolate — the guard_overflow marker below carries this count so evidence loss is visible instead of silent.
+function guardBufRemove(items) { // 2026-11-30 (H-4): remove exactly these line OBJECTS from GUARD_BUF, by identity, in place. Index-based removal is wrong here: while a flush is awaiting its write, guardLog can push new lines AND its 50-row cap can shift old ones off the front, so positions move under us. Identity removal is exact in both cases. The array object itself is never replaced (splice-in-place, not reassignment), so any other holder of GUARD_BUF stays valid.
+  if (!items || !items.length) return;
+  const done = new Set(items);
+  const kept = GUARD_BUF.filter((l) => !done.has(l));
+  if (kept.length !== GUARD_BUF.length) GUARD_BUF.splice(0, GUARD_BUF.length, ...kept);
+}
 async function guardFlush(env) {
   if (!GUARD_BUF.length) return;
   if (!env || !env.STATE || !env.STATE.putBatched) return; // GUARD-LOG RESTORE (2026-11-24): no putBatched (raw env) — do NOT splice. Keep the batch for a later flush with a wrapped env. Diagnostics must still never cost a raw KV write (KV BURN FIX 2026-11-23); keeping is free, dropping is data loss. The old code spliced FIRST and then returned here, deleting the batch forever.
-  const lines = GUARD_BUF.splice(0, GUARD_BUF.length);
+  const lines = GUARD_BUF.slice(0, GUARD_BUF.length); // 2026-11-30 (H-4): SNAPSHOT, do not splice. The old splice emptied the buffer BEFORE the write, so the batch existed only in this function's local: a 5 s race timeout at kvFlushInner L6803 (which resolves undefined, never throws) or an invocation cut-off after kvFlushInner returned killed the still-running flush with the lines already gone and the re-queue catch below never reached. Nothing is removed from GUARD_BUF until a write has actually been accepted — write-then-splice. Cost of the swap: at-least-once instead of at-most-once (a write that lands but is cut off before the removal is re-sent next flush), i.e. a duplicate guard row instead of a lost one, which is the right direction for evidence.
   // D1 PRIMARY (2026-11-26): guard lines go to the append-only guard_log table
   // (no read-modify-write race — concurrent flushes can no longer drop each
   // other's lines). On D1 failure the batch falls through to the KV array path
   // below, and a d1_fallback line is queued for the next flush (never silent).
-  if (d1On(env)) { try { await d1GuardInsert(env, lines); return; } catch (e) { try { GUARD_BUF.push({ t: new Date().toISOString(), what: "d1_fallback", issues: ["d1"], text: "guard_log" }); } catch {} } }
+  if (d1On(env)) { try { await d1GuardInsert(env, lines); guardBufRemove(lines); return; } catch (e) { try { GUARD_BUF.push({ t: new Date().toISOString(), what: "d1_fallback", issues: ["d1"], text: "guard_log" }); } catch {} } } // H-4: the insert resolved, so and only so the snapshot leaves the buffer. On the reject path the lines were never removed, so the KV fallback below re-sends the same objects — exactly what the old splice+fallthrough did, minus the window where they existed nowhere.
   try {
     const L = JSON.parse((await env.STATE.get("guard:log")) || "[]");
     L.unshift(...lines);
     await env.STATE.putBatched("guard:log", JSON.stringify(L.slice(0, 100)));
+    guardBufRemove(lines); // H-4: queued for the batched kc_mput (flushBatched, L6804) — this is the same acceptance point the old splice assumed, just reached AFTER the write instead of before it. Lines pushed by guardLog during the two awaits above are not in `lines`, so they survive untouched for the next flush instead of being swallowed by a blind empty-the-buffer.
   } catch {
     // 2026-11-27 (F-wave P2-T): the lines beyond the 50-row re-queue cap
     // used to vanish uncounted — count them in GUARD_OVERFLOW_N with a
     // guard_overflow marker (same convention as guardLog's P2-36 cap) so
     // the loss is visible instead of silent.
     const dropped = lines.length - 50;
-    GUARD_BUF.unshift(...lines.slice(0, 50));
+    guardBufRemove(lines.slice(50)); // H-4: the batch was never spliced out, so there is nothing to unshift BACK — enforce the same cap by removing only the overflow beyond the oldest 50. The surviving buffer is [lines[0..49], anything pushed during the await], element-for-element and order-for-order identical to the old `unshift(...lines.slice(0, 50))` result, so the 50-row cap and the guard_overflow accounting below are unchanged.
     if (dropped > 0) {
       GUARD_OVERFLOW_N += dropped;
       const m = GUARD_BUF.find((l) => l.what === "guard_overflow");
@@ -6805,15 +6812,16 @@ let KV_FLUSH_CHAIN = Promise.resolve(); // GUARD-LOG RESTORE (2026-11-24): seria
 async function kvFlush(env) { const p = KV_FLUSH_CHAIN.then(() => kvFlushInner(env)).catch(() => null); KV_FLUSH_CHAIN = p.catch(() => null); return p; }
 async function kvFlushInner(env) { // add this invocation's KV op counts (+ DO request count) to today's record (one DO call, no KV write); the DO raises the level itself
   const withTimeout = (p, ms = 5000) => Promise.race([p, new Promise((r) => setTimeout(r, ms))]); // 2026-11-28 (tick_overlap PR2): each awaited op below races a 5 s timer — a hung op resolves silently instead of stalling the flush (and the tick) indefinitely; the op's own later completion is harmless. Local to this flush only, never a shared helper.
+  const withTimeoutOrThrow = (p, ms = 5000) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error("flush_timeout")), ms))]); // 2026-11-30 (H-4): same 5 s race, but the timer REJECTS instead of resolving undefined. withTimeout's silent resolve is indistinguishable from "the op finished and returned nothing", which is exactly why the stats delta at L6809 fell into the success branch and was discarded, and why the guardFlush timeout at L6803 was invisible. Used only on the two ops whose timeout must be handled (guardFlush, kc_stats); d1Reconcile / d1Cleanup / flushBatched keep the silent withTimeout, so their behaviour is untouched. The late rejection is always consumed by the race's own handler, so it can never surface as an unhandled rejection.
   try { await withTimeout(d1Reconcile(env)); } catch {} // D1 recovery first: replay KV-fallback markers (no-op when D1 is off or nothing is pending); the d1_recovered line it logs rides the guardFlush below
   try { if (new Date().getMinutes() === 0) await withTimeout(d1Cleanup(env)); } catch {} // hourly D1 hygiene (throttled to once/hour/isolate inside d1Cleanup)
-  try { await withTimeout(guardFlush(env)); } catch {} // batched guard lines first (one get + one putBatched for the whole invocation, not per guardLog call)
+  try { await withTimeoutOrThrow(guardFlush(env)); } catch (e) { if (String((e && e.message) || e) === "flush_timeout") { try { await guardLog(env, "guard_flush_timeout", "guardFlush exceeded 5000 ms — batch kept in GUARD_BUF (" + GUARD_BUF.length + " line(s)) for the next flush", ["guard"]); } catch {} } } // batched guard lines first (one get + one putBatched for the whole invocation, not per guardLog call). 2026-11-30 (H-4): the flush is still abandoned after 5 s (the tick must never stall), but the batch now survives it — guardFlush no longer empties GUARD_BUF before the write — and the timeout itself is recorded as a buffered line, so a chronically slow guard:log is visible in the next flush's batch instead of being inferred from missing rows. guardLog only pushes to memory: no KV op, no DO call, cannot throw.
   try { if (env && env.STATE && env.STATE.flushBatched) await withTimeout(env.STATE.flushBatched()); } catch {} // batched kc_mput first, so the stats call counts its DO calls too (no-op on the raw env in GOALBOT.fetch — only the scheduled path queues batched puts)
   if (Date.now() - KV_FLUSH_AT < 300e3) return; // stats report throttled: counts keep accumulating in KV_STATS
   const a = KV_STATS; KV_STATS = { r: 0, w: 0, d: 0, l: 0, err: 0, q: 0, lastErr: "" };
   if (!a.r && !a.w && !a.d && !a.l && !a.err && !a.q) return;
   KV_FLUSH_AT = Date.now(); a.q += 1; // this call
-  try { const s = await withTimeout(quotaDO(env, { op: "kc_stats", add: a })); if (s && s.lvl > KV_LVL) { KV_LVL = s.lvl; KV_LVL_AT = Date.now(); KV_LVL_DAY = s.day; } if (s && s.pct && typeof s.pct.q === "number") { DO_Q_PCT = s.pct.q; DO_Q_AT = Date.now(); } } catch (e) { for (const x of ["r", "w", "d", "l", "err", "q"]) KV_STATS[x] = (+KV_STATS[x] || 0) + (+a[x] || 0); if (a.lastErr) KV_STATS.lastErr = a.lastErr; } // N-P2-7 (Luna 2026-11-27): the DO call failed, so the delta was never accepted — merge the counts back instead of discarding them; the next flush (after the 5-min throttle) re-sends the full delta. (DO RADICAL: the stats reply also refreshes the DO-usage signal (no extra call)) (2026-11-28 tick_overlap PR2: a 5 s race timeout resolves undefined, NOT a throw, so the delta is dropped rather than merged back — stats-only, and merging back would double-count if the late DO call did land.)
+  try { const s = await withTimeoutOrThrow(quotaDO(env, { op: "kc_stats", add: a })); if (s && s.lvl > KV_LVL) { KV_LVL = s.lvl; KV_LVL_AT = Date.now(); KV_LVL_DAY = s.day; } if (s && s.pct && typeof s.pct.q === "number") { DO_Q_PCT = s.pct.q; DO_Q_AT = Date.now(); } } catch (e) { for (const x of ["r", "w", "d", "l", "err", "q"]) KV_STATS[x] = (+KV_STATS[x] || 0) + (+a[x] || 0); if (a.lastErr) KV_STATS.lastErr = a.lastErr; } // N-P2-7 (Luna 2026-11-27): the DO call failed, so the delta was never accepted — merge the counts back instead of discarding them; the next flush (after the 5-min throttle) re-sends the full delta. (DO RADICAL: the stats reply also refreshes the DO-usage signal (no extra call)) (2026-11-30 H-4: the timeout now REJECTS, so a hung kc_stats takes this same merge-back path instead of silently resolving undefined and dropping the delta. The old note feared double-counting if the late DO call lands: that risk is accepted deliberately — an over-counted usage figure only makes KV_LVL more conservative (it is a max(), never a publish decision), while the under-count the old path produced hides real consumption against the 1000/day free cap, which is the dangerous direction. The overshoot is bounded by one invocation's delta per 5-min throttle window.)
 }
 async function kvUsage(env) { try { return await quotaDO(env, { op: "kc_stats" }); } catch (e) { return { err: String(e).slice(0, 80) }; } }
 
@@ -14535,6 +14543,16 @@ export const setDoQPct = (v) => { DO_Q_PCT = +v || 0; DO_Q_AT = Date.now(); }; /
 export const getDoLvl = () => doLvl();
 export const getDoQPct = () => DO_Q_PCT;
 export const resetKvFlushAt = () => { KV_FLUSH_AT = 0; }; // DO RADICAL (2026-11-19): test hook — reset the kvFlush stats throttle
+export const getGuardBuf = () => GUARD_BUF; // test hook (2026-11-30 H-4): live GUARD_BUF array (identity-stable; guardBufRemove splices in place)
+export const getGuardOverflowN = () => GUARD_OVERFLOW_N; // test hook (2026-11-30 H-4)
+export const resetGuardBuf = () => { GUARD_BUF.length = 0; GUARD_OVERFLOW_N = 0; }; // test hook (2026-11-30 H-4): drain the buffer in place, reset the overflow count
+export const getKvStats = () => ({ ...KV_STATS }); // test hook (2026-11-30 H-4): snapshot of the accumulating stats delta
+export const setKvStats = (o) => { KV_STATS = { r: 0, w: 0, d: 0, l: 0, err: 0, q: 0, lastErr: "", ...(o || {}) }; }; // test hook (2026-11-30 H-4): seed the stats delta
+export const getKvFlushAt = () => KV_FLUSH_AT; // test hook (2026-11-30 H-4)
+export const getKvLvlAt = () => KV_LVL_AT; // test hook (2026-11-30 H-4)
+export const getKvLvlDay = () => KV_LVL_DAY; // test hook (2026-11-30 H-4)
+export const getDoQAt = () => DO_Q_AT; // test hook (2026-11-30 H-4)
+export const resetKvLevel = () => { KV_LVL = 0; KV_LVL_AT = 0; KV_LVL_DAY = ""; DO_Q_PCT = 0; DO_Q_AT = 0; }; // test hook (2026-11-30 H-4): reset the level / DO-usage signal
 export const getLastVia = () => LAST_VIA;
 export const getLast = () => LAST_SC;
 
