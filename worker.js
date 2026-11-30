@@ -6248,7 +6248,9 @@ async function ytRun(env, dry = false) {
       // 2026-11-27 (P2-33): markers move to AFTER a confirmed post / accepted handoff (the lineupRun pattern) — the old code wrote ytm:/yt: before any publish attempt, so a failed publish lost the video for 14 days. The Make leg goes through makeAccept (verified acceptance + monthly-count refund) instead of a bare fetch, and a throw anywhere in the publish attempt leaves the markers unwritten without killing the tick. Dormant (HIGHLIGHTS=false) — verify by test only.
       let posted = false;
       try {
-        if (await bufferPost(env, msg)) posted = true;
+        const bp = await bufferPost(env, msg);
+        if (bp === true) posted = true;
+        else if (bp) { /* 2026-11-30 (g71 F01): a truthy non-true return is a HOLD, not a post — "budget" (subrequest budget exhausted), guard_block, dup_block, quota_skip and plan_block all mean nothing went out. The old bare-truthiness test sealed the video as posted (ytm:/yt: markers written, no Make fallback, no retry for up to 14 days). Hold: no markers, no Make fallback — the next tick retries with a fresh budget. Only a literal false (every leg failed) falls through to Make. */ }
         else {
           const mon = "count2:" + new Date().toISOString().slice(0, 7);
           const c = parseInt((await env.STATE.get(mon)) || "0");
@@ -7364,7 +7366,7 @@ async function bufferPost(env, text, image = "", video = "", fbType = "post", op
   runCtx(env).subN++; // P2-35: one publish attempt burns several subrequests across its legs — counted as 1 (lower bound)
   LAST_VIA = ""; FORCE_LAST = null;
   if (fbType === "story" && !(opts && opts.planned)) { await env.STATE.put("spbypass", JSON.stringify({ t: new Date().toISOString(), text: String(text).slice(0, 80) }), { expirationTtl: 604800 }).catch(() => {}); return "plan_block"; } // every story must come through postStory() (story plan)
-  { const g = guardText(text), urls = asList(image), bi = urls.flatMap((u) => guardImageUrl(u)); // pre-publish validator: wrong/unresolved names never go out (truthy -> no Make fallback)
+  { const g = guardText(text), urls = asList(image), perUrl = urls.map((u) => guardImageUrl(u)), bi = perUrl.flat(); // 2026-11-30 (g71 F05): guardImageUrl computed ONCE per URL and reused for both the issue list and the good/bad split — the old code re-evaluated it inside the filter below. pre-publish validator: wrong/unresolved names never go out (truthy -> no Make fallback)
     if (g.block) { await guardLog(env, "blocked", text, [...g.issues, ...bi.map((x) => "img:" + x)]); return "guard_block"; }
     // 2026-11-28 (Yanga–MCA, Fix 5): img:* issues DEGRADE, never block — the
     // lineup card URL carries player names as Cloudinary text layers, and a
@@ -7375,7 +7377,7 @@ async function bufferPost(env, text, image = "", video = "", fbType = "post", op
     // line (opts.imgDegradedWhat, threaded by koPublish/send2). Only the
     // TEXT guard above still blocks (mangled names / Latin caption).
     // 2026-11-28 (Yanga–MCA follow-up, Opus Fix 3 second half): the degrade line says WHAT failed; lineup_name_unresolved says WHOSE name is untranslated — the dictionary gap (Bangoura / Naidji) gets fixed instead of papered over. Only for lineups: other kinds degrade on bad layers for other reasons (bad crest, dead URL).
-    if (bi.length) { const good = urls.filter((u) => !guardImageUrl(u).length); await guardLog(env, (opts && opts.imgDegradedWhat) || "img_degraded", text, bi.map((x) => "img:" + x)); if ((opts && opts.imgDegradedWhat) === "lineup_img_degraded") { try { await guardLog(env, "lineup_name_unresolved", text, bi.map((x) => "img:" + x)); } catch {} } image = good.length === 1 && !Array.isArray(image) ? good[0] : good.length ? good : ""; } }
+    if (bi.length) { const good = urls.filter((_, i) => !perUrl[i].length); await guardLog(env, (opts && opts.imgDegradedWhat) || "img_degraded", text, bi.map((x) => "img:" + x)); if ((opts && opts.imgDegradedWhat) === "lineup_img_degraded") { try { await guardLog(env, "lineup_name_unresolved", text, bi.map((x) => "img:" + x)); } catch {} } image = good.length === 1 && !Array.isArray(image) ? good[0] : good.length ? good : ""; } }
   const pubK = env.PUB_DEDUPE === "false" ? "" : "pub:" + (await sha16([fbType, TAGS_V2_ON ? tgSplit(text)[0] : text, image, video].join("|"))); // hashtag v2: body only
   if (pubK && !(await claimOnce(env, pubK, 3600))) { await guardLog(env, "dup_publish", text, [fbType]); return "dup_block"; } // truthy: callers never fall back to Make. 2026-11-20 (duplicate Ronaldo goal): TTL 12h -> 1h — an orphaned pub: claim (tick killed between claim and release) blocked Galeno's true equalizer for 12h; 1h bounds the orphan window while still deduping same-tick retries. The claim is released on EVERY non-publish return via the try/finally below (quota_skip was the only orphan path; guard_block/plan_block happen before the claim).
   let published = false; // set true only when a leg really posted; the finally below releases pubK on EVERY non-publish path (quota_skip, throw, all legs failed) — 2026-11-20 (duplicate Ronaldo goal): the orphaned pub: claim blocked Galeno's true equalizer
@@ -7404,8 +7406,8 @@ async function bufferPost(env, text, image = "", video = "", fbType = "post", op
   }
   published = ok === true; // (chunk04 P1-6) set BEFORE quotaRelease — a throw after a successful publish must not release the pub: claim in the finally
   if (g.ts && (ok !== true || asType !== fbType)) { try { await quotaRelease(env, fbType, g.ts); } catch {} } // reel published as plain video (or nothing published) -> give the slot back; a throwing release never unpublishes
-  if (force) { FORCE_LAST = { t: new Date().toISOString(), forced: force, ok, via: LAST_VIA, text: text.slice(0, 120), image, provider: JSON.parse((await env.STATE.get(force === "shapeless" ? "sok" : force === "hermoso" ? "hok" : "x")) || "null") };
-    await env.STATE.put("force_log:" + force, JSON.stringify(FORCE_LAST), { expirationTtl: 30 * 86400 }); }
+  if (force) { try { FORCE_LAST = { t: new Date().toISOString(), forced: force, ok, via: LAST_VIA, text: text.slice(0, 120), image, provider: JSON.parse((await env.STATE.get(force === "shapeless" ? "sok" : force === "hermoso" ? "hok" : "x")) || "null") };
+    await env.STATE.put("force_log:" + force, JSON.stringify(FORCE_LAST), { expirationTtl: 30 * 86400 }); } catch {} } // 2026-11-30 (g71 F04): force_log is diagnostics only — a corrupt sok/hok value (JSON.parse throw) or a KV outage on the put must never mask a confirmed publish. Same rule as the quotaRelease try/catch one line above ("a throwing release never unpublishes").
   return ok;
   } finally { if (!published && pubK) await unclaim(env, pubK).catch(() => {}); } // nothing went out (or the tick died mid-flight) -> the caller's Make fallback / a later retry may post it; a published post keeps its pub: claim for the 1h TTL
 }
@@ -7415,8 +7417,8 @@ function classifyFbErr(s) {
   s = String(s || "");
   if (/api access blocked|cannot call api for app|account confirmation needed|unusual activity/i.test(s)) return "api_blocked";
   if (/(code|#|error)[^0-9]{0,12}368\b|\b368\b.*(block|checkpoint|temporar)|temporarily blocked|checkpoint/i.test(s)) return "checkpoint_368";
-  if (/(code|#|error)[^0-9]{0,12}190\b|\b190\b|oauthexception|session has expired|access token.*(expired|invalid)|error validating access token|token.*(revoked|expired)/i.test(s)) return "dead_token_190";
-  if (/(code|#|error)[^0-9]{0,12}(10|200|2\d\d)\b.*permission|pages_manage_posts|permission/i.test(s)) return "permission_200";
+  if (/(code|#|error)[^0-9]{0,12}190\b|oauthexception|session has expired|access token.*(expired|invalid)|error validating access token|token.*(revoked|expired)/i.test(s)) return "dead_token_190"; // 2026-11-30 (g71 F02): the bare |\b190\b alternative is dropped — it classified ANY string containing the number 190 (e.g. "timeout after 190 retries") as a dead token. A real 190 is still caught by the code-prefixed alternative.
+  if (/(code|#|error)[^0-9]{0,12}(10|200|2\d\d)\b.*permission|pages_manage_posts/i.test(s)) return "permission_200"; // 2026-11-30 (g71 F02): the bare |permission alternative is dropped — it classified ANY string containing "permission" (e.g. "permission denied writing to KV") as a Facebook 200 error. A real (#200) Permissions error is still caught by the code-prefixed alternative.
   return s ? "other" : "";
 }
 
@@ -7431,8 +7433,11 @@ async function shapelessPost(env, text, image = "", video = "", fbType = "post")
   if (fbType === "reel" && !video) return false;
   if (await env.STATE.get("sskip")) return false;
   const dayK = "sday:" + new Date().toISOString().slice(0, 10);
-  const n = parseInt((await env.STATE.get(dayK)) || "0");
-  if (n >= parseInt(env.SHAPELESS_DAILY || "10")) return false;
+  const rawN = parseInt((await env.STATE.get(dayK)) || "0");
+  const n = Number.isFinite(rawN) ? rawN : 0; // 2026-11-30 (g71 F03): a corrupt non-numeric sday: value parses to NaN, and NaN >= cap is always false — the free-plan daily cap silently never fired. Fail safe to 0 used.
+  const rawCap = parseInt(env.SHAPELESS_DAILY || "10");
+  const cap = Number.isFinite(rawCap) ? rawCap : 10; // 2026-11-30 (g71 F03): a non-numeric SHAPELESS_DAILY var likewise disabled the cap forever. Fail safe to the default 10.
+  if (n >= cap) return false;
   const base = "https://shapelessai.com/api", conn = env.SHAPELESS_CONN || "156f60a5-0199-483a-9dba-3d399b14c51d";
   const A = { authorization: "Bearer " + env.SHAPELESS_KEY.trim(), "user-agent": "kahwa-goalbot" };
   let ok = false, why = "", pid = null, counted = false;
@@ -7444,8 +7449,11 @@ async function shapelessPost(env, text, image = "", video = "", fbType = "post")
     for (const one of media ? (video ? [video] : asList(image)) : []) { // album = several images (ShapelessAI: <= 10)
       const m = await fetch(one, { signal: AbortSignal.timeout(30000) });
       if (!m.ok) throw new Error("media fetch " + m.status);
+      const mediaLimit = video ? 30e6 : 10e6;
+      const cl = parseInt(m.headers.get("content-length") || "", 10);
+      if (Number.isFinite(cl) && cl > mediaLimit) throw new Error("media too big " + cl); // 2026-11-30 (g71 F06): fail fast on the declared size instead of downloading the whole file into memory first. A missing/invalid header proceeds (old behaviour); the byteLength check below stays as the backstop.
       const buf = await m.arrayBuffer();
-      if (buf.byteLength > (video ? 30e6 : 10e6)) throw new Error("media too big " + buf.byteLength);
+      if (buf.byteLength > mediaLimit) throw new Error("media too big " + buf.byteLength);
       const ext = video ? "mp4" : (/png/i.test(m.headers.get("content-type") || "") ? "png" : "jpg");
       const fn = `kahwa-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}.${ext}`;
       const u = await fetch(`${base}/studio/attachments/${fn}`, { method: "PUT", headers: { ...A, "content-type": m.headers.get("content-type") || (video ? "video/mp4" : "image/jpeg") }, body: buf, signal: AbortSignal.timeout(60000) });
