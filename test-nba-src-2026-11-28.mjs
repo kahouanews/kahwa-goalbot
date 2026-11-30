@@ -2,7 +2,9 @@
 // S3 PRIMARY -> ESPN ALT1 (existing nbaFetchDay) -> 365Scores ALT2, flag SRC_NBA.
 // Payloads shaped from LIVE data: the S3 game below is verbatim from the live
 // todaysScoreboard_00.json fetch 28 Nov 2026 16:00 UTC (game 0022600064,
-// MIA @ NYK, Final 108-105); the 365 game mirrors verify/s365_alg_current.json.
+// MIA @ NYK, Final 108-105); the 365 fixtures follow the LIVE comp-103
+// payload 30 Nov 2026 ~21:30 CET (statusGroup 2 Scheduled / 3 live /
+// 4 Final — the old 1/2/3/4 mapping was never live-verified and was wrong).
 // Run: node test-nba-src-2026-11-28.mjs (exit 1 on any FAIL)
 import {
   srcNbaDay, srcNbaParseS3, srcNbaParse365, srcNbaFetchS3, srcNbaFetch365,
@@ -46,14 +48,24 @@ const ESPN_EVENT = {
 };
 const T365_GAME = {
   id: 1234567, sportId: 2, competitionId: 103, startTime: "2026-11-28T00:00:00+00:00",
-  statusGroup: 3, statusText: "Finished", shortStatusText: "FT", gameTime: -1, gameTimeDisplay: "",
+  statusGroup: 4, statusText: "Final", shortStatusText: "Final", gameTime: -1, gameTimeDisplay: "",
   homeCompetitor: { id: 111, name: "New York Knicks", symbolicName: "NYK", score: 105 },
   awayCompetitor: { id: 222, name: "Miami Heat", symbolicName: "MIA", score: 108 },
 };
-const T365_PRE = { ...T365_GAME, id: 1234568, statusGroup: 1, statusText: "Not Started", shortStatusText: "NS",
+const T365_PRE = { ...T365_GAME, id: 1234568, statusGroup: 2, statusText: "Scheduled", shortStatusText: "Scheduled",
   homeCompetitor: { ...T365_GAME.homeCompetitor, score: -1 }, awayCompetitor: { ...T365_GAME.awayCompetitor, score: -1 } };
+const T365_LIVE = { ...T365_GAME, id: 1234570, statusGroup: 3, statusText: "3rd Quarter", shortStatusText: "Q3", gameTimeDisplay: "Q3 05:12",
+  homeCompetitor: { ...T365_GAME.homeCompetitor, score: 68 }, awayCompetitor: { ...T365_GAME.awayCompetitor, score: 71 } };
 const T365_POSTPONED = { ...T365_GAME, id: 1234569, statusGroup: 4, statusText: "Postponed", shortStatusText: "Post.",
   homeCompetitor: { ...T365_GAME.homeCompetitor, score: -1 }, awayCompetitor: { ...T365_GAME.awayCompetitor, score: -1 } };
+// Verbatim excerpt of the LIVE 365Scores comp-103 payload, 30 Nov 2026 ~21:30 CET
+// (langId=1): SAS 126-105 BOS Final + CHA vs WAS Scheduled.
+const T365_LIVE_EXCERPT = { games: [
+  { id: 4812489, startTime: "2026-11-29T21:00:00+00:00", statusGroup: 4, statusText: "Final", shortStatusText: "Final", gameTimeDisplay: "",
+    homeCompetitor: { id: 1316, name: "San Antonio Spurs", score: 126 }, awayCompetitor: { id: 1300, name: "Boston Celtics", score: 105 } },
+  { id: 4812498, startTime: "2026-12-01T00:00:00+00:00", statusGroup: 2, statusText: "Scheduled", shortStatusText: "Scheduled", gameTimeDisplay: "",
+    homeCompetitor: { id: 1311, name: "Charlotte Hornets", score: -1 }, awayCompetitor: { id: 1304, name: "Washington Wizards", score: -1 } },
+] };
 
 // ---------- mocked network ----------
 let mode = { s3: "ok", espn: "ok", b365: "ok" }; // ok | fail500 | throw | empty
@@ -144,6 +156,18 @@ ok("SRC_NBA_ON: unset/null/\"\" default ON, \"0\"/\"false\" OFF, \"1\"/\"true\" 
   ok("365 pre-game -1 scores become NaN", pre.st === "pre" && Number.isNaN(pre.hs) && Number.isNaN(pre.as), JSON.stringify(pre));
   ok("365 postponed game is dropped", srcNbaParse365({ games: [T365_POSTPONED] }).length === 0);
   ok("365 parser never throws on garbage", eq(srcNbaParse365(null), []) && eq(srcNbaParse365({}), []));
+  // g90 (30 Nov 2026): statusGroup is 2 scheduled / 3 live / 4 ended — a live
+  // game must NEVER parse as a Final (old code: sg 3 -> post + completed).
+  const live = srcNbaParse365({ games: [T365_LIVE] })[0];
+  ok("365 live game (sg 3): st in, not completed, partial scores kept", live.st === "in" && live.completed === false && live.hs === 68 && live.as === 71, JSON.stringify(live));
+  // Verbatim live excerpt: the sg-4 Final parses, the sg-2 Scheduled parses
+  // as pre (old code: Final dropped, Scheduled mislabelled "in").
+  const ex = srcNbaParse365(T365_LIVE_EXCERPT);
+  ok("365 live excerpt: 2 games, Final post + Scheduled pre", ex.length === 2 && ex[0].st === "post" && ex[0].completed === true && ex[0].hs === 126 && ex[0].as === 105 && ex[1].st === "pre" && Number.isNaN(ex[1].hs), JSON.stringify(ex));
+  ok("365 live excerpt names are English (NBA_AR keys)", ex[0].home === "San Antonio Spurs" && ex[0].away === "Boston Celtics" && ex[1].home === "Charlotte Hornets" && ex[1].away === "Washington Wizards", JSON.stringify(ex));
+  // 365Scores spells the Clippers "Los Angeles Clippers"; NBA_AR wants "LA Clippers".
+  const clip = srcNbaParse365({ games: [{ ...T365_GAME, id: 1234571, homeCompetitor: { id: 133, name: "Golden State Warriors", score: 110 }, awayCompetitor: { id: 134, name: "Los Angeles Clippers", score: 108 } }] })[0];
+  ok("365 Clippers name is normalised to LA Clippers", clip.home === "Golden State Warriors" && clip.away === "LA Clippers", JSON.stringify(clip));
 }
 
 // ---------- (4) flag OFF short-circuit: no fetch at all ----------
@@ -174,6 +198,9 @@ ok("SRC_NBA_ON: unset/null/\"\" default ON, \"0\"/\"false\" OFF, \"1\"/\"true\" 
   reset({ s3: "fail500", espn: "throw", b365: "ok" });
   const out = await srcNbaDay(fakeEnv(true), TODAY);
   ok("ESPN throw -> via 365scores, 1 game", out.ok === true && out.via === "365scores" && out.games.length === 1 && out.games[0].id === "1234567", JSON.stringify(out));
+  // g90: the 365 leg must ask for English names (langId=1) — NBA_AR keys are
+  // English; langId=27 returned Arabic names that never matched.
+  ok("365 fetch uses langId=1 (English names)", fetchCalls.some((u) => u.includes("365scores.com") && u.includes("langId=1")), fetchCalls.join(","));
 }
 
 // ---------- (8) failover: all fail -> via none ----------
@@ -259,6 +286,25 @@ ok("SRC_NBA_ON: unset/null/\"\" default ON, \"0\"/\"false\" OFF, \"1\"/\"true\" 
   let threw = false;
   try { await nbaSummaryTick(fakeEnvRaw(undefined), { dry: true, day: "20261127" }); await nbaGameTick(fakeEnvRaw(undefined), { dry: true, day: "20261204" }); } catch { threw = true; }
   ok("ACTIVATION ticks never throw when all legs fail", threw === false);
+}
+
+// ---------- (14) g90: ESPN KV-cache hit burns no subN ----------
+{
+  // Warm the nbasb cache for a NON-today day (S3 is today-only, so the ESPN
+  // leg runs); ESPN must NOT be fetched, and subN must rise only by the one
+  // real 365 fetch — the old code counted the cache hit too (subN +2).
+  reset({ s3: "fail500", espn: "ok", b365: "empty" });
+  const env = fakeEnv(true);
+  env._store.set("nbasb:" + TOMORROW, JSON.stringify([]));
+  const out = await srcNbaDay(env, TOMORROW);
+  ok("ESPN cache hit -> via espn, games [], no ESPN fetch", out.ok === true && out.via === "espn" && eq(out.games, []) && !fetchCalls.some((u) => u.includes("site.api.espn.com")), JSON.stringify(out) + " | " + fetchCalls.join(","));
+  ok("ESPN cache hit costs 0 subN (only the 365 fetch counts)", env.__run && env.__run.subN === 1, "subN=" + (env.__run && env.__run.subN));
+  // And a real ESPN fetch still counts exactly once (365 is not reached when
+  // ESPN answers with games, so the total stays 1).
+  reset({ s3: "fail500", espn: "ok", b365: "empty" });
+  const env2 = fakeEnv(true);
+  const out2 = await srcNbaDay(env2, TOMORROW);
+  ok("ESPN real fetch counts exactly 1 subN", out2.ok === true && out2.via === "espn" && fetchCalls.some((u) => u.includes("site.api.espn.com")) && !fetchCalls.some((u) => u.includes("365scores.com")) && env2.__run && env2.__run.subN === 1, "subN=" + (env2.__run && env2.__run.subN) + " | " + JSON.stringify(out2));
 }
 
 console.log(`\nnba-src: ${pass} passed, ${fail} failed`);

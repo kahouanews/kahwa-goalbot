@@ -9234,7 +9234,7 @@ function nbaParseEvent(e) { // ESPN scoreboard event -> flat game record; null w
 // board DOES fall through to 365 (an empty board on a game night is
 // suspicious), and two agreeing empty boards report ok via "espn".
 const SRC_NBA_S3_URL = "https://nba-prod-us-east-1-mediaops-stats.s3.amazonaws.com/NBA/liveData/scoreboard/todaysScoreboard_00.json";
-const SRC_NBA_365_URL = "https://webws.365scores.com/web/games/current/?appTypeId=5&langId=27&competitions=103";
+const SRC_NBA_365_URL = "https://webws.365scores.com/web/games/current/?appTypeId=5&langId=1&competitions=103"; // langId=1 (English): downstream NBA_AR keys are English team names — langId=27 returned Arabic names ("سان أنتونيو سبيرز") that never matched, so every 365-fed game died at the bad_name gate (live 30 Nov 2026)
 const SRC_NBA_ON = (env) => { const v = env.SRC_NBA; if (v === undefined || v === null || String(v).trim() === "") return true; return FLAG_ON(v); }; // ACTIVATION 2026-11-28: unset/null/"" = ON; only explicit "0"/"false" = OFF
 function srcNbaNum(v) { // score -> finite number; null/undefined/"" or negative (365Scores -1 = no score yet) -> NaN, like parseInt(undefined) in nbaParseEvent
   if (v === null || v === undefined || v === "") return NaN;
@@ -9283,14 +9283,24 @@ function srcNbaParse365Game(g) { // one 365Scores game -> flat record; null when
   try {
     if (!g || typeof g !== "object") return null;
     const txt = String(g.statusText || g.shortStatusText || "");
-    if (KO_DEAD_RE.test(txt) || Number(g.statusGroup) === 4) return null; // postponed/cancelled never enters a tick
+    if (KO_DEAD_RE.test(txt)) return null; // postponed/cancelled never enters a tick — the TEXT decides, never the group number
     const h = g.homeCompetitor || {}, a = g.awayCompetitor || {};
-    const hName = String(h.name || "").trim(), aName = String(a.name || "").trim();
+    // 365Scores spells one club differently from every other source (live
+    // 30 Nov 2026): "Los Angeles Clippers" vs NBA_AR/ESPN/S3 "LA Clippers".
+    // Without this alias every Clippers game fed via 365 dies at bad_name.
+    const nbaName365 = (s) => s === "Los Angeles Clippers" ? "LA Clippers" : s;
+    const hName = nbaName365(String(h.name || "").trim()), aName = nbaName365(String(a.name || "").trim());
     if (!hName || !aName) return null;
     const sg = Number(g.statusGroup);
-    const st = sg === 3 ? "post" : sg === 2 ? "in" : "pre";
+    // 365Scores statusGroup, LIVE comp 103 30 Nov 2026 (same as srcFbSt365):
+    // 2 scheduled, 3 live, 4 ended. 4 is NOT postponed — the old code dropped
+    // every sg-4 game, i.e. every Final, so the 365 leg could never feed a
+    // final; and it mapped sg-3 (live) to "post"/completed, so a live game
+    // would have posted as a Final on partial scores. Postponed/cancelled is
+    // caught by the statusText check above (English text at langId=1).
+    const st = sg === 4 ? "post" : sg === 3 ? "in" : "pre";
     const det = String(g.gameTimeDisplay || txt || "");
-    return { id: String(g.id ?? ""), date: g.startTime || "", st, stName: txt, stDetail: det, completed: sg === 3, home: hName, away: aName, homeId: String(h.id ?? ""), awayId: String(a.id ?? ""), hs: srcNbaNum(h.score), as: srcNbaNum(a.score), ot: /OT/i.test(txt + " " + det), seasonType: null, top: null, topDropped: null, series: null };
+    return { id: String(g.id ?? ""), date: g.startTime || "", st, stName: txt, stDetail: det, completed: sg === 4, home: hName, away: aName, homeId: String(h.id ?? ""), awayId: String(a.id ?? ""), hs: srcNbaNum(h.score), as: srcNbaNum(a.score), ot: /OT/i.test(txt + " " + det), seasonType: null, top: null, topDropped: null, series: null };
   } catch { return null; }
 }
 function srcNbaParse365(json) { // 365Scores games/current payload -> flat game records; never throws
@@ -9337,7 +9347,8 @@ async function srcNbaDay(env, day) { // NBA day via S3 -> ESPN (nbaFetchDay) -> 
   let espn = null, espnAnswered = false;
   try {
     if (runCtx(env).subN < SUB_LIM) {
-      runCtx(env).subN++;
+      // 2026-11-30 (g90): the subrequest is counted inside nbaFetchDay, only
+      // on a real fetch — counting it here burned one subN on a KV-cache hit.
       espn = await nbaFetchDay(env, d);
       // nbaFetchDay returns [] on failure too, so an empty array proves
       // nothing on its own: it only counts as an answer when the nbasb:
@@ -9360,7 +9371,13 @@ async function nbaFetchDay(env, day) { // ESPN NBA scoreboard for one US date (Y
   const d = nbaDayStr(day) || ymd(new Date());
   const key = `nbasb:${d}`;
   try { const c = await env.STATE.get(key, "json"); if (c) return c; } catch {}
+  // 2026-11-30 (g90): count the subrequest HERE, only on a real fetch — the
+  // caller used to count it before this call, so a KV-cache hit burned one
+  // subN for zero subrequests (SUB_LIM comment: every counted fetch is >=1
+  // real subrequest). S3/365 already count only after their cache check.
   let ev = [];
+  if (runCtx(env).subN >= SUB_LIM) return ev;
+  runCtx(env).subN++;
   try {
     const j = await (await fetch(`https://site.api.espn.com/apis/site/v2/sports/basketball/nba/scoreboard?dates=${d}`, EH)).json();
     ev = (j.events || []).map((e) => nbaParseEvent(e)).filter(Boolean);
