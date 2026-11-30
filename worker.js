@@ -5893,7 +5893,7 @@ async function run__0(env, dry = false) {
           }
         } catch {}
       }
-      ar = tagify(await resolve(ar, env));
+      try { ar = tagify(await resolve(ar, env)); } catch { try { await guardLog(env, "resolve_fail", ar, [actor]); } catch {} blockedAny = true; continue; } // 2026-11-30 (g56): resolve() was the only unguarded await in the per-item path — a name-cache KV failure (p3: read, raw/unwrapped env) threw out of run__0 and killed the whole tick (later actors never fetched). Same shape as the L8898 resolve_fail guard: hold the item (blockedAny) so the high-water mark does not advance past it; the next tick retries it. Never post the unresolved caption ({{P:/{{T: literals) — hold instead.
       // 2026-11-27 (P1-2): the ban check runs over the LATIN team names too
       // (card.homeEn/card.awayEn), alongside the Arabic caption. The Arabic
       // check alone missed UAE clubs whose Arabic names are shared with
