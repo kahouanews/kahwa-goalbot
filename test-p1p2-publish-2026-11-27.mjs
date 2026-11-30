@@ -36,7 +36,7 @@ function makeEnv(vars = {}, seeds = {}) {
     delete: async (k) => { store.delete(k); },
   };
   STATE.raw = STATE;
-  return { ...vars, KV_BUDGET: "false", STATE, _store: store };
+  return { ENABLED: "true", ...vars, KV_BUDGET: "false", STATE, _store: store };
 }
 // Env whose STATE.get throws for keys with a given prefix (simulates a KV
 // outage at one read site — e.g. the pday read inside dayCap, the fx: read

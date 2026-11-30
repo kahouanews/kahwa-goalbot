@@ -28,7 +28,7 @@ function stubFetch() {
 }
 function fakeEnv(extra = {}) {
   const m = new Map();
-  return { TABLE_V2: "true", ENDROUND_RENDER_KEY: "test-key", ...extra,
+  return { TABLE_V2: "true", ENABLED: "true", ENDROUND_RENDER_KEY: "test-key", ...extra,
     STATE: { _m: m,
       get: async (k, type) => { const v = m.get(k); if (v === undefined) return null; return type === "json" ? JSON.parse(v) : v; },
       put: async (k, v) => { m.set(k, typeof v === "string" ? v : JSON.stringify(v)); },

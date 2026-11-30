@@ -149,6 +149,7 @@ function fakeEnv(initial = {}, extra = {}, sharedStore = null) {
     captured,
     store,
     CARD_TEMPLATE: "legacy", // legacy card path: pure URL building, no render fetch
+    ENABLED: "true", // B1 (2026-11-30): send2 gate STRICT — live publishes need ENABLED==="true"
     ...extra,
     STATE: {
       get: async (k, fmt) => {

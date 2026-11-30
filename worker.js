@@ -4375,6 +4375,7 @@ async function f1Tick(env, o = {}) { // activation tick (2026-11-28): results + 
 export { srcF1Results, srcF1Standings, srcF1ParseJolpica, srcF1ParseOpenf1, srcF1ParseEspn, SRC_F1_ON, f1Tick };
 async function rankingTick(env, o = {}) { // -> {ok, dup?, posted?, updated, ...}; dry=1 builds without posting; dedupe on ranking:last (official release date)
   const dry = !!o.dry;
+  if (!dry && env.ENABLED === "false") return { ok: false, dry, disabled: true }; // B1-Q1 (2026-11-30): route-only tick (?/ranking) that publishes directly via bufferPost/makeAccept — same direct-publisher gap as awardsTick. Explicit-false per the pinned G6 contract.
   const d = await fifaRankingFetch(env);
   if (d.err) return { ok: false, err: d.err };
   const last = JSON.parse((await env.STATE.get("ranking:last")) || "null");
@@ -4889,6 +4890,7 @@ async function tennisTick(env) { // activation tick (2026-11-28): today's day vi
 export { srcTennisDay, srcTnParseLiveScore, srcTnParse365, srcTnParseEspn, srcTnFetchLiveScore, srcTnFetch365, srcTnFetchEspn, SRC_TENNIS_ON, tennisTick };
 async function awardsTick(env, o = {}) {
   const dry = !!o.dry;
+  if (!dry && env.ENABLED === "false") return { ok: false, dry, disabled: true }; // B1-Q1 (2026-11-30): this tick publishes directly via bufferPost/makeAccept (no send2, no ENABLED check) — without this gate the Thu 3 Dec 17:00 UTC POTW/TOTW post would go out despite the stop. Explicit-false, per the pinned G6 contract for direct publishers (unset = allowed; test-weekly-awards runs with ENABLED unset).
   const out = { ok: true, dry };
   const rnd = await awardsRound(env);
   if (rnd.err) { await guardLog(env, "awards_no_round", rnd.err, []).catch(() => null); return { ...out, ok: false, err: rnd.err }; }
@@ -6354,6 +6356,7 @@ async function storyPublish(env, kind, key, item) {
 }
 async function storyDrain(env) { // minute cron: publish at most one queued story whose spacing is now satisfied
   if (env.STORY_PLAN === "false") return null;
+  if (env.ENABLED === "false") return null; // B1-Q1 (2026-11-30): queueing is covered (every STORY_AFTER push is gated by a confirmed publish), but stories QUEUED BEFORE the stop would still drain. Explicit-false per the pinned G6 contract.
   const r = await spDO(env, { op: "sp_next" });
   if (!r.ok || !r.item) return r;
   return storyPublish(env, r.kind, r.key, r.item);
@@ -6581,6 +6584,7 @@ function wrapState(env) {
   }
   const S = {
     __wrapped: true, raw: kv,
+    get doDown() { return doDown; }, // B1-Q3 (2026-11-30): fill() sets doDown = true and then reads legacy KV, where DO-era seals were never written — a caller that must not act on a possibly-empty read checks this and fails closed. Unwrapped env (STORE_DO=false / no QUOTA) has no such property: undefined, guard inert, plain-KV behaviour unchanged.
     async get(k, t) { await fill([k]); return parse(memo.get(k), t); },
     async prefetch(keys) { try { await fill(keys); } catch {} },
     async put(k, v, o = {}) {
@@ -7044,6 +7048,19 @@ async function claimOnce(env, key, ttl = 43200, v = "1") {
   console.log("[do-down] claimOnce fail-open: " + key + " (DO+KV unreachable; publishing continues)");
   if (key === "tick:lock") { try { await guardLog(env, "tick_claim_failopen", "tick:lock claimed fail-open (DO+KV down), memory-only 90s", ["tick"]); } catch {} } // 2026-11-28 (PR 4 tick watchdog): tick:lock ONLY — other keys stay quiet.
   CLAIM_MEM.set(key, exp); return true;
+}
+
+// B1-Q3 (2026-11-30): FAIL-CLOSED claim for table publishing. claimOnce above is fail-OPEN by Momo's order. A missed goal is lost forever, a duplicate is only an extra post — the opposite trade-off from a standings table, which posted twice for ita.1 (21:55:46Z + 22:40:44Z) and ger.1 (20:40:54Z + 21:40:51Z) on 29 Nov because every dedupe read (t2day:, t2hist:) goes through the DO-first store and a DO miss reads the EMPTY legacy KV. t2Claim touches ONE atomic source — quotaDO kc_claim, the single-threaded put-if-absent handler at 6696, which the DO() shed check exempts ("only kc_stats and kc_claim(s) reach the DO") — and NEVER falls back to D1, raw KV or CLAIM_MEM. true = we own it, false = this exact table was already claimed, null = state unreadable. Both non-true answers mean DO NOT PUBLISH.
+async function t2Claim(env, key, ttl = 2592000) { // 30 d, the horizon publishAlbum's own alb: claim already uses
+  if (!env.QUOTA) return true; // B1-Q3 (2026-11-30): no DO binding (STORE_DO=false / test env) — the claim guards a DO-read-miss failure mode that cannot exist when the seals live in the same KV being read, so the claim is inapplicable, not failed; legacy day/same-sig seals are the only guard, exactly as before this PR. (Fable's Q3 test expects an unwrapped env to publish.)
+  try { const r = await quotaDO(env, { op: "kc_claim", k: key, ttl, v: "1" }); if (r && typeof r.ok === "boolean") return r.ok; } catch {}
+  return null; // unreachable DO or malformed answer — the caller fails closed
+}
+async function t2Unclaim(env, key) { // release after a REFUSED publish so the next tick retries, instead of losing the table for 30 d
+  if (!env.QUOTA) return true; // no DO binding — t2Claim above never took a claim, so there is nothing to release.
+  try { await quotaDO(env, { op: "kc_del", k: key }); return true; } catch {}
+  try { await guardLog(env, "t2_unclaim_fail", key, ["table2"]); } catch {}
+  return false;
 }
 const TICK_LEASE_TTL = 90; // 2026-11-28 (tick_overlap PR 1): tick:lock lease — 600 s -> 90 s, so a dead tick holder strands at most ~1 tick instead of 10. 2026-11-28 (tick TTL renewal-gap fix, branch (b)): renewals before every step that sleeps or fetches (4 chain-level points + one per 45 s sleep inside mustCoverTick) + a 120 s step-scoped lease before the feed finish step bound the skip window to ~1 tick.
 async function renewLease(env, key, token, ttl = 90) { // 2026-11-28 (tick_overlap PR 1): token-checked lease renewal — extends the lease ONLY if the stored value still matches token. DO path is atomic (kc_renew op); KV fallback is read-then-write. FALLBACK RACE NOTE: when the DO is unreachable the read-check + raw.put below is NOT atomic — a successor could claim between the read and the write and this renew would then overwrite its lease. That race is accepted ONLY when the DO is down, where claimOnce is already fail-open (same accepted window, same bounded consequence: a duplicate post at worst, never a lost post). Returns true on success, false on mismatch / no token / store down — never throws. On mismatch guardLog lease_lost so the lost lease is visible in the guard log.
@@ -10820,13 +10837,14 @@ async function send2(env, kind, message, dry, out, image = "", allowUaeNt = fals
   message = tagify(message);
   if (isBanned(message, allowUaeNt)) return { delivered: false, settled: false, why: "refused", refusedKind: "banned" };
   if (!threeClockOk(message)) { await guardLog(env, "three_clock_missing", message, [kind]); if (!dry) return { delivered: false, settled: false, why: "refused", refusedKind: "three_clock" }; } // user rule: every time = الجزائر | غرينتش | السعودية
+  if (!dry && env.ENABLED !== "true") { try { await guardLog(env, "send2_stopped", kind, [kind]); } catch {} return { delivered: false, settled: false, why: "stopped" }; } // B1-Q1 (2026-11-30): ENABLED is the master stop — STRICT (unset stops too: an unset ENABLED is an undeployed variable and must never publish). Placed after the three-clock check and BEFORE dayCap (no cap slot consumed) and out.push (no out-growth, so no caller seals a round/stage/day key). settled:false, so the post is retried once the stop is lifted. Dry previews are unaffected.
   let capRes = null; if (!dry && !(capRes = await dayCap(env, CAP_EXEMPT))) return { delivered: false, settled: false, why: "refused", refusedKind: "day_cap" };
   const myEntry = { kind, message, image }; out.push(myEntry);
   // 2026-11-27 (P1-10): the publish tail is wrapped so one failed post cannot abort the tick, and a refusal removes the out entry pushed above — out-growth is how callers decide "posted" (standingsRun seals the round key, cxPublish reports success, lineupRun sets lu:), so a refused post must not look posted. Only dup_block keeps the entry: the content IS already out, so sealing/marking it is honest. The Make fallback goes through makeAccept like every other publisher (koPublish/mcPublish/run__0): a non-2xx/throw refunds the monthly count2 slot and the day-cap slot.
   // F-WAVE chunk05 P0-2: removal is by object identity, not caption text (two posts can share a caption, and out is shared across loop iterations) and not by index (an earlier entry removed first shifts later indices). indexOf finds THIS entry wherever it sits.
   const unpush = () => { const i = out.indexOf(myEntry); if (i >= 0) out.splice(i, 1); };
   if (dry) return { delivered: false, settled: true, why: "dry" }; // preview only — the out entry IS the product; callers keep their !dry seal guards
-  if (env.ENABLED2 !== "true" || !env.MAKE_WEBHOOK2) return { delivered: false, settled: true, why: "disabled" }; // diagnostic mode — no provider configured; the out entry is the product and the P0-7/P0-8 seal tests pin this (N-P0-4: kept as settled, NOT as a delivery)
+  if (env.ENABLED2 !== "true" || !env.MAKE_WEBHOOK2) { await capUndo(env, capRes && capRes.dayKey); return { delivered: false, settled: true, why: "disabled" }; } // diagnostic mode — no provider configured; the out entry is the product and the P0-7/P0-8 seal tests pin this (N-P0-4: kept as settled, NOT as a delivery). B1-Q1 (2026-11-30): this branch is reached only with !dry (the ENABLED gate above returns first) AND after dayCap ran — so a slot was consumed above and must be refunded, exactly as every other refusal path in this function does.
   const mon = "count2:" + new Date().toISOString().slice(0, 7);
   let c = 0, counted2 = false;
   try {
@@ -10933,6 +10951,7 @@ async function nextMatch(env, lg, tid, after) {
   } catch { return null; }
 }
 async function cupRun__0(env, dry = false, only = null) {
+  dry = !!dry || env.ENABLED !== "true"; // B1-Q1 (2026-11-30): ENABLED is the master stop — while stopped this run is dry, so stale ties are not sealed "old" and queued jobs are not consumed (delivery is already blocked by the send2 gate; this stops the state writes).
   const out = [], now = Date.now(), days = [ymd(new Date(now - 86400000)), ymd(new Date(now))];
   const dz = cxDZ(now), POOL = [...CUPS, ...CUPS_WIN.filter((c) => !cxOff(env, c.k) && cxFlag(env, c.flag) && dz >= c.from && dz <= c.to)];
   const slot = Math.floor(now / 300000), list = only ? [...CUPS, ...CUPS_WIN].filter((c) => c.k === only) : [POOL[(2 * slot) % POOL.length], POOL[(2 * slot + 1) % POOL.length]];
@@ -11034,6 +11053,7 @@ function parseBracket(w) {
   return rows;
 }
 async function bracketRun__0(env, dry = false, only = null, y0f = null) {
+  dry = !!dry || env.ENABLED !== "true"; // B1-Q1 (2026-11-30): ENABLED is the master stop — while stopped this run is dry, so the sk year-seal after cxPublish is not written for a post that never went out (delivery is already blocked by the send2 gate; this stops the state writes).
   const out = [], d = new Date(), y0 = y0f || (d.getUTCMonth() >= 6 ? d.getUTCFullYear() : d.getUTCFullYear() - 1);
   const dzb = cxDZ(Date.now()), brOn = (c) => { const F = BR_FIXED[c.k]; return F ? cxFlag(env, F.flag) && (only || (dzb >= F.from && dzb <= F.to)) : !!BR_PAGES[c.k]; };
   for (const C of [...CUPS, ...CUPS_WIN.filter((c) => BR_FIXED[c.k])].filter((c) => brOn(c) && (!only || c.k === only))) { const uaeNt = uaeOk(env, C.k); // 2026-11-27 (N-P2-4): per-competition policy value, not a module global (same leak as cupRun__0)
@@ -11080,6 +11100,7 @@ async function bracketRun__0(env, dry = false, only = null, y0f = null) {
 }
 
 async function fixturesRun(env, dry = false) {
+  dry = !!dry || env.ENABLED !== "true"; // B1-Q1 (2026-11-30): ENABLED is the master stop — while stopped this run is dry, so the fx: day key is not sealed for a card that never went out (delivery is already blocked by the send2 gate; this stops the state writes).
   const out = [], now = new Date(), day = ymd(now), fk = "fx:" + day;
   if (!dry && env.FIXTURES_CARD !== "true") { try { out.push({ fpDaily: await fpDaily(env) }); } catch {} return out; } // audit 2026-10-28: big-match day (story cap 15) + feed-plan mega windows still need the 07:00 fixture fetch // user 2026-10-26/27: no fixtures photo card (replaced by the fixtures reel)
   if (!dry && (await env.STATE.get(fk))) return out;
@@ -11549,7 +11570,7 @@ function stPlayoffParseLeague(j) { // pure: FotMob leagues payload -> { rounds: 
   for (const r of ((j && j.playoff && j.playoff.rounds) || [])) {
     const ms = [];
     for (const m of (r.matchups || [])) {
-      if (!m || !m.homeTeam || !m.awayTeam) continue; // {} TBD slot — the tie is not drawn yet
+      if (!m || !m.homeTeam || !m.awayTeam || isBadScorer(m.homeTeam) || isBadScorer(m.awayTeam)) continue; // {} TBD slot — the tie is not drawn yet. B1-Q2 (2026-11-30): a LITERAL "TBD"/"TBC"/"TBA" side (truthy string, Rosario Central × "TBD" 30 Nov) is the same undrawn slot — skipped here so total vs parsed count makes it "pairings pending" (no seal, retry) and never a transliterated "تبد".
       const mm = (m.matches || [])[0] || {};
       ms.push({ home: m.homeTeam, away: m.awayTeam, homeId: m.homeTeamId, awayId: m.awayTeamId, winnerId: m.winner ?? m.aggregatedWinner ?? null, finished: mm.status ? mm.status.finished === true : false, matchId: mm.matchId || null });
     }
@@ -11671,6 +11692,7 @@ async function standingsRun(env, dry = false, force = false) {
         const head = nextKey ? `✅ المتأهلون إلى ${ST_PLAYOFF_AR[nextKey]} في ${L.ar}${zt}:` : `🏆 بطل ${L.ar}:`;
         const qLines = quals.map((n) => `• ${tr(n)}`);
         const pLines = poData.next.map((p) => `• ${tr(p.home)} × ${tr(p.away)}`);
+        if (poData.next.some((p) => isBadScorer(p.home) || isBadScorer(p.away))) { pLines.length = 0; try { await guardLog(env, "st_playoff_tbd_leak", "", [L.k, String(nextKey)]); } catch {} } // B1-Q2 belt-and-braces (2026-11-30): a placeholder side that reached the render drops the WHOLE pairings block (qualifiers still post) — never a half-pairing, never a "يُحدَّد لاحقًا" placeholder.
         const pairBlock = pLines.length ? `\n\nمباريات ${ST_PLAYOFF_AR[nextKey]}:\n${pLines.join("\n")}` : ""; // no 📅 emoji: tagify strips calendar emojis (U+1F4C5/1F4C6/1F5D3) from every post
         const msg = await resolveCheap(`${head}\n${qLines.join("\n")}${pairBlock}\n\n#[[${L.ar}]] #ترتيب_الدوري ${TAIL}`, env);
         const stRes = await send2(env, "standings", msg, dry, out, ""); // TEXT-ONLY by design: the emerald end-round card renders "نهاية الجولة N" and has no stage label — no card is promised until the template accepts one
@@ -12536,7 +12558,7 @@ function t2TickSummary(out) {
 }
 
 async function table2Tick(env, o = {}) {
-  const out = [], now = o.now || Date.now(), dry = !!o.dry || env.ENABLED2 !== "true"; // nothing is marked as posted while publishing is off
+  const out = [], now = o.now || Date.now(), dry = !!o.dry || env.ENABLED2 !== "true" || env.ENABLED !== "true"; // nothing is marked as posted while publishing is off. B1-Q1 (2026-11-30): ENABLED is the master stop and must hold here too, not only inside send2 — with ENABLED=false/ENABLED2=true this tick previously ran !dry, so while publishing was stopped it still wrote t2seen, t2chk, "t2scp" and dayKey values, any of which can suppress the real table for up to 48h after the stop is lifted.
   if (!o.force) { if (await env.STATE.get("t2lock")) return [{ skip: "locked" }]; await env.STATE.put("t2lock", "1", { expirationTtl: 120 }); }
   try {
     if (!o.force && env.ROUND_ALBUM !== "false") { if (EMERALD_ON(env)) { try { const q = JSON.parse((await env.STATE.get("albq")) || "[]"); const due = q.find((x) => (x.due || 0) <= now); if (due) { await guardLog(env, "emerald_endround_blocked", "", ["albq-held", due.key]); out.push({ albumDrain: { key: due.key, held: "emerald_endround_blocked" } }); } } catch {} } else { const ad = await albDrain(env, now, dry); if (ad) { out.push({ albumDrain: ad }); return out; } } } // queued after-round album due -> this tick publishes only that (emerald: held, never drained — a queued legacy album must not post while emerald is on; it goes stale after 14h)
@@ -12581,12 +12603,15 @@ async function table2Tick(env, o = {}) {
         if (kind === "round" && hist.some((h) => h.n === T.n && h.kind === "round")) kind = "update"; // rearranged match after that round was already posted
         let F = { fetched: 0, bad: [] };
         if (!C.uefa && !o.sim) { F = await t2Form(env, C, T, { max: 8 }); if (F.bad.length && now - seen < 2 * 3600000) { out.push({ lg: C.lg, wait: "form not complete yet", bad: F.bad }); continue; } } // P1-9 (2026-11-27): CONTINUE, not break — the old break aborted the whole league loop, so one league's slow form data delayed EVERY later league's table by up to 2h (UECL is last in T2_COMPS). Only the form-blocked league waits.
+        if ((!dry || o.sim) && env.STATE.doDown) { try { await guardLog(env, "t2_state_unreadable", "doDown: day/same-sig reads fell back to legacy KV", [C.lg, kind]); } catch {} out.push({ lg: C.lg, skip: "state-unreadable (doDown — fail closed, no table post)" }); continue; } // B1-Q3: "same-sig" reads legacy KV on a DO miss, so it can say "different" when the table is ALREADY out. If the DO is down, do not guess.
+        const pubKey = `t2pub:${C.lg}:${String(T.sig || "").slice(0, 24)}`; const pubCl = (!dry || o.sim) ? await t2Claim(env, pubKey) : true; if (pubCl !== true) { try { await guardLog(env, pubCl === false ? "t2_claim_held" : "t2_state_unreadable", pubKey, [C.lg, kind]); } catch {} out.push({ lg: C.lg, skip: pubCl === false ? "claim-held (this exact table was already claimed)" : "claim unreadable — fail closed" }); continue; } // B1-Q3: kc_claim is the ONLY atomic exactly-once guard (DO single-threaded, put-if-absent) — taken only if a publish is actually attempted (after the day-seal and same-sig skips above), never on a skipped league. T.sig is content-only (id,P,W,D,L,GF,GA,PTS) — no date/round — so the key covers the same table across kinds: "round" and "prov" claim the same key, so one post per table even if two ticks overlap.
         if (kind === "round" && env.ROUND_ALBUM !== "false" && !o.sim) { // table + scorers = ONE album post (daily calendar v1)
           // P0-7 (2026-11-27): seal ONLY on confirmed publish — t2RoundAlbum returns false on a banned caption, render error or send2 refusal (day cap); sealing before the call lost the round table for 48h on any of those
           if (await t2RoundAlbum(env, C, T, kind, dry, out, `${doneT.length} match(es) finished ${today}`, F, now)) {
             if (!dry) await env.STATE.put(dayKey, kind, { expirationTtl: 172800 });
             break; // F-WAVE F-3 (2026-11-27): one card per tick — break ONLY on success
           }
+          if (!dry || o.sim) await t2Unclaim(env, pubKey); // B1-Q3: t2RoundAlbum returned false (banned caption, render error, send2 refusal) — nothing went out, so the claim must not survive into the next tick. Guarded by (!dry || o.sim): the claim is taken only under that condition (Hunk 3), so a dry tick must never delete one held by a real earlier post.
           continue; // F-WAVE F-3: the album failed — do NOT fall through to a plain t2Publish (an album-mode league posts albums only) and do NOT break: the next league is evaluated this tick (UECL is last in T2_COMPS). The naive move-break-inside would post a plain card here, seal, and still starve UECL.
         }
         // P0-7 (2026-11-27): seal ONLY when t2Publish returns success — it returns false on a send2 refusal / render error, and the old unconditional seal lost the round table for 48h (the cap resets at midnight; the next tick retries). The scorers companion rides the confirmed post only.
@@ -12595,6 +12620,7 @@ async function table2Tick(env, o = {}) {
           if (kind === "round" && LG_LOGO[C.lg]) { if (F.fetched <= 4) { try { await scorersCard(env, { k: C.lg, ar: C.ar }, dry, out); } catch {} } else if (!dry || o.sim) await env.STATE.put("t2scp", C.lg, { expirationTtl: 86400 }); } // scorers card now, or next tick (subrequest budget) — 2026-11-28 (Fable N3): 24 h TTL so a permanently-held companion expires instead of accumulating
           break; // F-WAVE F-3 (2026-11-27): one card per tick — break ONLY on success; a failed publish falls through to the next league instead of starving it (UECL is last in T2_COMPS)
         }
+        if (!dry || o.sim) await t2Unclaim(env, pubKey); continue; // B1-Q3 mechanism (iii): a failed t2Publish used to fall THROUGH the round-over block into the data-only branch below, which publishes via t2Publish and writes NO day key — on a round-over day that is a second post in the SAME tick. Release the claim (nothing went out; guarded by (!dry || o.sim) because a dry tick took no claim and must never delete one held by a real earlier post) and move to the next league.
       }
       // no match today (or not started): data-only changes (deduction, ESPN correction) at most every 6 h
       if (evT.length && !allT) { out.push({ lg: C.lg, wait: "round-not-over", live: live.map((e) => `${e.home || "?"}-${e.away || "?"}`).join(", ") }); continue; }
@@ -12611,8 +12637,10 @@ async function table2Tick(env, o = {}) {
       const pend = JSON.parse((await env.STATE.get(`t2pend:${C.lg}`)) || "null");
       if (!pend || pend.psig !== T.psig) { if (!dry || o.sim) await env.STATE.put(`t2pend:${C.lg}`, JSON.stringify({ psig: T.psig, t: now }), { expirationTtl: 86400 }); out.push({ lg: C.lg, wait: "data-pend" }); continue; } // must be seen twice
       if (now - last.t < 12 * 3600000 && now - last.t > 8 * 3600000) { out.push({ lg: C.lg, wait: "data-cooldown" }); continue; } // cooldown window
+      if ((!dry || o.sim) && env.STATE.doDown) { try { await guardLog(env, "t2_state_unreadable", "doDown: hist/snap/t2pend reads fell back to legacy KV", [C.lg, "data"]); } catch {} out.push({ lg: C.lg, skip: "state-unreadable (doDown — fail closed, no data post)" }); continue; } // B1-Q3: this branch's whole dedupe (last, psig history, snap, t2pend, t2chk) is read through fill() — unreadable state must stop it, not pass it
+      const dPubKey = `t2pub:${C.lg}:${String(T.sig || "").slice(0, 24)}`; const dPubCl = (!dry || o.sim) ? await t2Claim(env, dPubKey) : true; if (dPubCl !== true) { try { await guardLog(env, dPubCl === false ? "t2_claim_held" : "t2_state_unreadable", dPubKey, [C.lg, "data"]); } catch {} out.push({ lg: C.lg, skip: dPubCl === false ? "claim-held (data branch: this exact table was already claimed)" : "claim unreadable — fail closed" }); continue; } // B1-Q3: the data branch writes NO day key, so the shared content claim is its ONLY exactly-once guard — same key as the round-over branch, so "corr"/"data" can never repost a table that already went out as "round"/"prov"
       if (!C.uefa && !o.sim) await t2Form(env, C, T, { max: 8 });
-      await t2Publish(env, C, T, now - last.t <= 8 * 3600000 ? "corr" : "data", dry, out, "table changed without a new match day", o.sim, now);
+      if (!(await t2Publish(env, C, T, now - last.t <= 8 * 3600000 ? "corr" : "data", dry, out, "table changed without a new match day", o.sim, now))) { if (!dry || o.sim) await t2Unclaim(env, dPubKey); out.push({ lg: C.lg, skip: "data publish refused — claim released, next tick retries" }); continue; } // B1-Q3: the return value was discarded here, so a refused post still deleted t2pend and broke the league loop. Release guarded by (!dry || o.sim): a dry tick took no claim.
       if (!dry || o.sim) await env.STATE.delete(`t2pend:${C.lg}`);
       break;
     }
@@ -13175,7 +13203,7 @@ async function cxCupJob__0(env, j, dry, out) { // returns true when the job is C
   // 2026-11-27 (P1-21): seal ONLY after a confirmed publish — cxPublish returns false on send2 refusal (banned word / day cap), like the sibling ticks cxGroupTick/cxRoundTick/cxFinalTick check. A failed job is NOT consumed: the caller re-queues it and the "queued" marker stays, so the next cupRun tick does not duplicate it.
   const ok = await cxPublish(env, fin ? "champion" : "qualified", msg, img, story, dry, out, { lg: C.k, v2: !V2.err }, fin);
   if (ok && !dry && j.qk && j.qk2) { try { await env.STATE.put(j.qk, "1", { expirationTtl: 2592000 }); await env.STATE.put(j.qk2, "1", { expirationTtl: 2592000 }); } catch {} }
-  return !!ok;
+  return dry ? false : !!ok; // B1-Q1 (2026-11-30): a DRY tick (preview, or the ENABLED stop via the cupsTick dry derivation) must never consume the job — cxPublish returns true for a dry preview, and without this the queue entry would be dequeued for a card that never posted. The caller rotates it to the back instead (tries+1), so it survives the stop and posts when publishing resumes.
 }
 // ---------- scheduler ----------
 function cxComps(env, d) { // competitions whose window includes Algiers date d (or the day before, for after-midnight posts)
@@ -13204,7 +13232,7 @@ async function cxActive(env, now) { // -> list of comps with matches yesterday/t
 }
 // one tick: returns {ran:false} when nothing is active (the caller then runs the normal yt/lineup/cups slot)
 async function cupsTick(env, o = {}) {
-  const now = o.now || Date.now(), dry = !!o.dry || env.ENABLED2 !== "true", out = [];
+  const now = o.now || Date.now(), dry = !!o.dry || env.ENABLED2 !== "true" || env.ENABLED !== "true", out = []; // B1-Q1 (2026-11-30): same master-stop derivation as table2Tick — with ENABLED=false/ENABLED2=true this tick previously ran !dry, so while publishing was stopped it still dropped stale queued cup jobs (cxCupJob 5h rule) and sealed "old" round/final keys.
   if (env.CUPS_X === "false") return { ran: false, out };
   { const Q = JSON.parse((await env.STATE.get("cxq")) || "[]"); // queued cupRun cards first (one per tick)
     if (Q.length && !o.only) { const j = Q[0];
@@ -13276,6 +13304,7 @@ async function publishAlbum(env, o) { // o: {key, images[], message, story?, sto
   if (!threeClockOk(msg)) { await guardLog(env, "three_clock_missing", msg, ["album"]); return { via: "three_clock_missing" }; }
   const ak = "alb:" + String(o.key || (await sha16(images.join("|")))).slice(0, 120);
   if (o.dry) return { via: "dry", key: ak, n: images.length, message: msg };
+  if (env.ENABLED === "false") return { via: "disabled", key: ak, n: images.length, message: msg }; // B1-Q1 (2026-11-30): publishes directly via bufferPost/makeAccept with no ENABLED check — this also covers the manual /album route (x-kahwa-key), which checks ENABLED2 only. After the dry check (previews unaffected) and before claimOnce (no 30d claim consumed). Explicit-false per the pinned G6 contract.
   if (!(await claimOnce(env, ak, 30 * 86400, "pending:" + Date.now()))) return { via: "dup", key: ak };
   CAP_TIER = o.tier || "R";
   const capOk = await dayCap(env, false); CAP_TIER = "";

@@ -67,6 +67,7 @@ globalThis.fetch = async (url, opts) => {
 
 function fakeEnv(store = new Map()) {
   return {
+    ENABLED: "true", // B1 (2026-11-30): send2/table2Tick gate STRICT — live publishes need ENABLED==="true"
     _store: store,
     STATE: {
       get: async (k, fmt) => { if (!store.has(k)) return null; const v = store.get(k); if (fmt === "json" && typeof v === "string") { try { return JSON.parse(v); } catch { return v; } } return v; },

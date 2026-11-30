@@ -34,7 +34,7 @@ const TODAY = iso(NOW).slice(0, 10);
 function fakeEnv() {
   const m = new Map();
   return {
-    TABLE_V2: "true", TABLE_V2_CRON: "slot",
+    TABLE_V2: "true", ENABLED: "true", TABLE_V2_CRON: "slot",
     STATE: {
       _m: m,
       get: async (k, type) => { const v = m.get(k); if (v === undefined) return null; return type === "json" ? JSON.parse(v) : v; },
