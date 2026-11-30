@@ -314,12 +314,13 @@ async function dataSeeds() {
 }
 {
   // H2g: t2SealOk false when the put reports failure and raw has nothing —
-  // AND the memo bypass: S.get still returns the phantom (memo holds it),
-  // proving t2SealOk did NOT read through the memo.
+  // AND the memo is dropped (g64 F1, 2026-11-30): a failed durable write no
+  // longer leaves a phantom memo seal, so S.get returns null — the old
+  // premise ("S.get returns the phantom") pinned the removed behaviour.
   const env = makeEnvThrowPut({}, {}, { put: true });
   check("H2g t2SealOk put-false + raw empty -> false", (await t2SealOk(env, "t2day:seal-g", "round")) === false);
-  check("H2g memo bypass: S.get returns the phantom (memo holds it)", (await env.STATE.get("t2day:seal-g")) === "round");
-  check("H2g memo bypass: raw store is empty (nothing durable)", env._store.get("t2day:seal-g") === undefined, String(env._store.get("t2day:seal-g")));
+  check("H2g memo dropped: S.get returns null (no phantom seal)", (await env.STATE.get("t2day:seal-g")) === null);
+  check("H2g memo dropped: raw store is empty (nothing durable)", env._store.get("t2day:seal-g") === undefined, String(env._store.get("t2day:seal-g")));
 }
 {
   // H2h: t2SealOk true when the put reports failure but raw reads the value
