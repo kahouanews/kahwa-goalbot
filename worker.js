@@ -6581,7 +6581,7 @@ const isLimitErr = (s) => /limit exceeded|exceeded for the day|daily limit|over 
 // ===== KV BUDGET v3 (2026-10-28 KV root-cause audit; see work/kv-fix/ROOT_CAUSE.md) =====
 // DO-down mode used to send every key to raw KV (busy-day simulation: 2,230 writes/day = 223 % of the free cap). Now, while the DO is unreachable:
 // caches/locks + logs live in isolate memory, last:<actor> reaches KV at most every 10 min, and raw KV writes are budgeted per isolate per UTC day.
-const KVB_MEM = /^(rev:|guard:|[bzwsh](?:ok|err)$|fp:shadow|crestt:|crestl:|tsdb:|t2form:|force_log:)/; // logs/diagnostics/caches: memory only when the DO is down
+const KVB_MEM = /^(rev:|guard:|luh:|lucnt:|lgmiss:|[bzwsh](?:ok|err)$|fp:shadow|crestt:|crestl:|tsdb:|t2form:|force_log:)/; // logs/diagnostics/caches: memory only when the DO is down — N-P1-8 diagnostics (luh: loss ledger, lucnt: daily tally, lgmiss: mapping marker) are evidence, not state (Opus qdelta P0-1; the KVB_CRIT half landed in H-3 46813f2)
 const KVB_RATE = /^last:/; // per-bot newest-post mark: memory + KV at most every KVB_RATE_MS
 const KVB_RATE_MS = 600e3, KVB_SOFT = 200, KVB_HARD = 300; // per isolate per UTC day (free cap 1000 writes+1000 deletes per account)
 const KVB_CRIT = /^(last:|pday:|q:|yt:|lu:|luk:|ev:|pub:|bul:|count2?:|apcount:|cx[gfrq]|t2(?:hist|snap|pend|seen|day)|alb|sp)/; // dedupe marks/counters: allowed up to KVB_HARD; lineup diagnostics luh:, lgmiss: and lucnt: are non-critical and stop at KVB_SOFT
@@ -6647,20 +6647,20 @@ function wrapState(env) {
     catch (e) { kvErr(e); return guard && KV_MIRROR_RE.test(k) ? mirrorGet(k) : (KVRC.get(k) || {}).v ?? null; }
   };
   const kvPut = async (k, v, o) => { // returns whether the raw-KV write actually landed — 2026-11-27 (chunk03 P1-11): flushBatched set ok=true after kvPut, but kvPut swallowed its errors, so a normal key whose DO and KV writes BOTH failed was treated as written (never re-queued, never batch_lost, memo kept the phantom seal). Throttle/budget skips also return false: not written.
-    if (guard && KV_CACHE_RE.test(k)) KVRC.set(k, { v, t: Date.now() });
     if (guard && KV_MIRROR_RE.test(k) && !doDown && doLvl() < 1) { try { await DO({ op: "kc_put", k: "kvm:" + k, v, ttl: ttlOf(o) || 40 * 86400 }); } catch { doDown = true; } } // DO RADICAL: mirror writes shed at >=70% of the DO quota (the DO is the truth; the mirror is only a level-2 fallback)
     const L = await lvl();
     if (L >= 2 || (L >= 1 && KV_NONCRIT_W.test(k))) return false; // throttled: the DO mirror (if any) holds it
     if (kvb && !(await kvbAllow(env, k))) return false; // durable daily KV budget (async)
     KV_STATS.w++; try { await kv.put(k, v, o); } catch (e) { kvErr(e); return false; }
+    if (guard && KV_CACHE_RE.test(k)) KVRC.set(k, { v, t: Date.now() }); // 2026-11-30 (g63 F2): cache only what landed — a throttled/budget-denied/failed write must not read back as written (KVRC phantom)
     return true;
   };
   const kvDel = async (k) => {
-    if (guard && KV_CACHE_RE.test(k)) KVRC.set(k, { v: null, t: Date.now() });
     if (guard && KV_MIRROR_RE.test(k) && !doDown && doLvl() < 1) { try { await DO({ op: "kc_del", k: "kvm:" + k }); } catch { doDown = true; } } // DO RADICAL: mirror deletes shed at >=70% (see kvPut)
     if ((await lvl()) >= 2) return;
     if (kvb && !(await kvbAllow(env, k))) return;
-    KV_STATS.d++; try { await kv.delete(k); } catch (e) { kvErr(e); }
+    KV_STATS.d++; try { await kv.delete(k); } catch (e) { kvErr(e); return; }
+    if (guard && KV_CACHE_RE.test(k)) KVRC.set(k, { v: null, t: Date.now() }); // 2026-11-30 (g63 F2): cache the deletion only after it landed
   };
   const parse = (v, t) => (v == null ? null : t === "json" || (t && t.type === "json") ? JSON.parse(v) : v);
   async function fill(keys) { // DO first, then legacy KV (+ copy into the DO)
