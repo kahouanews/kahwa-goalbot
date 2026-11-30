@@ -11942,7 +11942,7 @@ async function standingsRun(env, dry = false, force = false) {
     if (tables.some((tb) => (tb.rows || []).some((r) => isBanned(r.t || "")))) { out.push({ id: L.k, skip: "banned team in table" }); continue; }
     let posted = false;
     for (const tb of tables) {
-      const rows = tb.rows; if (!rows.length) continue;
+      const rows = tb.rows; if (!rows.length) { await guardLog(env, "standings_table_empty", "", [L.k, tb.suf || ""]); out.push({ id: L.k, skip: "standings table empty" }); continue; } // g117 (2026-11-30): an ESPN child with zero entries used to vanish with no trace (no out entry, no guard line) — same shape as the "standings empty" skip above
       const { rnd, sig } = stTableSig(rows);
       const snapK = `st:snap:${L.k}${tb.suf}`;
       if (!force) { // settle: the table must be unchanged for 2h (absorbs ESPN lag + late updates)
@@ -11951,7 +11951,7 @@ async function standingsRun(env, dry = false, force = false) {
         if (now - snap.t < ST_SETTLE_MS) { out.push({ id: L.k, skip: "settling" }); continue; }
       }
       const medal = (i) => ["🥇", "🥈", "🥉"][i] || `${i + 1}.`;
-      const pts = (n) => (n >= 3 && n <= 10 ? `${n} نقاط` : `${n} نقطة`);
+      const pts = (n) => (n === 2 ? `${n} نقطتان` : n >= 3 && n <= 10 ? `${n} نقاط` : `${n} نقطة`); // g117 (2026-11-30): MSA dual — 2 points is "2 نقطتان", not "2 نقطة" (1 / 11+ keep "نقطة", 3-10 keep "نقاط")
       const lines = rows.map((r, i) => `${medal(i)} ${tr(r.t)} - ${pts(r.p)}`);
       const zt = tb.zone ? ` (المجموعة ${tb.zone})` : "";
       const rk = `st:round:${L.k}${tb.suf}:${rnd}`;
