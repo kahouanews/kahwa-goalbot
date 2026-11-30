@@ -8412,8 +8412,9 @@ async function srcFbFetch365(env, ymd) { // never throws; null = leg failed, [] 
     return games;
   } catch { return null; }
 }
-function srcFbFmMatches(json) { // pure: fixtures endpoint {fixtures} or bundle {leagues[].matches[]}
+function srcFbFmMatches(json) { // pure: fixtures endpoint {fixtures} or bundle {leagues[].matches[]} — or the LIVE bare-array list (fixtures?id=516 returns a bare array, verified 30 Nov 2026, two identical fetches sha256 47fe0f8d…)
   try {
+    if (Array.isArray(json)) return json; // live shape: bare array of fixtures
     if (Array.isArray(json?.fixtures)) return json.fixtures;
     if (Array.isArray(json?.leagues)) return json.leagues.flatMap((l) => l?.matches || []);
     return [];
@@ -8443,6 +8444,8 @@ function srcFbFotmobScorers(det, base) { // pure: matchDetails Goal events; same
     else if (h0 === awayK && h1 === homeK) detHomeIsBaseHome = false;
     else if (h0 === homeK && !h1) detHomeIsBaseHome = true;
     else if (h0 === awayK && !h1) detHomeIsBaseHome = false;
+    else if (!h0 && h1 === awayK) detHomeIsBaseHome = true; // first header team unnamed/unkeyable, second is the away side -> the first must be home
+    else if (!h0 && h1 === homeK) detHomeIsBaseHome = false; // ... second is the home side -> the first must be away
     if (detHomeIsBaseHome === null) return [];
     const goals = evs.map((x) => ({ name: x.player?.name || "", min: Number.isFinite(+x.time) ? Math.floor(+x.time) : null, team: (detHomeIsBaseHome ? x.isHome : !x.isHome) ? base.home : base.away }));
     const hg = goals.filter((x) => x.team === base.home).length, ag = goals.filter((x) => x.team === base.away).length;
