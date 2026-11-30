@@ -83,13 +83,21 @@ const nmBase = (s) => String(s || "").replace(/ø/g, "o").replace(/Ø/g, "O").re
   .normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
 function teamKey(s) { // -> {k, women, youth}
   let w = nmBase(s).replace(/\((?:penalty|pen|w|women)\)/g, (m) => (/w/.test(m) ? " women " : " ")).replace(/\(.*?\)/g, " ").replace(/[^a-z0-9]+/g, " ").trim().split(" ").filter(Boolean);
+  // 2026-11-30 (gL1-R1): "U-21" / "U 21" spellings split into "u","21"
+  // tokens — rejoin a standalone "u" + recognised youth age (15-23) so the
+  // youth filter below sees "u21" exactly like the "U21" spelling.
+  for (let i = 0; i + 1 < w.length; i++) if (w[i] === "u" && /^(1[5-9]|2[0-3])$/.test(w[i + 1])) { w[i] = "u" + w[i + 1]; w.splice(i + 1, 1); }
   let women = false, youth = "";
   w = w.filter((x) => { if (NM_W.has(x)) { women = true; return false; } const u = x.match(/^u(1[5-9]|2[0-3])$/); if (u) { youth = u[1]; return false; } return true; });
   // 2026-11-20 (Bayern–Köln "1" incident): a leading "N. " numbering prefix
   // is not identity — "1. FC Köln" == "FC Köln", "1. FSV Mainz 05" ==
   // "FSV Mainz 05". Single digit + dot only: "1860 Munich" (no dot,
   // multi-digit) is untouched, and a trailing "05" ("Mainz 05") is untouched.
-  if (/^\d+\.\s/.test(String(s || "")) && w.length && /^\d$/.test(w[0])) w.shift();
+  // 2026-11-30 (gL1-R1): the dot/space after the digit is optional in the
+  // feed ("1.FC Köln", "1 FC Köln") and the name may carry a leading
+  // space — trim first, accept digit + dot-or-space, and only strip when
+  // more than one token remains (bare "1" keeps its key).
+  if (/^\d+[.\s]/.test(String(s || "").trim()) && w.length > 1 && /^\d$/.test(w[0])) w.shift();
   w = w.map((x) => (x === "st" || x === "ste" ? "saint" : x));
   const core = w.filter((x) => !NM_DROP.has(x));
   return { k: (core.length ? core : w).join(" "), women, youth };
