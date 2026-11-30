@@ -12553,7 +12553,7 @@ async function fotmobCupDay(env, lg, day) { // -> cupDay-shaped events; [] when 
 
 async function t2Day(env, lg, ymd, ttl) { // events of one day (ESPN single-date scoreboard; date ranges return 400)
   const key = `t2sb:${lg}:${ymd}`;
-  if (ttl) { const c = await env.STATE.get(key, "json"); if (c && c.length) return c; } // 2026-11-17: a cached [] is a MISS, not a result — [] is truthy and poisoned the standings (Nations League never posted)
+  if (ttl) { let c = null; try { c = await env.STATE.get(key, "json"); } catch {} if (c && c.length) return c; } // 2026-11-17: a cached [] is a MISS, not a result — [] is truthy and poisoned the standings (Nations League never posted). 2026-11-30 (g123): a read error (corrupt cached JSON — wrapped parse() throws — or a raw-KV error) reads as a MISS, not a throw: callers treat null as "re-fetch", but a throw aborts the whole table2Tick (try/finally, no catch) for every league.
   let ev = null;
   const fb = await fotmobDay(env, lg, ymd); if (fb) ev = fb; // owner 2026-11-16: FotMob FIRST, ESPN fallback — same flip as espnEvents
   if (!ev || !ev.length) {
@@ -12572,7 +12572,7 @@ async function t2Day(env, lg, ymd, ttl) { // events of one day (ESPN single-date
     } catch {}
   }
   if (!ev) return null;
-  if (ev.length && ev.some((e) => e.done)) await env.STATE.put(key, JSON.stringify(ev), { expirationTtl: Math.max(60, ttl || 240) }); // 2026-11-17: never cache [] or an all-pre result — an unfinished matchday must be re-fetched next tick, or a stale pre-match bundle blocks the standings
+  if (ev.length && ev.some((e) => e.done)) { try { await env.STATE.put(key, JSON.stringify(ev), { expirationTtl: Math.max(60, ttl || 240) }); } catch {} } // 2026-11-17: never cache [] or an all-pre result — an unfinished matchday must be re-fetched next tick, or a stale pre-match bundle blocks the standings. 2026-11-30 (g123): the cache write is best-effort (same guard as fmCupLeg's put above) — a failed write must not discard events already fetched.
   return ev;
 }
 const t2Terminal = (e) => e.st === "dead" || e.done || /POSTPONED|CANCELED|CANCELLED|ABANDONED|SUSPENDED/i.test(e.name || ""); // F-WAVE chunk05 P1-14: a "dead" (cancelled) fixture is terminal even with an empty reason name
