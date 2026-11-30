@@ -6627,17 +6627,19 @@ function wrapState(env) {
     async prefetch(keys) { try { await fill(keys); } catch {} },
     async put(k, v, o = {}) {
       v = String(v); memo.set(k, v); putBatch.delete(k); // an immediate put supersedes any queued batch for this key (no stale write at flush)
-      if (KV_ONLY.test(k)) return kvPut(k, v, o);
+      // 2026-11-30 (g64 F1): a failed durable write must not leave a phantom memo seal. put() reports false since B1 F2, but memo was set above BEFORE durability was known, and no caller reads the boolean — so an in-tick re-read returned the "seal" although neither the DO nor raw KV holds it (node-proven on live eb7ff1bd: DO down + KV put throwing + kvb off). Drop the memo entry on every false return UNLESS isolate memory still holds this exact value (dmemGet — the memory-only / rate-limited / budget-refused paths, where DMEM is the store of record and fill() re-serves it while the DO is down). Same-value-only, mirroring flushBatched's dropped-item memo delete below.
+      const dropIfUnbacked = () => { if (dmemGet(k) !== v && memo.get(k) === v) memo.delete(k); };
+      if (KV_ONLY.test(k)) { const ok = await kvPut(k, v, o); if (!ok) dropIfUnbacked(); return ok; }
       // 2026-11-30 (B1 follow-up F2, GPT-6.2 Q3 layer A): put() now REPORTS durability, exactly as kvPut has since chunk03 P1-11 ("a swallowed KV error used to read as success here too") — the same defect survived one layer up. Every path returned undefined, so a kc_put shed at DO level >= 2 ("do shed") landed in memo ONLY: the catch latches doDown, the KV-budget path is entered, and `if ((await lvl()) >= 2) return;` fires on the very level that just shed, returning before KV_STATS.w++. The caller — the t2day:/t2hist: seal writers among them — read that phantom as a durable seal. Returns true ONLY when the DO accepted the write or raw KV did. Purely additive: no existing caller inspects the return value (verified by grep — zero assignments from STATE.put).
       if (!doDown) { try { await DO({ op: "kc_put", k, v, ttl: ttlOf(o) }); return true; } catch { doDown = true; } }
       if (kvb) { // KV budget v3: DO unreachable
-        if (NO_FALLBACK.test(k) || KVB_MEM.test(k)) { dmemSet(k, v, ttlOf(o)); return false; } // memory only: never durable
+        if (NO_FALLBACK.test(k) || KVB_MEM.test(k)) { dmemSet(k, v, ttlOf(o)); dropIfUnbacked(); return false; } // memory only: never durable (drop is a no-op: DMEM holds it)
         dmemSet(k, v, ttlOf(o));
-        if (KVB_RATE.test(k)) { const b = kvbDay(), t = b.rl.get(k) || 0; if (Date.now() - t < KVB_RATE_MS) return false; b.rl.set(k, Date.now()); }
-        if (!(await kvbAllow(env, k))) return false;
+        if (KVB_RATE.test(k)) { const b = kvbDay(), t = b.rl.get(k) || 0; if (Date.now() - t < KVB_RATE_MS) { dropIfUnbacked(); return false; } b.rl.set(k, Date.now()); }
+        if (!(await kvbAllow(env, k))) { dropIfUnbacked(); return false; }
       }
-      if ((await lvl()) >= 2) return false; // throttled: nothing durable was written
-      KV_STATS.w++; try { await kv.put(k, v, o); } catch (e) { kvErr(e); return false; }
+      if ((await lvl()) >= 2) { dropIfUnbacked(); return false; } // throttled: nothing durable was written
+      KV_STATS.w++; try { await kv.put(k, v, o); } catch (e) { kvErr(e); dropIfUnbacked(); return false; }
       return true;
     },
     async putBatched(k, v, o = {}) { // queue a DO-mirror put for the end-of-tick kc_mput flush (kvFlush); read-your-writes via memo, same as put. ONLY for per-tick state claims whose exactly-once guard is a kc_claim (kickoffTick ko: state, mcPublish claimKey) — a lost batch is re-derived next tick and the claim still blocks dupes. NEVER for kc_claim itself.
