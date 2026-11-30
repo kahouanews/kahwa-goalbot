@@ -14742,7 +14742,7 @@ function fpPlan(item, v, ctx = {}) {
     if (mg) block = "mega:" + mg.h + " - " + mg.a;
     else if (!live) {
       const m = fpMin(t), fri = fpDow(t) === 5;
-      if (v.last && t - v.last < FP.gap * 60000 && t >= v.last) block = "gap";
+      if (v.last && t - v.last < FP.gap * 60000) block = "gap"; // 2026-11-30 (g147 F1): no t >= v.last guard — a queued due AFTER this item's ready (e.g. a cupmap, which never merges) left the gap silently unenforced and the item due BEFORE the queued post
       else if (fpReels(t, ctx.lastReel).some((r) => r <= t && t - r < FP.afterReel * 60000)) block = "after_reel";
       else if ((fri ? FP.slotsFri : FP.slots).some((s) => m >= s - FP.beforeReel && m < s)) block = "before_reel";
     }
@@ -14800,8 +14800,8 @@ async function fpReport(env) {
   const S = JSON.parse((await env.STATE.get("fp:shadow")) || "null") || { log: [] };
   const today = t2ymdDZ(Date.now()), day = JSON.parse((await env.STATE.get("fp:day:" + today)) || "null");
   const byDay = {};
-  for (const l of S.log || []) { const d = t2ymdDZ(Date.parse(l.t)); const b = byDay[d] || (byDay[d] = { items: 0, held: 0, held45: 0, merged: 0, dropped: 0, maxDelay: 0, actualInQuiet: 0, megaHolds: 0 });
-    b.items++; if (l.act === "would_hold") b.held++; if (l.delay > 45) b.held45++; if (l.act === "would_merge") b.merged++; if (l.act === "would_drop") b.dropped++;
+  for (const l of S.log || []) { const d = t2ymdDZ(Date.parse(l.t)); const b = byDay[d] || (byDay[d] = { items: 0, held: 0, held45: 0, merged: 0, dropped: 0, exhausted: 0, maxDelay: 0, actualInQuiet: 0, megaHolds: 0 });
+    b.items++; if (l.act === "would_hold") b.held++; if (l.delay > 45) b.held45++; if (l.act === "would_merge") b.merged++; if (l.act === "would_drop") b.dropped++; if (l.act === "exhausted") b.exhausted++; // 2026-11-30 (g147 F2): exhaustion is a distinct outcome (Batch F Q7) — count it, or byDay hides it
     b.maxDelay = Math.max(b.maxDelay, l.delay || 0); if ((l.why || []).includes("quiet")) b.actualInQuiet++; if ((l.why || []).includes("mega")) b.megaHolds++; }
   return { mode: env.FEED_PLAN || "false", params: FP, nonUrgentKinds: [...FP_NU], today: { ymd: today, fixtures: day ? { n: day.n, big: day.big, mega: (day.mega || []).map((m) => ({ ko: new Date(m.ko).toISOString(), m: m.h + " - " + m.a, why: m.why })) } : null },
     passCriteria: "0 urgent affected (urgent never logged) · <=1 item/day held >45 min · 0 would-be posts in quiet hours (by construction) · 0 cap drops caused by the hold",
