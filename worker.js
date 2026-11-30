@@ -8915,9 +8915,9 @@ async function koPublish(env, ar, image, top, ev, kind = "ko", via = "detector")
   if (okb === true) { await rec("", ""); if (top) { try { await postStory(env, { kind: "ko", big: true }, ar.split("\n")[0], image); } catch {} } return { via: "chain:" + (LAST_VIA || "?"), postId: null }; }
   if (okb) return { via: String(okb) }; // guard_block / dup_block / quota_skip: nothing went out, no Make fallback
   const mon = "count:" + new Date().toISOString().slice(0, 7);
-  const n = parseInt((await env.STATE.get(mon)) || "0");
+  const n = parseInt((await env.STATE.get(mon)) || "0") || 0; // (perfile g86, 2026-11-30) a corrupt stored count used to read NaN: the cap check below never tripped and the increment wrote "NaN" back, so the cap stayed bypassed all month — NaN is falsy, normalize to 0 once and the counter self-heals
   const apk = "apcount:" + new Date().toISOString().slice(0, 7);
-  const useAP = env.AP_WEBHOOK && ((await env.STATE.get("aptest")) || (env.AP_OVERFLOW === "true" && (n >= parseInt(env.MONTHLY_CAP || "480") || await zernioCapped(env)) && parseInt((await env.STATE.get(apk)) || "0") < 900)); // v91: AP fires on the Zernio DAILY cap too, not only the monthly cap
+  const useAP = env.AP_WEBHOOK && ((await env.STATE.get("aptest")) || (env.AP_OVERFLOW === "true" && (n >= (parseInt(env.MONTHLY_CAP || "480") || 480) || await zernioCapped(env)) && parseInt((await env.STATE.get(apk)) || "0") < 900)); // v91: AP fires on the Zernio DAILY cap too, not only the monthly cap
   if (useAP) {
     await env.STATE.delete("aptest");
     await env.STATE.put(apk, String(parseInt((await env.STATE.get(apk)) || "0") + 1), { expirationTtl: 3456000 });
@@ -8929,7 +8929,7 @@ async function koPublish(env, ar, image, top, ev, kind = "ko", via = "detector")
     if (top) { try { await postStory(env, { kind: "ko", big: true }, ar.split("\n")[0], image); } catch {} } // 2026-11-30 (followup-d, g59 F2 mirror): the AP-accepted leg is a confirmed publish like Make — it was the only leg that posted no story (chain + Make both do)
     return { via: "ap_accepted", postId: apRes.postId || null };
   }
-  if (n >= parseInt(env.MONTHLY_CAP || "480")) return { via: "make_cap" }; // Make free = 1000 ops/month, 2 ops per post
+  if (n >= (parseInt(env.MONTHLY_CAP || "480") || 480)) return { via: "make_cap" }; // Make free = 1000 ops/month, 2 ops per post (perfile g86, 2026-11-30: a non-numeric MONTHLY_CAP used to parse to NaN and bypass the cap the same way as a corrupt count — fall back to the 480 default)
   await env.STATE.put(mon, String(n + 1), { expirationTtl: 3456000 });
   let mkRes = { accepted: false, postId: null }; try { mkRes = await makeAccept(env, env.MAKE_WEBHOOK, { message: ar, image, source: "espn:" + ev.id }); } catch { mkRes = { accepted: false, postId: null }; }
   if (!mkRes.accepted) { await env.STATE.put(mon, String(n), { expirationTtl: 3456000 }); return { via: "make_failed" }; } // webhook refused: refund the monthly count, do NOT claim a post
@@ -8940,12 +8940,14 @@ async function koPublish(env, ar, image, top, ev, kind = "ko", via = "detector")
 }
 function fmKoEvent(L, e) { // 2026-11-21 (Egypt wiring): map a fotmobDay event to the kickoffTick event shape (date ISO + lgName). Pure; null when the event has no teams or no KO time.
   if (!e || !e.home || !e.away || !e.ko) return null;
+  const t = new Date(e.ko).getTime(); if (!Number.isFinite(t)) return null; // (perfile g86, 2026-11-30) a truthy unparseable ko used to throw RangeError out of new Date().toISOString() and kill the whole tick — unparseable is "no KO time", return null
   // P2-7 (2026-11-27): a merely-old fixture (done only by fotmobDay's KO+3h heuristic) maps to a distinct "stale" state, not "post" — koDecide holds it (next: prev, unknown_state) so a >3h-delayed match can still fire its KO when it actually starts, instead of being terminal-parked.
-  return { id: e.id, date: new Date(e.ko).toISOString(), st: e.stale ? "stale" : e.st, stName: "", stDetail: "", home: e.home, away: e.away, lgName: LG_EN[L.k] || L.k };
+  return { id: e.id, date: new Date(t).toISOString(), st: e.stale ? "stale" : e.st, stName: "", stDetail: "", home: e.home, away: e.away, lgName: LG_EN[L.k] || L.k };
 }
 function srcFbKoEvent(L, g) { // 2026-11-28 (Algeria KO loop wiring): map a 365Scores normalized game to the kickoffTick event shape (date ISO + lgName). Pure; null when the game has no teams or no KO time. Mirrors fmKoEvent — the 365Scores game already carries the normalized st ("pre"|"in"|"post") and ko (ms), and the Arabic->Latin bridge in srcFb365Base already ran, so home/away are Latin canonical names.
   if (!g || !g.home || !g.away || !g.ko) return null;
-  return { id: g.id, date: new Date(g.ko).toISOString(), st: g.st, stName: "", stDetail: "", home: g.home, away: g.away, lgName: LG_EN[L.k] || L.k };
+  const t = new Date(g.ko).getTime(); if (!Number.isFinite(t)) return null; // (perfile g86, 2026-11-30) same RangeError guard as fmKoEvent above — unparseable ko is "no KO time"
+  return { id: g.id, date: new Date(t).toISOString(), st: g.st, stName: "", stDetail: "", home: g.home, away: g.away, lgName: LG_EN[L.k] || L.k };
 }
 async function kickoffTick(env, dry = false, token = null) { // poll today's popular matches, fire ONE kickoff post per match on the pre -> in flip; returns [{lg, id, home, away, ko, prev, state, why, ...}] // 2026-11-28 (tick_overlap PR 1): optional 3rd param token — the scheduled() tick's owner token; renewal (a) below extends the 90 s lease after the fetch loops. No renew when token is null (tests/dry callers unaffected).
   const out = [];
@@ -8981,7 +8983,7 @@ async function kickoffTick(env, dry = false, token = null) { // poll today's pop
   // ESPN_LG, so no cup KO reaches here (same as today — cup KOs stay feed-only).
   for (const L of ESPN_LG.filter((x) => x.src === "fotmob")) {
     if (burstStopped) break;
-    if (!burstBudgetLeft()) break; // 2026-11-28 (tick_overlap PR2): same burst budget as the ESPN loop above
+    if (!burstBudgetLeft()) { burstStopped = true; break; } // 2026-11-28 (tick_overlap PR2): same burst budget as the ESPN loop above (perfile g86, 2026-11-30: set the flag too, so the TSDB loop below also stops — the old bare break left burstStopped false)
     let evs = [];
     try { evs = await fotmobDay(env, L.k, t2ymdDZ(now)); } catch { evs = []; }
     if (!evs) evs = [];
@@ -9003,6 +9005,8 @@ async function kickoffTick(env, dry = false, token = null) { // poll today's pop
   // Lineups are NOT touched: lineupRun never sees these events (no new lineup
   // posts for Algeria — KO/goal/FT only, per the L10506 note).
   for (const L of ESPN_LG.filter((x) => x.src === "tsdb")) {
+    if (burstStopped) break; // (perfile g86, 2026-11-30) the TSDB loop used to ignore the burst budget entirely — after budget exhaustion it still ran srcFootballAlgDay twice per league, eating the 5-subrequest reserve meant for lease renewal / unclaimIf / kvFlush and delaying renewal (a)
+    if (!burstBudgetLeft()) { burstStopped = true; break; }
     let games = [];
     try {
       const dz = t2ymdDZ(now), dzPrev = t2ymdDZ(now - 86400000);
