@@ -234,6 +234,11 @@ function cleanTeamAr(a) {
   s = s.replace(/^نادي\s+(?=\S)/, "");
   return s.replace(/\s+/g, " ").trim();
 }
+// 2026-11-30 (gL1-R3): strip trailing youth/women qualifiers, any order, any count —
+// a resolved Arabic label can carry them ("كيلمارنوك للسيدات تحت 21 سنة") while the
+// canonical qualifier comes from the Latin name only (teamKey), so save() strips here
+// and re-adds the canonical form; the cache-read path strips too (legacy entries).
+const stripQual = (a) => String(a || "").replace(/(?:\s+تحت \d+ سنة|\s+للسيدات)+$/, "").trim();
 // resolve one batch of placeholders; returns {key: arabic}. Budget keeps the worker under 50 subrequests.
 const NM_INIT = 5; // per-invocation cap on per-name network lookups (free plan: 50 subrequests per invocation); reset per invocation in scheduled()/fetch()
 const SUB_LIM = 45; // 2026-11-27 (P2-35): proactive subrequest counter — the Workers 50-subrequest/invocation budget was otherwise only discovered when the platform threw mid-tick. LOWER BOUND: every counted fetch is >=1 real subrequest (some sites do more); the platform throw stays the backstop. Incremented at the feed tick's big fetch consumers (actor fetches, fmDetails live fetches, firstGoodImage attempts, bufferPost calls); reset per invocation in scheduled()/_fetchMain, like NM_INIT. subReset/subCount are test hooks (same convention as kvbReset).
@@ -249,8 +254,8 @@ async function resolveNames(names, env, budget = 6) {
   for (const tn of names) {
     const d = tn[0] === "T" ? teamLookup(nmOf(tn)) : playerLookup(nmOf(tn));
     if (d) { got[tn] = d; how[tn] = "dict"; continue; }
-    const c = env ? await env.STATE.get(ck(tn)) : null;
-    if (c && AR(c)) { const t = teamKey(nmOf(tn)); const cc = tn[0] === "T" ? cleanTeamAr(c) : c;
+    let c = null; try { c = env ? await env.STATE.get(ck(tn)) : null; } catch { c = null; } // 2026-11-30 (gL1-R3): a KV throw degrades to a cache miss (re-resolved below) instead of rejecting resolveNames — resolveCheap has no try around this call, so one KV error used to kill the whole caption render
+    if (c && AR(c)) { const t = teamKey(nmOf(tn)); const cc = tn[0] === "T" ? stripQual(cleanTeamAr(c)) : c; // 2026-11-30 (gL1-R3): strip a qualifier a legacy cache entry may already carry — the canonical suffix is appended once below
       // 2026-11-20 (Sétif "تبد"): a cached name is trusted only if it still sounds like the Latin
       // name — a poisoned/stale cache entry can never again serve an invented name. Same bars as
       // step 2 (0.5 players / 0.4 teams). A failed value falls through to miss[] and is re-verified;
@@ -259,7 +264,7 @@ async function resolveNames(names, env, budget = 6) {
       if (phonOK(lat, cc, tn[0] === "T" ? 0.4 : 0.5)) { got[tn] = tn[0] === "T" ? cc + (t.youth ? ` تحت ${t.youth} سنة` : "") + (t.women ? " للسيدات" : "") : cc; how[tn] = "cache"; continue; } } // 2026-11-16: clean on read too — a bad name cached before this fix ("منتخب لوكسمبورغ", "اتحاد ليختنشتاين لكرة القدم") is repaired without waiting for the cache to expire
     miss.push(tn);
   }
-  const save = (tn, a, h) => { if (tn[0] === "T") a = cleanTeamAr(a); got[tn] = a; how[tn] = h; if (env) env.STATE.put(ck(tn), a.replace(/ (?:للسيدات|تحت \d+ سنة)$/, "")); }; // 2026-11-16: clean on save so a resolved name is cached clean (no "منتخب"/"اتحاد ... لكرة القدم" ever stored)
+  const save = (tn, a, h) => { if (tn[0] === "T") { const bare = stripQual(cleanTeamAr(a)), t = teamKey(nmOf(tn)); a = bare + (t.youth ? ` تحت ${t.youth} سنة` : "") + (t.women ? " للسيدات" : ""); got[tn] = a; how[tn] = h; if (env) env.STATE.put(ck(tn), bare); return; } got[tn] = a; how[tn] = h; if (env) env.STATE.put(ck(tn), a.replace(/ (?:للسيدات|تحت \d+ سنة)$/, "")); }; // 2026-11-30 (gL1-R3): the qualifier comes from the Latin name ONLY (same as dict/cache/translit paths) — a fresh resolution used to return the bare name while the next cache hit added the qualifier, and a label carrying both qualifiers was cached with one left, doubling it on re-read ("… تحت 21 سنة للسيدات" twice). Cache always stores the bare name now.
   // 1) English Wikipedia (redirects) -> Arabic langlink / Wikidata label, one batched request
   const wq = miss.slice(0, 48).map((tn) => {
     const n = nmOf(tn).replace(/^(?:[A-Z][a-z]?\.\s*)+/, ""), t = teamKey(n);
@@ -278,12 +283,12 @@ async function resolveNames(names, env, budget = 6) {
         const okDesc = x.tn[0] === "P" ? /football|soccer/i.test(desc) && !/club|team/i.test(desc.replace(/footballer/i, "")) : /football|soccer|club|national team/i.test(desc);
         if (!pg || !okDesc) continue;
         let ar = cleanAr((pg.langlinks || [])[0]?.title || ""); if (x.tn[0] === "T") ar = ar.replace(/^نادي\s+(?=\S)/, "");
-        if (goodAr(ar, x.latin, x.tn[0]) && phonOK(x.latin, ar, x.tn[0] === "T" ? 0.4 : 0.5)) { save(x.tn, ar, "enwiki"); break; } // 2026-11-20 "تبد": the only save path without a phonetic check — an enwiki langlink that does not sound like the Latin name is never cached
+        if (goodAr(ar, x.latin, x.tn[0]) && phonOK(x.latin, ar, x.tn[0] === "T" ? 0.4 : 0.5)) { save(x.tn, ar, "enwiki"); break; } // 2026-11-20 "تبد": phonetic gate — an enwiki langlink that does not sound like the Latin name is never cached (same gate now on the wikidata path below)
         if (pg.pageprops?.wikibase_item) { needWd.push([x, pg.pageprops.wikibase_item]); break; }
       }
       if (needWd.length) {
         const L = await wdLabels(needWd.map((y) => y[1]));
-        for (const [x, q] of needWd) { let a = L[q]?.ar || ""; if (x.tn[0] === "T") a = a.replace(/^نادي\s+(?=\S)/, ""); if (goodAr(a, x.latin, x.tn[0])) save(x.tn, a, "wikidata"); }
+        for (const [x, q] of needWd) { let a = L[q]?.ar || ""; if (x.tn[0] === "T") a = a.replace(/^نادي\s+(?=\S)/, ""); if (goodAr(a, x.latin, x.tn[0]) && phonOK(x.latin, a, x.tn[0] === "T" ? 0.4 : 0.5)) save(x.tn, a, "wikidata"); } // 2026-11-30 (gL1-R3): this was the one save path with no phonetic check — a wrong Wikidata label was cached + published for one run even though the cache-read gate would reject it on the next run; same 0.4/0.5 bar as every other save path
       }
     } catch {}
   }
@@ -303,10 +308,10 @@ async function resolveNames(names, env, budget = 6) {
         for (const q of ids) { // prefer the candidate whose description mentions the team
           let a = L[q]?.ar || ""; if (kind === "T") a = a.replace(/^نادي\s+(?=\S)/, "");
           if (ini) { const tk = teamKey(team || "").k.split(" ").filter((w) => w.length > 2); // initial form: first-name initial AND club in the description, else reject
-            if (nmBase(enLab[q] || "")[0] !== ini || !tk.length || !tk.some((w) => (L[q].desc || "").toLowerCase().includes(w))) continue;
+            if (nmBase(enLab[q] || "")[0] !== ini || !tk.length || !tk.some((w) => (L[q]?.desc || "").toLowerCase().includes(w))) continue; // 2026-11-30 (gL1-R3): wdLabels may omit an id — a missing entry rejects this candidate, it must not throw out of the whole search
             if (a.split(/\s+/).length < 2) continue; }
           if (!goodAr(a, latin, kind) || !phonOK(latin, a, kind === "T" ? 0.4 : 0.5)) continue;
-          if (team && (L[q].desc || "").toLowerCase().includes(teamKey(team).k.split(" ")[0])) { best = a; break; }
+          if (team) { const fw = teamKey(team).k.split(" ")[0] || ""; if (fw && (L[q]?.desc || "").toLowerCase().split(/[^a-z0-9]+/).includes(fw)) { best = a; break; } } // 2026-11-30 (gL1-R3): whole-word team match — substring includes() fired on "al" inside "Algerian"/"national", locking in the first same-name candidate over the true team match; wdLabels may also omit an id (see above)
           if (!best) best = a;
         }
         if (best) { save(tn, best, "wikidata-search"); continue; }
@@ -315,10 +320,10 @@ async function resolveNames(names, env, budget = 6) {
     if (ini) continue; // initial form not verified above: no unverifiable guesses (arwiki/Gemini) -> surname-only transliteration below
     try { // Arabic Wikipedia full-text search for the Latin spelling (Arabic articles quote the Latin name in the lead)
       const s = await (await fetch(`https://ar.wikipedia.org/w/api.php?action=query&format=json&list=search&srlimit=5&srsearch=${encodeURIComponent('"' + latin + '"' + (kind === "P" ? " كرة القدم" : " نادي"))}`, WUA)).json();
-      const cand = (s.query?.search || []).map((x) => cleanAr(x.title).replace(/^نادي\s+(?=\S)/, "")).find((a) => goodAr(a, latin, kind) && phonOK(latin, a, 0.65) && (kind !== "T" || a.split(/\s+/).length <= latin.split(/\s+/).length));
+      const cand = (s.query?.search || []).map((x) => cleanAr(x.title).replace(/^نادي\s+(?=\S)/, "")).find((a) => goodAr(a, latin, kind) && phonOK(latin, a, 0.65) && (kind !== "T" || a.split(/\s+/).length <= latin.split(/[\s-]+/).length)); // 2026-11-30 (gL1-R3): hyphen-aware count, same tokenization as goodAr — "Saint-Germain" is 1 \s+ word but 2 Arabic words (سان جيرمان), so the cap rejected correct names
       if (cand) { save(tn, cand, "arwiki-search"); continue; }
     } catch {}
-    const g = await gemName(env, latin, kind, team);
+    const g = env ? await gemName(env, latin, kind, team) : ""; // 2026-11-30 (gL1-R3): env-less callers (tests; RUN_DEFAULT path) — gemName dereferences env.VOICE unguarded, so a miss here threw out of resolveNames instead of falling through to translit
     if (g && goodAr(g, latin, kind) && !LITERAL_BAD.test(g) && phonOK(latin, g, kind === "T" ? 0.45 : 0.55)) { save(tn, g, "gemini+phonetic"); if (env) await nmReview(env, raw, kind, g, "gemini+phonetic"); continue; }
     if (g && env) await nmReview(env, raw, kind, g, "gemini-rejected");
   }
