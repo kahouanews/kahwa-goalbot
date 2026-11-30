@@ -18,7 +18,7 @@ const LAST_FT = NOW - 5 * H; // last finished match 5h ago (settled, >118 min)
 
 function fakeEnv() {
   const m = new Map();
-  return { _m: m, STATE: {
+  return { _m: m, ENABLED: "true", STATE: {
     get: async (k, type) => { const v = m.get(k); if (v === undefined) return null; return type === "json" ? JSON.parse(v) : v; },
     put: async (k, v) => { m.set(k, typeof v === "string" ? v : JSON.stringify(v)); },
     delete: async (k) => { m.delete(k); },

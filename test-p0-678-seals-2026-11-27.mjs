@@ -72,7 +72,7 @@ function stubFetch() {
 }
 function fakeEnv(seeds = {}, extra = {}) {
   const m = new Map(Object.entries(seeds));
-  return { TABLE_V2: "true", ENABLED2: "true", ROUND_ALBUM: "true", TABLE_V2_STORY: "false", ...extra,
+  return { TABLE_V2: "true", ENABLED: "true", ENABLED2: "true", ROUND_ALBUM: "true", TABLE_V2_STORY: "false", ...extra,
     STATE: { _m: m,
       get: async (k, type) => { const v = m.get(k); if (v === undefined) return null; return type === "json" ? JSON.parse(v) : v; },
       put: async (k, v) => { m.set(k, typeof v === "string" ? v : JSON.stringify(v)); },
@@ -262,7 +262,7 @@ globalThis.Date = RealDate; // standings section runs in real time, like test-st
   };
   const sEnv = () => {
     const m = new Map();
-    return { TABLE_V2: "true", TABLE_V2_CRON: "slot",
+    return { TABLE_V2: "true", ENABLED: "true", TABLE_V2_CRON: "slot",
       STATE: { _m: m,
         get: async (k, type) => { const v = m.get(k); if (v === undefined) return null; return type === "json" ? JSON.parse(v) : v; },
         put: async (k, v) => { m.set(k, typeof v === "string" ? v : JSON.stringify(v)); },

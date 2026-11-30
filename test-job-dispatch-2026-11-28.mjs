@@ -104,7 +104,7 @@ for (const j of ["constructor", "__proto__", "toString", "zzz-unknown"]) {
 // Frozen clock: Thu 26 Nov 2026 22:10Z (same fixture night as the UECL test).
 const NOW3 = Date.UTC(2026, 10, 26, 22, 10, 0);
 function n3Env(seeds = {}, extra = {}) {
-  return { TABLE_V2: "true", ENABLED2: "true", ROUND_ALBUM: "false",
+  return { TABLE_V2: "true", ENABLED: "true", ENABLED2: "true", ROUND_ALBUM: "false",
     STATE: fakeState(seeds), ...extra };
 }
 // (a) emerald-held companion SURVIVES (emerald on = CARD_TEMPLATE unset).

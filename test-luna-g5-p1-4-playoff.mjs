@@ -22,7 +22,7 @@ const LAST_FT_DAY = ymd(new Date(LAST_FT));
 
 function fakeEnv() {
   const m = new Map();
-  return { _m: m, TABLE_V2: "true", TABLE_V2_CRON: "slot", STATE: {
+  return { _m: m, ENABLED: "true", TABLE_V2: "true", TABLE_V2_CRON: "slot", STATE: {
     get: async (k, type) => { const v = m.get(k); if (v === undefined) return null; return type === "json" ? JSON.parse(v) : v; },
     put: async (k, v) => { m.set(k, typeof v === "string" ? v : JSON.stringify(v)); },
     delete: async (k) => { m.delete(k); },

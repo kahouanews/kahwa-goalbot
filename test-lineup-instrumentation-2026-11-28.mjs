@@ -19,7 +19,7 @@ const eq = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
 function makeEnv(seeds = {}) {
   const store = new Map(Object.entries(seeds));
-  return { STATE: {
+  return { ENABLED: "true", STATE: {
     get: async (k) => (store.has(k) ? store.get(k) : null),
     put: async (k, v) => { store.set(k, v); },
     delete: async (k) => { store.delete(k); },
