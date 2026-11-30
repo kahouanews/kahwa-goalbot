@@ -8722,7 +8722,7 @@ async function lineupKoWatch(env, dry = false) {
         try {
           const tL = await fixtureTruth(env, { home: rec.home, away: rec.away, league: lgName, actor: "watch", lgKey: rec.lg }); // 2026-11-28 (Yanga–MCA follow-up, Opus Fix 6): the record carries the canonical key (e.g. caf.champions) — feedLeagueKey("CAF Champions League", "watch") returns "" (team-only), so the watchdog resolved a DIFFERENT fixture than the detector's league-scoped truth. One resolver.
           if (tL && TRUTH_BLOCK_STATES.includes(tL.state)) {
-            if (!dry) { try { await truthBlockWrite(env, { fmId: tL.fmId, home: rec.home, away: rec.away, day: rec.day, reason: tL.state, actor: "watch" }); } catch {} }
+            if (!dry) { try { await truthBlockWrite(env, { fmId: tL.fmId, home: rec.home, away: rec.away, day: tL.day || koDay, reason: tL.state, actor: "watch" }); } catch {} } // (perfile p85, 2026-11-30) the block day is the fixture's SCHEDULED day (tL.day = FotMob utcTime day, the P1-5 contract every isBlocked reader uses) — NOT rec.day, the lineup-seed day (today at lineup time). A KO just after UTC midnight is seeded the previous day (rec.day = koDay - 1), so the old write landed under blocked:<rec.day>:fm<id> while every hook reads blocked:<tL.day>:fm<id> — the block was invisible and the postponed/cancelled fixture kept posting. koDay (ESPN KO day, computed above) is the fallback when FotMob carries no utcTime.
             try { await guardLog(env, "lineup_no_ko_postponed", `${rec.home} vs ${rec.away} — ${lgName} :: lineup posted, no KO, fixture ${tL.state} (blocklisted)`, [rec.espnId, "fm" + (tL.fmId || "?")]); } catch {}
           } else if (tL && (tL.state === "suspended" || tL.state === "abandoned")) {
             // (chunk04 P0-1) suspended/abandoned HOLD — no block; the no-KO alert above already fired; record the sampled state for forensics.
@@ -8764,7 +8764,7 @@ async function koPublish(env, ar, image, top, ev, kind = "ko", via = "detector")
     await env.STATE.put(apk, String(parseInt((await env.STATE.get(apk)) || "0") + 1), { expirationTtl: 3456000 });
     await env.STATE.put("aplast", JSON.stringify({ t: new Date().toISOString(), message: ar.slice(0, 120) }), { expirationTtl: 604800 });
     let apRes = { accepted: false, postId: null }; try { apRes = await makeAccept(env, env.AP_WEBHOOK, { target_page: "Kahwa sports", text: ar, image_url: image }); } catch { apRes = { accepted: false, postId: null }; }
-    if (!apRes.accepted) return { via: "ap_failed" }; // webhook refused: no post claimed
+    if (!apRes.accepted) { await env.STATE.put(apk, String(Math.max(0, parseInt((await env.STATE.get(apk)) || "0") - 1)), { expirationTtl: 3456000 }); return { via: "ap_failed" }; } // webhook refused: refund the AP count, do NOT claim a post (perfile p85, 2026-11-30 — mirrors the Make refund below; the old code burned one of the 900 monthly AP slots per refused webhook, so a sustained AP outage exhausted the cap and forced premature Make fallback)
     await guardLog(env, "ko_ap_accepted", ar, ["ko"]); // ActivePieces took the payload (webhook 2xx only) — Facebook delivery NOT verified; the KO is recorded as handed off, not posted
     await rec(apRes.postId, "ap_accepted");
     return { via: "ap_accepted", postId: apRes.postId || null };
