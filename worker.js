@@ -7894,10 +7894,11 @@ async function tagsLoad(env, force = false) { // runtime dictionary (KV tags:dic
 }
 async function tagsRoute(req, env) { // GET /tags (public read-only) | ?selftest=1 | ?lkg=1 | ?log=1 ; POST /tags {dict} | ?op=rollback (x-kahwa-key = TAGS_KEY)
   const u = new URL(req.url), q = u.searchParams;
+  const jparse = (raw, fb) => { try { return JSON.parse(raw); } catch { return fb; } }; // g77-resume F2b/F2c: corrupt KV diagnostics must not 500 the route
   if (req.method === "GET") {
     await tagsLoad(env, true);
-    if (q.get("log") === "1") return Response.json({ ok: true, log: JSON.parse((await env.STATE.get("tags:log")) || "[]") });
-    if (q.get("lkg") === "1") return Response.json({ ok: true, dict: JSON.parse((await env.STATE.get("tags:lkg")) || "null") });
+    if (q.get("log") === "1") return Response.json({ ok: true, log: jparse((await env.STATE.get("tags:log")) || "[]", []) });
+    if (q.get("lkg") === "1") return Response.json({ ok: true, dict: jparse((await env.STATE.get("tags:lkg")) || "null", null) });
     const out = { ok: true, src: TAGS_SRC, version: (TAGS_DIC || {}).version, dict: TAGS_DIC };
     if (q.get("selftest") === "1") { const e = [...tagsValidate(TAGS_DIC), ...tagsSelftest(TAGS_DIC)]; out.ok = !e.length; out.errs = e; }
     return Response.json(out, { headers: { "cache-control": "max-age=300" } });
@@ -7911,7 +7912,8 @@ async function tagsRoute(req, env) { // GET /tags (public read-only) | ?selftest
     return Response.json({ ok: true, rolled_back: true });
   }
   const b = await req.json().catch(() => ({})), d = b.dict;
-  const curRaw = await env.STATE.get("tags:dict"), cur = curRaw ? JSON.parse(curRaw) : TAGS_SEED;
+  let curRaw = null, cur = TAGS_SEED;
+  try { curRaw = await env.STATE.get("tags:dict"); cur = curRaw ? JSON.parse(curRaw) : TAGS_SEED; } catch { curRaw = null; cur = TAGS_SEED; } // g77-resume F2: corrupt stored dict (or a failed read) falls back to seed, like tagsLoad; curRaw=null also skips the lkg write so corrupt bytes are not preserved as last-known-good
   const errs = [...tagsValidate(d, cur), ...tagsSelftest(d)];
   if (errs.length) { await log({ op: "rejected", v: d && d.version, errs: errs.slice(0, 8) }); return Response.json({ ok: false, errs }, { status: 422 }); }
   if (curRaw) await env.STATE.put("tags:lkg", curRaw);
@@ -7964,7 +7966,7 @@ async function tsdbEvents(env, dates, ttl = 3600) { // Algerian Ligue 1 via TheS
       try {
         const j = await (await fetch(`https://www.thesportsdb.com/api/v1/json/123/eventsday.php?d=${ds}&l=4753`, EH)).json();
         ev = (j.events || []).map((e) => ({ id: "t" + e.idEvent, date: `${e.dateEvent}T${(e.strTime || "00:00:00").slice(0, 8)}Z`, st: e.intHomeScore != null && e.intHomeScore !== "" ? "post" : "pre", home: e.strHomeTeam, away: e.strAwayTeam, pop: 1 }));
-        await env.STATE.put(key, JSON.stringify(ev), { expirationTtl: ttl });
+        try { await env.STATE.put(key, JSON.stringify(ev), { expirationTtl: ttl }); } catch {} // g77-resume F1: put failure must not void fetched events (cf. srcFbFetch365/srcFbFetchFotmob/koFetchDay); uncached data is re-fetched next tick
       } catch { ev = []; }
     }
     out.push(...ev);
