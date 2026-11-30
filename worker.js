@@ -10424,7 +10424,7 @@ function mcGoalScore(g, evsAsc, idx) { // [home, away] AT the goal minute, from 
   const hs = mcNum(g.homeScore), as = mcNum(g.awayScore); // (chunk04 P0-3) null/"" is NaN — a null pre-goal score falls through to the counted-goals fallback instead of fabricating [1,0]/[0,1]
   if (!Number.isNaN(hs) && !Number.isNaN(as)) return g.isHome ? [hs + 1, as] : [hs, as + 1];
   let h = 0, a = 0;
-  for (let j = 0; j <= idx && j < evsAsc.length; j++) { const e = evsAsc[j]; if (e && e.isGoal) { if (e.isHome) h++; else a++; } }
+  for (let j = 0; j <= idx && j < evsAsc.length; j++) { const e = evsAsc[j]; if (e && e.type === "Goal") { if (e.isHome) h++; else a++; } }
   return [h, a];
 }
 

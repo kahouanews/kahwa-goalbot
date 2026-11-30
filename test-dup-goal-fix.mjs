@@ -261,7 +261,21 @@ console.log("== D. units ==");
   check("D4 mcGoalKey: 45+1 vs '45 + 1'' -> same key", mcGoalKey(FM_ID, gG, "Al Ahli", "Al Nassr FC") === mcGoalKey(FM_ID, gG2, "Al Ahli", "Al Nassr FC"));
   check("D5 mcGoalScore: Ronaldo pre [0,0] away -> [0,1]", JSON.stringify(mcGoalScore(RONALDO, [RONALDO, GALENO], 0)) === "[0,1]", JSON.stringify(mcGoalScore(RONALDO, [RONALDO, GALENO], 0)));
   check("D6 mcGoalScore: Galeno pre [0,1] home -> [1,1]", JSON.stringify(mcGoalScore(GALENO, [RONALDO, GALENO], 1)) === "[1,1]", JSON.stringify(mcGoalScore(GALENO, [RONALDO, GALENO], 1)));
-  check("D7 mcGoalScore: no pre-scores -> chronological-count fallback", JSON.stringify(mcGoalScore({ time: 30, isHome: true, player: { name: "X" } }, [{ time: 14, isHome: false, isGoal: true }, { time: 30, isHome: true, isGoal: true }], 1)) === "[1,1]");
+  check("D7 mcGoalScore: no pre-scores -> chronological-count fallback", JSON.stringify(mcGoalScore({ type: "Goal", time: 30, isHome: true, player: { name: "X" } }, [{ type: "Goal", time: 14, isHome: false }, { type: "Goal", time: 30, isHome: true }], 1)) === "[1,1]");
+  // 2026-11-30 (per-file g102, F1): the fallback used to count `e.isGoal` — a field
+  // no live FotMob event carries (verified live on match 5989885: Goal events carry
+  // type/time/timeStr/homeScore/awayScore/isHome/player, never isGoal; the only
+  // isGoal:true values in the repo were test fixtures, which masked the bug).
+  // With no pre-goal scores the fallback returned [0,0] for every goal, so two
+  // scoreless goals in one match shared the canonical key ev:goal:fm<id>:0-0 and
+  // the second was dropped as a duplicate (mcPublish claim + FT-sweep probe).
+  // Live-shaped events (type:"Goal", no isGoal) now count chronologically.
+  const LS0 = { type: "Goal", time: 14, timeStr: "14", isHome: false, player: { name: "Cristiano Ronaldo" } };
+  const LS1 = { type: "Goal", time: 30, timeStr: "30", isHome: true, player: { name: "Galeno" } };
+  check("D7b mcGoalScore: live-shaped no pre-scores, goal 1 -> [0,1]", JSON.stringify(mcGoalScore(LS0, [LS0, LS1], 0)) === "[0,1]", JSON.stringify(mcGoalScore(LS0, [LS0, LS1], 0)));
+  check("D7c mcGoalScore: live-shaped no pre-scores, goal 2 -> [1,1]", JSON.stringify(mcGoalScore(LS1, [LS0, LS1], 1)) === "[1,1]", JSON.stringify(mcGoalScore(LS1, [LS0, LS1], 1)));
+  const NS0 = { ...LS0, homeScore: null, awayScore: null }, NS1 = { ...LS1, homeScore: null, awayScore: null };
+  check("D7d mcGoalScore: live-shaped null pre-scores -> chronological count", JSON.stringify(mcGoalScore(NS1, [NS0, NS1], 1)) === "[1,1]", JSON.stringify(mcGoalScore(NS1, [NS0, NS1], 1)));
   check("D8 fmClock: HT + events to 45 -> 45", fmClock(DET2) === 45, String(fmClock(DET2)));
   check("D9 fmClock: 45+2' -> 47 (true minute, 2026-11-21 class-14 fix)", fmClock(detFor([RONALDO], "45+2'", 0, 1)) === 47, String(fmClock(detFor([RONALDO], "45+2'", 0, 1))));
   check("D10 fmClock: 78' -> 78", fmClock(detFor([RONALDO], "78'", 0, 1)) === 78, String(fmClock(detFor([RONALDO], "78'", 0, 1))));
