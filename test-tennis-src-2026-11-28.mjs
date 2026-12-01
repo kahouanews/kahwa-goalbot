@@ -15,6 +15,11 @@ import {
 } from "./worker.js";
 import { readFileSync } from "node:fs";
 
+// Phase 2 g12 (365day, 2026-12-01): the 365Scores leg is dateless (today only),
+// so the day under test is TODAY, not the fixed 20261128.
+const ymd = (d) => d.toISOString().slice(0, 10).replace(/-/g, "");
+const DAY = ymd(new Date());
+
 let pass = 0, fail = 0;
 const ok = (name, cond, extra = "") => { if (cond) { pass++; console.log("PASS —", name); } else { fail++; console.log("FAIL —", name, extra); } };
 
@@ -143,7 +148,7 @@ const setup = (m) => { modes = { ...m }; calls = { ls: 0, s365: 0, espn: 0 }; su
   setup({ ls: "ok", s365: "ok", espn: "ok" });
   const env = fakeEnv(false);
   ok("FLAG-1 SRC_TENNIS_ON is false for \"0\" and \"false\", true when unset/null/empty/\"1\"", SRC_TENNIS_ON(env) === false && SRC_TENNIS_ON({ SRC_TENNIS: "false" }) === false && SRC_TENNIS_ON({}) === true && SRC_TENNIS_ON({ SRC_TENNIS: null }) === true && SRC_TENNIS_ON({ SRC_TENNIS: "" }) === true && SRC_TENNIS_ON({ SRC_TENNIS: "1" }) === true);
-  const out = await srcTennisDay(env, "20261128");
+  const out = await srcTennisDay(env, DAY);
   ok("FLAG-2 off returns { ok:false, via:'off', matches:[] }", out.ok === false && out.via === "off" && Array.isArray(out.matches) && out.matches.length === 0, JSON.stringify(out));
   ok("FLAG-3 off makes zero fetches", calls.ls === 0 && calls.s365 === 0 && calls.espn === 0, JSON.stringify(calls));
 }
@@ -152,30 +157,30 @@ const setup = (m) => { modes = { ...m }; calls = { ls: 0, s365: 0, espn: 0 }; su
 {
   setup({ ls: "ok", s365: "ok", espn: "ok" });
   const env = fakeEnv(true);
-  const out = await srcTennisDay(env, "20261128");
+  const out = await srcTennisDay(env, DAY);
   ok("HAPPY-1 via livescore, ok, 3 matches", out.ok === true && out.via === "livescore" && out.matches.length === 3, JSON.stringify(out.via) + " " + out.matches.length);
   ok("HAPPY-2 alts never fetched", calls.s365 === 0 && calls.espn === 0, JSON.stringify(calls));
-  ok("HAPPY-3 LiveScore result cached under srcTn:ls: (TTL 300)", env._store.has("srcTn:ls:20261128"), [...env._store.keys()].join(","));
+  ok("HAPPY-3 LiveScore result cached under srcTn:ls: (TTL 300)", env._store.has("srcTn:ls:" + DAY), [...env._store.keys()].join(","));
 }
 
 // ---------- (7) failover order ----------
 {
   setup({ ls: "500", s365: "ok", espn: "ok" });
   const env = fakeEnv(true);
-  const out = await srcTennisDay(env, "20261128");
+  const out = await srcTennisDay(env, DAY);
   ok("FO-1 primary 500 -> alt1 (365scores)", out.ok === true && out.via === "365scores" && out.matches.length === 3, JSON.stringify(out.via));
   ok("FO-2 espn never fetched after alt1 succeeds", calls.espn === 0, JSON.stringify(calls));
 }
 {
   setup({ ls: "throw", s365: "404", espn: "ok" });
   const env = fakeEnv(true);
-  const out = await srcTennisDay(env, "20261128");
+  const out = await srcTennisDay(env, DAY);
   ok("FO-3 primary throw + alt1 404 -> alt2 (espn)", out.ok === true && out.via === "espn" && out.matches.length === 2, JSON.stringify(out.via));
 }
 {
   setup({ ls: "500", s365: "throw", espn: "500" });
   const env = fakeEnv(true);
-  const out = await srcTennisDay(env, "20261128");
+  const out = await srcTennisDay(env, DAY);
   ok("FO-4 all legs fail -> { ok:false, via:'none', matches:[] }", out.ok === false && out.via === "none" && out.matches.length === 0, JSON.stringify(out));
   ok("FO-5 all three legs were attempted once", calls.ls === 1 && calls.s365 === 1 && calls.espn === 1, JSON.stringify(calls));
 }
@@ -184,7 +189,7 @@ const setup = (m) => { modes = { ...m }; calls = { ls: 0, s365: 0, espn: 0 }; su
 {
   setup({ ls: "empty", s365: "ok", espn: "ok" });
   const env = fakeEnv(true);
-  const out = await srcTennisDay(env, "20261128");
+  const out = await srcTennisDay(env, DAY);
   ok("EMPTY-1 empty LiveScore day is ok, via livescore, matches []", out.ok === true && out.via === "livescore" && out.matches.length === 0, JSON.stringify(out));
   ok("EMPTY-2 empty day does NOT fail over to alts", calls.s365 === 0 && calls.espn === 0, JSON.stringify(calls));
 }
@@ -194,7 +199,7 @@ const setup = (m) => { modes = { ...m }; calls = { ls: 0, s365: 0, espn: 0 }; su
   setup({ ls: "500", s365: "ok", espn: "ok" });
   const env = fakeEnv(true);
   let threw = false, res = null;
-  try { res = await srcTnFetchLiveScore(env, "20261128"); } catch { threw = true; }
+  try { res = await srcTnFetchLiveScore(env, DAY); } catch { threw = true; }
   ok("ERR-1 srcTnFetchLiveScore 500 returns null, never throws", !threw && res === null, JSON.stringify(res));
   const lines = await guardLines(env);
   ok("ERR-2 500 is guard-logged as src_tn_fail", lines.some((l) => l.what === "src_tn_fail" && l.text.includes("500")), JSON.stringify(lines.map((l) => l.what + ":" + l.text)));
@@ -203,7 +208,7 @@ const setup = (m) => { modes = { ...m }; calls = { ls: 0, s365: 0, espn: 0 }; su
   setup({ ls: "throw", s365: "throw", espn: "throw" });
   const env = fakeEnv(true);
   let threw = false, out = null;
-  try { out = await srcTennisDay(env, "20261128"); } catch { threw = true; }
+  try { out = await srcTennisDay(env, DAY); } catch { threw = true; }
   ok("ERR-3 all-throw day never throws, via none", !threw && out && out.via === "none", JSON.stringify(out));
 }
 
@@ -211,9 +216,9 @@ const setup = (m) => { modes = { ...m }; calls = { ls: 0, s365: 0, espn: 0 }; su
 {
   setup({ ls: "ok", s365: "ok", espn: "ok" });
   const env = fakeEnv(true);
-  const first = await srcTennisDay(env, "20261128");
+  const first = await srcTennisDay(env, DAY);
   setup({ ls: "500", s365: "500", espn: "500" }); // network now dead
-  const second = await srcTennisDay(env, "20261128");
+  const second = await srcTennisDay(env, DAY);
   ok("CACHE-1 cached day survives a dead network (via livescore, 3 matches)", second.ok === true && second.via === "livescore" && second.matches.length === 3, JSON.stringify(second.via));
   ok("CACHE-2 no refetch on the cached day", calls.ls === 0 && calls.s365 === 0 && calls.espn === 0, JSON.stringify(calls));
   ok("CACHE-3 cached matches equal the first fetch", JSON.stringify(second.matches) === JSON.stringify(first.matches));
@@ -223,8 +228,8 @@ const setup = (m) => { modes = { ...m }; calls = { ls: 0, s365: 0, espn: 0 }; su
 {
   setup({ ls: "ok", s365: "ok", espn: "ok" });
   const env = fakeEnv(true);
-  const a = await srcTnFetch365(env, "20261128");
-  const b = await srcTnFetchEspn(env, "20261128");
+  const a = await srcTnFetch365(env, DAY);
+  const b = await srcTnFetchEspn(env, DAY);
   ok("FETCH-1 srcTnFetch365 returns 3 parsed matches", Array.isArray(a) && a.length === 3, JSON.stringify(a?.length));
   ok("FETCH-2 srcTnFetchEspn returns 2 parsed matches (postponed dropped)", Array.isArray(b) && b.length === 2, JSON.stringify(b?.length));
   const bad = await srcTnFetchLiveScore(env, "");
@@ -236,7 +241,7 @@ const setup = (m) => { modes = { ...m }; calls = { ls: 0, s365: 0, espn: 0 }; su
 {
   setup({ ls: "ok", s365: "ok", espn: "ok" });
   const env = fakeEnv(true); delete env.SRC_TENNIS;
-  const out = await srcTennisDay(env, "20261128");
+  const out = await srcTennisDay(env, DAY);
   ok("ACT-1 unset flag -> default ON, via livescore, 3 matches", out.ok === true && out.via === "livescore" && out.matches.length === 3, JSON.stringify(out.via) + " " + out.matches.length);
   ok("ACT-2 unset flag actually fetched (ls called once)", calls.ls === 1, JSON.stringify(calls));
 }
@@ -244,7 +249,7 @@ const setup = (m) => { modes = { ...m }; calls = { ls: 0, s365: 0, espn: 0 }; su
 {
   setup({ ls: "ok", s365: "ok", espn: "ok" });
   const env = fakeEnv(true); env.SRC_TENNIS = "false";
-  const out = await srcTennisDay(env, "20261128");
+  const out = await srcTennisDay(env, DAY);
   ok("ACT-3 flag \"false\" -> off, zero fetches", out.ok === false && out.via === "off" && calls.ls === 0 && calls.s365 === 0 && calls.espn === 0, JSON.stringify(out) + " " + JSON.stringify(calls));
 }
 // ACT-4: tennisTick happy path -> summary + src_tn_tick guard line.

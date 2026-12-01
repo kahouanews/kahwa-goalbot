@@ -4985,6 +4985,7 @@ async function srcTnFetchLiveScore(env, day) { // PRIMARY; never throws (null = 
 async function srcTnFetch365(env, day) { // ALT1; never throws (null = leg failed)
   const d = String(day || "").replace(/\D/g, "").slice(0, 8);
   if (!d) return null;
+  if (d !== ymd(new Date())) return null; // 2026-12-01 (g45-F02 + g46-F02): /games/current/ is dateless — it always returns TODAY's games, so answering for any other day would serve today's games under that day's cache key. Refuse; failover continues to ESPN.
   return srcTnFetchCached(env, `srcTn:365:${d}`, SRC_TENNIS_365_URL, null, srcTnParse365);
 }
 async function srcTnFetchEspn(env, day) { // ALT2, site.api host + EH only; never throws (null = leg failed)
