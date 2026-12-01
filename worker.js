@@ -13497,7 +13497,8 @@ async function cxMatchCard(env, o) { return cxChain(env, o.kind === "champ" ? "k
 async function cxStandings(env, C, force) { // -> {groups:[{name, letter, rows}], year} or {err}
   const ck = `cxst:${C.lg}${C.season ? ":" + C.season : ""}`; let j = force ? null : await env.STATE.get(ck, "json"); // 2026-11-18: force skips the 600s cache (round-end: the cached table can be pre-final and poison the baseline)
   if (!j) { try { const r = await fetch(`https://site.api.espn.com/apis/v2/sports/soccer/${C.lg}/standings${C.season ? "?season=" + C.season : ""}`, EH); if (!r.ok) return { err: "standings http " + r.status }; j = await r.json(); } catch { return { err: "standings fetch" }; }
-    await env.STATE.put(ck, JSON.stringify({ children: j.children || [], seasons: j.seasons || [] }), { expirationTtl: 600 }); }
+    try { await env.STATE.put(ck, JSON.stringify({ children: j.children || [], seasons: j.seasons || [] }), { expirationTtl: 600 }); } catch {} // wg41-F03: a cache-write failure must not discard fresh standings (same posture as the fetch guard above)
+  }
   const year = +(j.seasons?.[0]?.year || 0);
   const st = (e, n) => (e.stats || []).find((s) => s.name === n)?.value ?? 0;
   const groups = [];
