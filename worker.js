@@ -3641,8 +3641,8 @@ async function firstGoodImage(urls, env) { // first URL that fetches OK as a REA
   // They pass a content-type check (server claims image/jpeg) but every real
   // validator rejects them (Zernio 207, Hermoso 422 "not a JPEG") — so a post
   // that falls back to them dies on ALL media legs (Mbappe pen 39'). Magic
-  // bytes are the only honest check: JPEG FF D8 FF or PNG 89 50 4E 47.
-  const isImg = (b) => b && b.length > 8 && ((b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) || (b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47));
+  // bytes are the only honest check: JPEG FF D8 FF, PNG 89 50 4E 47, WebP RIFF....WEBP, AVIF ....ftypavif/avis. 2026-12-01 (fix-everything g34-F01): the content-type gate accepts any image/*, but the magic check used to reject valid WebP/AVIF and fail the whole chain to text-only.
+  const isImg = (b) => b && b.length > 8 && ((b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) || (b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47) || (b.length > 11 && b[0] === 0x52 && b[1] === 0x49 && b[2] === 0x46 && b[3] === 0x46 && b[8] === 0x57 && b[9] === 0x45 && b[10] === 0x42 && b[11] === 0x50) || (b.length > 11 && b[4] === 0x66 && b[5] === 0x74 && b[6] === 0x79 && b[7] === 0x70 && b[8] === 0x61 && b[9] === 0x76 && b[10] === 0x69 && (b[11] === 0x66 || b[11] === 0x73)));
   let definiteFail = false; // a fetch completed with a definite non-image result — after that, a budget error means "unknown", not "first URL untested"
   for (const u of urls) {
     if (!u) continue;
