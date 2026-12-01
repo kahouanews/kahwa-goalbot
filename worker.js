@@ -2721,8 +2721,8 @@ async function phantomAudit(env) {
         }
         if (!reason) continue;
         flagged++;
-        try { await d1Run(env, "INSERT INTO phantom_flags (fm_id, day, kind, post_id, reason, payload, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-          [fmId || row.fm_id || "", row.day || "", row.kind || "", row.post_id || "", reason, JSON.stringify({ post: { fmId: fmId || row.fm_id, day: row.day, kind: row.kind, postId: row.post_id, score: row.score, home, away, league, via: row.via }, truth: { state: truth.state, score: truth.score, why: truth.why }, checkedAt: new Date().toISOString() }), Date.now()]); } catch {}
+        try { await d1Run(env, "INSERT INTO phantom_flags (fm_id, day, kind, post_id, reason, payload, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+          [fmId || row.fm_id || "", row.day || "", row.kind || "", row.post_id || "", reason, JSON.stringify({ post: { fmId: fmId || row.fm_id, day: row.day, kind: row.kind, postId: row.post_id, score: row.score, home, away, league, via: row.via }, truth: { state: truth.state, score: truth.score, why: truth.why }, checkedAt: new Date().toISOString() }), Date.now(), Date.now() + 30 * 86400e3]); } catch {} // 2026-12-01 (phase2 go07-F01): expires_at = created_at + 30d (schema comment) — the column is NOT NULL with no default, so the 7-column INSERT threw on live D1 and the flag was silently lost in the catch {}
         try { await guardLog(env, "phantom_flagged", (row.post_id ? "post " + row.post_id + " :: " : "") + home + " vs " + away + " (" + (row.kind || "?") + ") :: " + reason + " :: truth=" + truth.state + (truth.score ? " " + truth.score.hs + "-" + truth.score.as : ""), [row.actor || "", reason, row.post_id || ""]); } catch {}
         try { await truthBlockWrite(env, { fmId: fmId || null, home, away, day: row.day || ymd(new Date()), reason, actor: row.actor || "audit" }); } catch {}
         if (row.actor) { const dk = row.actor + "|" + (fmId || row.fm_id || ""); if (!trustDecced.has(dk)) { trustDecced.add(dk); try { await trustDec(env, row.actor, TRUTH_TRUST_DEC_TRUTH, reason); } catch {} } }
