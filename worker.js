@@ -706,9 +706,14 @@ async function d1ClaimGetAny(env, key) { // D1 claim value, else DO/KV value, el
   // D1 is on and BOTH arms fail, the store is unreachable and null would
   // read as "never claimed" (the next tick re-posts / re-corrects). Throw so
   // callers hold; D1 off keeps the old fail-open (mirrors d1RoundPosted).
+  // fix-everything g06 (g09-F02): the same throw covers the third shape —
+  // D1 reads null while the KV arm throws. A claim can live KV-only (the
+  // claimOnce D1-error path records d1NoteFallback and falls through to the
+  // DO -> raw-KV put with no D1 row until the reconciler replays it), so a
+  // D1-null is not proof the key was never claimed.
   let d1Err = false;
   if (d1On(env)) { try { const v = await d1ClaimGet(env, key); if (v != null) return v; } catch { d1Err = true; } }
-  try { return await env.STATE.get(key); } catch { if (d1On(env) && d1Err) { try { await guardLog(env, "d1_read_fail", "claim " + key + " (kv)", ["d1"]); } catch {} throw new Error("d1_store_unreachable: claim+KV both failed for key=" + key); } return null; }
+  try { return await env.STATE.get(key); } catch { if (d1On(env) && (d1Err || (env.STATE && typeof env.STATE.get === "function"))) { try { await guardLog(env, "d1_read_fail", "claim " + key + " (kv)", ["d1"]); } catch {} throw new Error("d1_store_unreachable: claim+KV both failed for key=" + key); } return null; }
 }
 async function claimHeld(env, key) { // F-WAVE chunk05 (P0-4/P0-5/P1-10): fail-closed claim probe -> {held, unknown}. Never throws. The PRIMARY store is D1 when D1 is on: claimOnce's D1-primary path writes the D1 claims row + a DO mirror, the DO claim space has no read op, and worker KV is written only on the D1-error + DO-down fallback path — so STATE.get CANNOT see a normal D1-primary claim. When D1 is off the claim lives in KV/DO space and STATE.get is the right probe. A throw from EITHER store is "unknown" (never "not posted"): callers hold instead of posting. fix-everything g06 (g09-F03): when the D1 read returns null the wrapped store IS probed too — a D1-outage fallback claim lives in DO/raw KV with no D1 row until the reconciler replays it, and the old D1-only probe read it as "not held" and re-posted.
   if (d1On(env)) {
