@@ -14173,7 +14173,7 @@ const GOALBOT = {
       return Response.json({ ok: true, actor, score: t.score, streak: t.streak, reset: true });
     }
     if (new URL(req.url).pathname === "/kvthr") { // KV guard v2: POST {src, ops:{r,w,d,l,err,limitHit}, lvl?, why?} (x-kahwa-key = QUOTA_KEY)
-      if (!env.QUOTA_KEY || (req.headers.get("x-kahwa-key") || new URL(req.url).searchParams.get("k")) !== env.QUOTA_KEY.trim()) return new Response("no", { status: 403 });
+      if (!env.QUOTA_KEY || req.headers.get("x-kahwa-key") !== env.QUOTA_KEY.trim()) return new Response("no", { status: 403 });
       const b = req.method === "POST" ? await req.json().catch(() => ({})) : {};
       try { return Response.json(await quotaDO(env0, { op: "kc_stats", src: b.src, ext: b.ops, lvl: b.lvl, why: b.why })); } catch (e) { return Response.json({ ok: false, err: String(e).slice(0, 120) }, { status: 500 }); }
     } CAF_EMB_ON = env0.CAF_MARKS !== "false"; CAF_FORCE_EMB = env0.CAF_EMBLEM === "true";
@@ -14197,13 +14197,13 @@ const GOALBOT = {
       if (env.ENABLED2 !== "true" && !b.dry) return Response.json({ via: "disabled" });
       { const r = await publishAlbum(env, b); try { await fpFlush(env); } catch {} return Response.json(r); } }
     if (new URL(req.url).pathname === "/cal") { const q = new URL(req.url).searchParams; // daily feed counter shared with the gateway
-      if (!env.QUOTA_KEY || (q.get("k") || req.headers.get("x-kahwa-key")) !== env.QUOTA_KEY.trim()) return new Response("no", { status: 403 });
-      const k = "pday:" + new Date().toISOString().slice(0, 10), n = parseInt((await env.STATE.get(k)) || "0");
+      if (!env.QUOTA_KEY || req.headers.get("x-kahwa-key") !== env.QUOTA_KEY.trim()) return new Response("no", { status: 403 });
+      const k = "pday:" + new Date().toISOString().slice(0, 10); let n = parseInt((await env.STATE.get(k)) || "0"); if (Number.isNaN(n)) n = 0; // wg13-F01: corrupt pday: ("NaN") counts as 0 — the count op must not re-write "NaN"
       if (q.get("op") === "count" && req.method === "POST") { await env.STATE.put(k, String(n + 1), { expirationTtl: 172800 }); return Response.json({ ok: true, n: n + 1 }); }
       if (q.get("op") === "cap") return Response.json({ ok: capAllowed(env, q.get("tier") || "R", n, false), n });
       return Response.json({ n, albq: JSON.parse((await env.STATE.get("albq")) || "[]").map((x) => ({ key: x.key, due: x.due ? new Date(x.due).toISOString() : 0 })), alblast: JSON.parse((await env.STATE.get("alblast")) || "null") }); }
     if (new URL(req.url).pathname === "/storyplan") { const q = new URL(req.url).searchParams; // central story plan for sandbox/Hark scripts
-      if (!env.QUOTA_KEY || (q.get("k") || req.headers.get("x-kahwa-key")) !== env.QUOTA_KEY.trim()) return new Response("no", { status: 403 });
+      if (!env.QUOTA_KEY || req.headers.get("x-kahwa-key") !== env.QUOTA_KEY.trim()) return new Response("no", { status: 403 });
       const op = q.get("op") || (req.method === "POST" ? "check" : "status");
       if (op === "status") return Response.json(await spDO(env, { op: "sp_status" }));
       if (req.method !== "POST") return Response.json({ ok: false, err: "POST" }, { status: 400 });
