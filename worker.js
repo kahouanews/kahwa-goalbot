@@ -875,10 +875,11 @@ async function d1Reconcile(env) { // copy KV-fallback markers back into D1 (INSE
     const list = await d1FbList(env);
     if (!list.length) { D1_FB_DIRTY = false; try { await d1MirrorReconcile(env); } catch {} return 0; }
     await d1First(env, "SELECT 1 AS one", []); // probe: D1 must answer before we replay
-    const stmts = [];
+    const stmts = []; let replayed = 0;
     const skipped = []; // g11-F07 (2026-12-01): entries skipped FOR CAUSE (unparseable payload / bad trust score) — logged below, not silently cleared
     for (const e of list) {
       if (!e || !e.k || !e.exp || e.exp <= Date.now()) continue;
+      replayed++; // fix-everything g06 (g11-F05): count the entries actually replayed (those passing the expiry filter), not list.length.
       if (e.fb === "round") { // N-P1-7: a round/snap post whose D1 write failed (queued by d1RoundPutSafe) — replay the round_posts row, not a claims entry.
         let p = null; try { p = JSON.parse(e.v || "{}"); } catch {}
         if (p && p.comp != null && p.roundNo != null) {
@@ -913,8 +914,8 @@ async function d1Reconcile(env) { // copy KV-fallback markers back into D1 (INSE
     // An entry appended after d1FbList read the list stays queued.
     await d1FbClear(env, list.filter((e) => e && e.k).map((e) => e.k)); D1_FB_DIRTY = false;
     try { await d1MirrorReconcile(env); } catch {} // N-P1-3: retry any failed D1→DO mirrors on the same reconcile pass
-    await guardLog(env, "d1_recovered", `reconciled ${list.length} KV-fallback markers into D1`, ["d1"]);
-    return list.length;
+    try { await guardLog(env, "d1_recovered", `reconciled ${replayed} KV-fallback markers into D1`, ["d1"]); } catch {} // fix-everything g06 (g11-F05): the log is guarded — it runs after the clear, so a throw here used to return 0 even though everything was already replayed and cleared. (guardLog itself never throws today — it only pushes to GUARD_BUF inside try/catch — so this is defensive; the countable fix is the replayed count.)
+    return replayed;
   } catch { return 0; }
 }
 let D1_CLEANUP_AT = 0;
