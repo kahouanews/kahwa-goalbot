@@ -870,13 +870,17 @@ async function d1FbRemove(env, key) { // N-P1-2 (Luna 2026-11-27): cancel one qu
   } catch {}
 }
 const D1_MIRROR_KEY = "d1:mirror"; // N-P1-3 (Luna 2026-11-27): [{k, v, exp}] D1-winning claims whose DO mirror call THREW (only r2.ok === false vetoes today). Retried by d1MirrorReconcile until the DO accepts; cancelled on unclaim so a released claim is never re-mirrored. Same one-key raw-KV list shape as d1:fb.
-async function d1MirrorAdd(env, key, v, ttlSec) { // queue a failed D1→DO mirror for durable retry; never throws. Sets D1_FB_DIRTY so the next flush runs the reconciler promptly. fix-everything g06 (g10-F01, Q-DELTA P1-4): serialised through d1fb:lock like the d1:fb writers — the same lock covers the d1:mirror key (d1MirrorAdd/d1MirrorRemove/d1MirrorReconcile), so a cancelled mirror retry cannot be restored by a stale write.
+async function d1MirrorAdd(env, key, v, ttlSec) { // queue a failed D1→DO mirror for durable retry; never throws. Sets D1_FB_DIRTY so the next flush runs the reconciler promptly. fix-everything g06 (g10-F01, Q-DELTA P1-4): serialised through d1fb:lock like the d1:fb writers — the same lock covers the d1:mirror key (d1MirrorAdd/d1MirrorRemove/d1MirrorReconcile), so a cancelled mirror retry cannot be restored by a stale write. fix-everything g06 (g10-F04): the 200-cap overflow is counted and logged like P2-36 for d1:fb — the old bare slice(-200) dropped the oldest mirrors silently.
   try {
     const raw = d1RawKv(env); if (!raw || typeof raw.get !== "function" || typeof raw.put !== "function") return;
     const locked = await d1FbLock(env);
     try {
       let arr = []; try { arr = JSON.parse((await raw.get(D1_MIRROR_KEY)) || "[]"); if (!Array.isArray(arr)) arr = []; } catch {}
       if (!arr.some((e) => e && e.k === key)) arr.push({ k: key, v: String(v ?? "1"), exp: Date.now() + Math.max(60, ttlSec || 43200) * 1000 });
+      const dropped = Math.max(0, arr.length - 200); if (dropped > 0) { // fix-everything g06 (g10-F04): mirror of the P2-36 d1:fb accounting — count dropped mirrors and log at most one d1_mirror_overflow line per hour per isolate.
+    D1_MIRROR_OVERFLOW_N += dropped;
+        if (Date.now() - D1_MIRROR_OVERFLOW_AT > 3600e3) { D1_MIRROR_OVERFLOW_AT = Date.now(); try { await guardLog(env, "d1_mirror_overflow", `d1:mirror list capped at 200 — ${D1_MIRROR_OVERFLOW_N} oldest mirror(s) dropped in this isolate`, ["d1"]); } catch {} }
+      }
       await raw.put(D1_MIRROR_KEY, JSON.stringify(arr.slice(-200)), { expirationTtl: 86400 }); D1_FB_DIRTY = true;
     } finally { if (locked) await d1FbUnlock(env, locked); }
   } catch {}
@@ -927,6 +931,7 @@ async function d1NoteFallbackMany(env, kind, items) { // F-WAVE P1-9: batched fa
 }
 let D1_FB_CHECK_AT = 0, D1_FB_DIRTY = false; // D1_FB_DIRTY: this isolate fell back to KV (reconcile on the next flush); the 10-min throttle covers other isolates
 let D1_FB_OVERFLOW_N = 0, D1_FB_OVERFLOW_AT = 0; // P2-36 (audit 2026-11-27): cumulative fallback markers dropped by the 200-entry d1:fb cap, per isolate, + last overflow log time.
+let D1_MIRROR_OVERFLOW_N = 0, D1_MIRROR_OVERFLOW_AT = 0; // fix-everything g06 (g10-F04): cumulative mirrors dropped by the 200-entry d1:mirror cap, per isolate, + last overflow log time — mirror of the P2-36 d1:fb accounting.
 async function d1Reconcile(env) { // copy KV-fallback markers back into D1 (INSERT OR IGNORE, idempotent); never throws. Returns #replayed. A still-down D1 leaves the list for the next attempt; expired entries are dropped, not replayed.
   try {
     if (!d1On(env)) return 0;
