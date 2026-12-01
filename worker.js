@@ -8926,6 +8926,7 @@ async function koPublish(env, ar, image, top, ev, kind = "ko", via = "detector")
     if (!apRes.accepted) { await env.STATE.put(apk, String(Math.max(0, parseInt((await env.STATE.get(apk)) || "0") - 1)), { expirationTtl: 3456000 }); return { via: "ap_failed" }; } // webhook refused: refund the AP count, do NOT claim a post (perfile p85, 2026-11-30 — mirrors the Make refund below; the old code burned one of the 900 monthly AP slots per refused webhook, so a sustained AP outage exhausted the cap and forced premature Make fallback)
     await guardLog(env, "ko_ap_accepted", ar, ["ko"]); // ActivePieces took the payload (webhook 2xx only) — Facebook delivery NOT verified; the KO is recorded as handed off, not posted
     await rec(apRes.postId, "ap_accepted");
+    if (top) { try { await postStory(env, { kind: "ko", big: true }, ar.split("\n")[0], image); } catch {} } // 2026-11-30 (followup-d, g59 F2 mirror): the AP-accepted leg is a confirmed publish like Make — it was the only leg that posted no story (chain + Make both do)
     return { via: "ap_accepted", postId: apRes.postId || null };
   }
   if (n >= parseInt(env.MONTHLY_CAP || "480")) return { via: "make_cap" }; // Make free = 1000 ops/month, 2 ops per post
