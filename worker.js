@@ -7440,7 +7440,7 @@ async function shapelessPost(env, text, image = "", video = "", fbType = "post")
   if (n >= cap) return false;
   const base = "https://shapelessai.com/api", conn = env.SHAPELESS_CONN || "156f60a5-0199-483a-9dba-3d399b14c51d";
   const A = { authorization: "Bearer " + env.SHAPELESS_KEY.trim(), "user-agent": "kahwa-goalbot" };
-  let ok = false, why = "", pid = null, counted = false;
+  let ok = false, why = "", pid = null, counted = false, sBudget = false; // (perfile p72, 2026-11-30) sBudget: pre-send subrequest-budget error — the "budget" sentinel every sibling leg returns (woop L6908, zernio L6976, buffer L7541, hermoso L7446)
   const skip = async (v, ttl, exp) => env.STATE.put("sskip", String(v).slice(0, 120), exp ? { expiration: exp } : { expirationTtl: Math.max(60, ttl) });
   try {
     const body = { connectionId: conn, postText: text };
@@ -7459,7 +7459,7 @@ async function shapelessPost(env, text, image = "", video = "", fbType = "post")
       const u = await fetch(`${base}/studio/attachments/${fn}`, { method: "PUT", headers: { ...A, "content-type": m.headers.get("content-type") || (video ? "video/mp4" : "image/jpeg") }, body: buf, signal: AbortSignal.timeout(60000) });
       const uj = await u.json().catch(() => ({}));
       const key = uj?.attachment?.mediaKey;
-      if (!key) { if (u.status === 401 || u.status === 403) await skip("auth " + u.status, 3600); throw new Error("upload " + u.status + " " + JSON.stringify(uj).slice(0, 150)); }
+      if (!key) { if (u.status === 401 || u.status === 403) await skip("auth " + u.status, 3600); else if (u.status === 429) await skip("429", parseInt(u.headers.get("retry-after") || "600") || 600); throw new Error("upload " + u.status + " " + JSON.stringify(uj).slice(0, 150)); } // (perfile p72, 2026-11-30) upload 429 backs off like the POST 429 below — without the skip every tick retried the upload at once
       body.mediaKeys.push(key);
     }
     counted = true;
@@ -7473,7 +7473,7 @@ async function shapelessPost(env, text, image = "", video = "", fbType = "post")
       if (exp - Date.now() / 1000 > 70) await skip("402 " + (d?.code || ""), 0, exp); else await skip("402", 70);
     } else if (r.status === 429) { counted = false; await skip("429", parseInt(r.headers.get("retry-after") || "600") || 600); why = "429"; }
     else if (r.status === 401 || r.status === 403) { counted = false; await skip("auth " + r.status, 3600); why = r.status + " " + JSON.stringify(d).slice(0, 200); }
-    else if (r.status >= 400 || !pid) { if (r.status === 400 || r.status === 422) counted = false; why = `${r.status} ${JSON.stringify(d).slice(0, 250)}`; }
+    else if (r.status >= 400 || !pid) { if (r.status === 400 || r.status === 422 || r.status >= 500) counted = false; why = `${r.status} ${JSON.stringify(d).slice(0, 250)}`; } // (perfile p72, 2026-11-30) a 5xx created nothing server-side, so no free-plan slot was consumed — same as the 400/422 validation case; burning one per upstream error could exhaust the 10/day cap during an outage
     else {
       let st = d.status, err = d.error;
       for (let i = 0; i < 4 && !["published", "failed", "handoff", "canceled", "cancelled"].includes(st); i++) {
@@ -7488,9 +7488,9 @@ async function shapelessPost(env, text, image = "", video = "", fbType = "post")
         if (r3 && r3.status < 300) why = "timeout " + st + ", cancelled"; else { ok = true; why = "assumed (still " + st + ")"; }
       }
     }
-  } catch (e) {
-    why = why || String(e).slice(0, 300);
-    if (isPreSendErr(why)) counted = false; // 2026-11-22: subrequest budget — the create call never left the Worker; do not burn a free-plan slot on an attempt that never happened
+  } catch (e) { const emsg = String(e).slice(0, 300); // (perfile p72, 2026-11-30) test the EXCEPTION, not the stale why — same P1-7 rule as hermosoPost below: why may already hold a post-response string
+    why = why || emsg;
+    if (isPreSendErr(emsg)) { counted = false; sBudget = true; } // 2026-11-22: subrequest budget — the create call never left the Worker; do not burn a free-plan slot on an attempt that never happened. sBudget returns the "budget" sentinel (below) so the chain stops and the caller holds the high-water mark, like every sibling leg
     if (counted && /timeout|abort/i.test(why)) { // the create call itself timed out: look for it before handing over (avoid a duplicate)
       try { const L = await (await fetch(`${base}/posts?limit=5`, { headers: A, signal: AbortSignal.timeout(10000) })).json(); const hit = (L?.posts || []).find((p) => (p.postText || p.text || "").slice(0, 60) === text.slice(0, 60) && Date.now() - Date.parse(p.createdAt || p.publishedAt || 0) < 600e3); if (hit && hit.status !== "failed") { ok = true; pid = hit.id; why = "found after timeout " + hit.status; } } catch {}
     }
@@ -7498,7 +7498,7 @@ async function shapelessPost(env, text, image = "", video = "", fbType = "post")
   if (counted) await env.STATE.put(dayK, String(n + 1), { expirationTtl: 172800 }); // sday = ATTEMPTS that consumed a free-plan slot (drives SHAPELESS_DAILY) — see the counter note above the ?*stat handlers
   if (!ok) await env.STATE.put("serr", JSON.stringify({ t: new Date().toISOString(), why, pid, type: fbType, cls: classifyFbErr(why), text: text.slice(0, 80) }), { expirationTtl: 1209600 });
   else { await env.STATE.put("sok", JSON.stringify({ t: new Date().toISOString(), pid, type: fbType, note: why, raw: JSON.stringify(RAW_S || null).slice(0, 900) }), { expirationTtl: 1209600 }); await bumpOkDay(env, "sokday:"); } // sokday = verified successes only
-  return ok ? { ok: true, as: video && fbType === "reel" ? "post" : fbType } : false;
+  return sBudget ? "budget" : (ok ? { ok: true, as: video && fbType === "reel" ? "post" : fbType } : false);
 }
 
 // ===== Hermoso (5th publisher, free, publishing costs no credits per hermoso.ai/docs/api; 60 writes/min). Facebook Page text/image/video/multi-photo.
@@ -7551,6 +7551,7 @@ async function hermosoPost(env, text, image = "", video = "", fbType = "post") {
       else if (st === "published" && !fr) ok = true;
       else if (st === "failed" || (fr && fr.ok === false)) why = "failed " + String(fr?.error || p?.status_detail || "").slice(0, 250);
       else if (st === "indeterminate") { ok = true; why = "assumed (indeterminate)"; } // may have gone out: never risk a duplicate
+      else if (st === "partially_published") { ok = true; why = "assumed (partially_published)"; } // (perfile p72, 2026-11-30) single facebook channel, no decisive fb result: part of it went out (or cannot be told apart from a full publish) — deleting + retrying via the next leg risks a duplicate, same rule as indeterminate above
       else { // still processing/scheduled: cancel if still scheduled, else assume it is going out
         const r3 = await fetch(`${base}/posts/${pid}`, { method: "DELETE", headers: A, signal: AbortSignal.timeout(10000) }).catch(() => null);
         if (r3 && r3.ok) why = "timeout " + st + ", cancelled"; else { ok = true; why = "assumed (still " + st + ")"; }
