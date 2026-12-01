@@ -16,7 +16,15 @@ const ROOT = dirname(DIR);
 const contract = readFileSync(join(ROOT, "CONTRACT.md"), "utf8");
 
 // Clauses asserted by the contract/ tests in this PR (must match the
-// header comments of test-contract-static/behavioural-2026-12-01.mjs).
+// header comments of test-contract-static/behavioural-2026-12-01.mjs and
+// the test-contract-remainder-{static,a,b}-2026-12-01.mjs files).
+// 31 from PR #312 + 45 from the remainder (1 Dec 2026) = 76/82 non-meta.
+// The 6 banked trio-owned clauses (C-D1-06, C-INV-07, C-KO-05, C-DO-04,
+// C-GATE-04, C-GATE-08) are NOT in this manifest: live code contradicts
+// each as written, so the trio/owner must decide (correct the clause or
+// change the code) — see contract-c-tests-remainder.md. C-GATE-04/C-GATE-08
+// are mentioned by [BANKED] documentation tests in the static file; they
+// stay in the INFO uncovered list below by design.
 const COVERED = [
   "C-D1-01", "C-D1-02", "C-D1-03", "C-D1-04", "C-D1-05",
   "C-KEY-01", "C-KEY-02", "C-KEY-03", "C-KEY-04",
@@ -30,6 +38,18 @@ const COVERED = [
   "C-DO-01",
   "C-GATE-01", "C-GATE-02", "C-GATE-03", "C-GATE-07", "C-GATE-09",
   "C-CARD-01", "C-CARD-05", "C-CARD-06",
+  // Remainder, 1 Dec 2026 (test-contract-remainder-{static,a,b}):
+  "C-KEY-05", "C-KEY-06", "C-KEY-07", "C-KEY-08", "C-KEY-09",
+  "C-EVK-01", "C-EVK-02", "C-EVK-03", "C-EVK-05", "C-EVK-06",
+  "C-TTL-02", "C-TTL-03",
+  "C-MIN-01", "C-MIN-03", "C-MIN-04", "C-MIN-05",
+  "C-KO-01", "C-KO-02", "C-KO-03", "C-KO-06",
+  "C-PUB-02", "C-PUB-03", "C-PUB-04", "C-PUB-05", "C-PUB-06",
+  "C-PUB-07", "C-PUB-08", "C-PUB-09", "C-PUB-10",
+  "C-DO-02", "C-DO-03", "C-DO-05", "C-DO-06",
+  "C-GATE-05", "C-GATE-06", "C-GATE-10",
+  "C-CARD-02", "C-CARD-03", "C-CARD-04",
+  "C-INV-01", "C-INV-02", "C-INV-03", "C-INV-04", "C-INV-05", "C-INV-06",
 ];
 
 let pass = 0, fail = 0;
