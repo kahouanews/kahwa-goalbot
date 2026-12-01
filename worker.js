@@ -6994,14 +6994,15 @@ async function kcHandle(st, b) {
   }
   if (b.op === "kc_mput") { // batch put (DO-quota batching, 2026-11-19): same per-item semantics as kc_put, ≤128 items/call (mirror of kc_mget's cap). Items are {k, v, ttl} objects (arrays [k, v, ttl] also accepted).
     const items = (b.items || []).slice(0, 128);
+    let n = 0; // 2026-12-01 (g65 F03): count stored items only — the old items.length counted skipped (null) items as stored and advanced the prune cadence for writes that never happened.
     for (const it of items) {
       const k = it.k ?? it[0], v = it.v ?? it[1], ttl = it.ttl ?? it[2] ?? 0;
       if (k == null || v == null) continue;
-      await st.put(K(k), { v: String(v), e: ttl ? now + ttl * 1000 : 0 });
+      await st.put(K(k), { v: String(v), e: ttl ? now + ttl * 1000 : 0 }); n++;
     }
-    const before = KC_PUTS; KC_PUTS += items.length;
+    const before = KC_PUTS; KC_PUTS += n;
     if (Math.floor(KC_PUTS / 300) !== Math.floor(before / 300)) await kcPrune(st, now); // same ~every-300-puts prune cadence as kc_put
-    return { ok: true, n: items.length };
+    return { ok: true, n };
   }
   if (b.op === "kc_claim") { const e = await st.get(K(b.k)); if (e && !e.tomb && (!e.e || e.e > now)) return { ok: false, v: e.v }; await st.put(K(b.k), { v: String(b.v ?? "1"), e: now + (b.ttl || 43200) * 1000 }); return { ok: true }; } // atomic put-if-absent (DO is single-threaded) // 2026-11-27 (chunk03 P2-21): same falsy-value fix as kc_claims
   if (b.op === "kc_renew") { // 2026-11-28 (tick_overlap PR 1): token-checked lease renewal — extend the expiry ONLY when the stored value still matches the caller's owner token. The DO is single-threaded, so the read+write here is atomic (no TOCTOU window). Absent / tombstoned / expired / mismatched => {ok:false}; the caller logs lease_lost and the 90 s TTL bounds the skip window instead of risking a successor's lease. Never extends a lease the caller no longer owns.
