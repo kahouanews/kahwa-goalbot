@@ -5329,8 +5329,11 @@ function toArabic(raw, actor = "", opts = {}) {
   }
   // 2026-11-23 (Momo order: Amputee WC no-scorer exception) — scorer-less goal
   // raws built by manualFtTick ("GOAL! 14' — Turkey scores." / "GOAL! 14' —
-  // Own goal, for Turkey."). Amputee World Cup ONLY: any other comp falls
-  // through to the bare-GOAL! branch below, which still returns null.
+  // Own goal, for Turkey."). Amputee World Cup ONLY: any other comp returns
+  // null here — do NOT remove this guard: without it the text falls to the
+  // named own-goal branch below, which would match with scorer "GOAL!"
+  // (isBadScorer("GOAL!") is false) and post garbage. (2026-12-01, g48-F01:
+  // the old comment wrongly called this guard redundant.)
   if ((m = text.match(/^GOAL!\s([\d+]+)'\s—\sOwn goal, for\s(.+?)(?<!\bSt)(?<!\b[A-Z][a-z]?)(?<!\b[A-Z](?:\.[A-Z])+)(?<!\b\d)\.\s/))) {
     if (sc.league !== "Amputee World Cup") return null;
     if (mangledTeam(m[2])) { badNameGuard("bad_name_goal", text, actor); return null; }
