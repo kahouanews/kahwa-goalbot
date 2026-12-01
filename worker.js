@@ -8262,8 +8262,8 @@ async function espnEvents(env, lg, dates, ttl = 3600) {
       ev = (j.events || []).map((e) => { const cs = e.competitions?.[0]?.competitors || []; const h = cs.find((x) => x.homeAway === "home"), a = cs.find((x) => x.homeAway === "away");
         return { id: e.id, date: e.date, st: e.status?.type?.state, home: h?.team?.displayName, away: a?.team?.displayName }; });
     } catch { ev = null; }
-    if (ev && ev.length) { const ck = await fmKoCheck(env, lg, dates, ev); ev = ck.evs; } // ESPN fallback still FotMob-verified (same guard, reversed direction)
-    if (ev && ev.length && (!fb || !fb.length)) { const tk = await tsdbKoCheck(env, ev); ev = tk.evs; } // FotMob DEAD (null) or EMPTY ([]) — ESPN is the sole source in effect, verify KO vs TheSportsDB (§5, free key 123, fail-closed)
+    if (ev && ev.length) { const ck = await fmKoCheck(env, lg, dates, ev); ev = ck.evs; if (ck.fixed) { try { await guardLog(env, "ko_fixed", `${lg} ${dates}: FotMob corrected ${ck.fixed} KO time(s)`, []); } catch {} } } // ESPN fallback still FotMob-verified (same guard, reversed direction) — wg36-F01: log the correction instead of discarding ck.fixed
+    if (ev && ev.length && (!fb || !fb.length)) { const tk = await tsdbKoCheck(env, ev); ev = tk.evs; if (tk.disputed || tk.unverified) { try { await guardLog(env, "ko_disputed", `${lg} ${dates}: TSDB disputed ${tk.disputed} / unverified ${tk.unverified} KO time(s)`, []); } catch {} } } // FotMob DEAD (null) or EMPTY ([]) — ESPN is the sole source in effect, verify KO vs TheSportsDB (§5, free key 123, fail-closed) — wg36-F01: log instead of discarding the counts
   }
   if (!ev) return [];
   if (ev.length && !staleUnresolved) { try { await env.STATE.put(key, JSON.stringify(ev), { expirationTtl: ttl }); } catch {} } // 2026-11-17: never cache [] — an empty result must be re-fetched next tick; 2026-11-27 (Luna N-P2-9): never cache a stale live state as authoritative either; 2026-11-30 (g78-F1): a cache-write failure must never lose the computed events — they return uncached and re-fetch next tick
