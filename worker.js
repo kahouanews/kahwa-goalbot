@@ -1707,16 +1707,23 @@ function verifyGoalDecide(det, sc, min, team, scorer) { // PURE decision on fetc
   if (!clockKnown) return { v: "unknown", why: "U2-clock-unknown" }; // the clock is blind (non-numeric liveTime, no events): neither confirm nor contradict
   return { v: "unknown", why: "U2-too-early" };
 }
+async function espnSbEvents(env, lg, d) { // 2026-12-01 g20-F04: one cached ESPN scoreboard fetch for a single UTC date (shared by verifyEspnGoal + espnPressMinuteX) — same cache-key shape and mapping as the inline blocks it replaces
+  if (!env.__espnGoal) env.__espnGoal = new Map();
+  const sbK = `espn:sb:${lg}:${d}`;
+  if (!env.__espnGoal.has(sbK)) env.__espnGoal.set(sbK, (async () => { try { runCtx(env).subN++; const j = await (await fetch(`https://site.api.espn.com/apis/site/v2/sports/soccer/${lg}/scoreboard?dates=${d}`, EH)).json(); return (j.events || []).map((ev) => { const cs = ev.competitions?.[0]?.competitors || []; const h = cs.find((x) => x.homeAway === "home"), a = cs.find((x) => x.homeAway === "away"); return { id: ev.id, home: h?.team?.displayName, away: a?.team?.displayName }; }); } catch { return null; } })());
+  return env.__espnGoal.get(sbK);
+}
+async function espnSbFindEvent(env, lg, sc) { // 2026-12-01 g20-F04: find the fixture on today's ESPN scoreboard, then yesterday's — a match kicking off late in the UTC evening is still live after 00:00 UTC and has left "today's" board (same two-date pattern as espnFinalCheck / fotmobScorersByTeams). Yesterday's board is fetched only when today's misses. Returns the {id, home, away} entry or null.
+  const findEv = (evs) => (evs || []).find((x) => teamKey(x.home || "").k === teamKey(sc.home).k && teamKey(x.away || "").k === teamKey(sc.away).k)
+    || (evs || []).find((x) => teamKey(x.home || "").k === teamKey(sc.away).k && teamKey(x.away || "").k === teamKey(sc.home).k);
+  const today = ymd(new Date());
+  return findEv(await espnSbEvents(env, lg, today)) || findEv(await espnSbEvents(env, lg, ymdShift(today, -1)));
+}
 async function verifyEspnGoal(env, sc, min, team, scorer) { // SECOND SOURCE (2026-11-24, Felix 52' lateness): ESPN summary details[] carry clock displayValue + team + scoringPlay — the same minute+team check as C1, against a source that listed Waad 22' promptly while FotMob lagged 15-25 min. Runs ONLY when FotMob says unknown/U3/U4 (never overrides a FotMob contradiction: P1/P2 still drop). Fail open: any fetch/mapping failure returns unknown/U1-espn-down and the caller keeps holding. Scoreboard + summary each fetched at most once per tick per league/event, cached per-invocation on env.__espnGoal (same pattern as fmDetails). scorer (optional, 2026-11-27 Luna N-P0-2): same rule as C1 — the confirming event must name the claimed scorer (alias-tolerant).
   // NOTE (coordinator correction to the research spec): do NOT route through espnEvents() here — it is FotMob-first and returns the fm id ("fm6050103") for any match FotMob's day bundle lists (fmMatchLeagues + fmNameOk match "AFC Champions League Elite West", verified live in Node), which has no ESPN summary. The spec's espnEvents route would return U1-espn-nomatch for exactly the matches that need the second source. Fetch the ESPN scoreboard directly instead.
   try {
     const lg = ESPN_FALLBACK_LG(sc.league); if (!lg) return { v: "unknown", why: "U1-espn-noleague" };
-    if (!env.__espnGoal) env.__espnGoal = new Map();
-    const sbK = `espn:sb:${lg}:${ymd(new Date())}`;
-    if (!env.__espnGoal.has(sbK)) env.__espnGoal.set(sbK, (async () => { try { runCtx(env).subN++; const j = await (await fetch(`https://site.api.espn.com/apis/site/v2/sports/soccer/${lg}/scoreboard?dates=${ymd(new Date())}`, EH)).json(); return (j.events || []).map((ev) => { const cs = ev.competitions?.[0]?.competitors || []; const h = cs.find((x) => x.homeAway === "home"), a = cs.find((x) => x.homeAway === "away"); return { id: ev.id, home: h?.team?.displayName, away: a?.team?.displayName }; }); } catch { return null; } })());
-    const evs = await env.__espnGoal.get(sbK);
-    const e = (evs || []).find((x) => teamKey(x.home || "").k === teamKey(sc.home).k && teamKey(x.away || "").k === teamKey(sc.away).k)
-      || (evs || []).find((x) => teamKey(x.home || "").k === teamKey(sc.away).k && teamKey(x.away || "").k === teamKey(sc.home).k);
+    const e = await espnSbFindEvent(env, lg, sc); // 2026-12-01 g20-F04: today then yesterday (UTC-midnight straddle)
     if (!e || String(e.id || "").startsWith("fm")) return { v: "unknown", why: "U1-espn-nomatch" };
     const ck = `espn:goal:${lg}:${e.id}`;
     if (!env.__espnGoal.has(ck)) env.__espnGoal.set(ck, (async () => { try { runCtx(env).subN++; const j = await (await fetch(`https://site.api.espn.com/apis/site/v2/sports/soccer/${lg}/summary?event=${e.id}`, EH)).json(); return ((j.header || {}).competitions || [{}])[0].details || []; } catch { return null; } })());
@@ -1766,12 +1773,7 @@ async function espnPressMinuteX(env, sc, fotmobMin, team) { // 2026-11-29 (audit
     const fm = String(fotmobMin || "");
     if (!fm || fm.includes("+")) return { min: null, why: "stoppage" }; // stoppage minutes never arbitrate (Nusa precedent)
     const lg = ESPN_FALLBACK_LG(sc.league); if (!lg) return { min: null, why: "fetch_fail" };
-    if (!env.__espnGoal) env.__espnGoal = new Map();
-    const sbK = `espn:sb:${lg}:${ymd(new Date())}`;
-    if (!env.__espnGoal.has(sbK)) env.__espnGoal.set(sbK, (async () => { try { runCtx(env).subN++; const j = await (await fetch(`https://site.api.espn.com/apis/site/v2/sports/soccer/${lg}/scoreboard?dates=${ymd(new Date())}`, EH)).json(); return (j.events || []).map((ev) => { const cs = ev.competitions?.[0]?.competitors || []; const h = cs.find((x) => x.homeAway === "home"), a = cs.find((x) => x.homeAway === "away"); return { id: ev.id, home: h?.team?.displayName, away: a?.team?.displayName }; }); } catch { return null; } })());
-    const evs = await env.__espnGoal.get(sbK);
-    const e = (evs || []).find((x) => teamKey(x.home || "").k === teamKey(sc.home).k && teamKey(x.away || "").k === teamKey(sc.away).k)
-      || (evs || []).find((x) => teamKey(x.home || "").k === teamKey(sc.away).k && teamKey(x.away || "").k === teamKey(sc.home).k);
+    const e = await espnSbFindEvent(env, lg, sc); // 2026-12-01 g20-F04: today then yesterday (UTC-midnight straddle)
     if (!e || String(e.id || "").startsWith("fm")) return { min: null, why: "fetch_fail" };
     const ck = `espn:goal:${lg}:${e.id}`;
     if (!env.__espnGoal.has(ck)) env.__espnGoal.set(ck, (async () => { try { runCtx(env).subN++; const j = await (await fetch(`https://site.api.espn.com/apis/site/v2/sports/soccer/${lg}/summary?event=${e.id}`, EH)).json(); return ((j.header || {}).competitions || [{}])[0].details || []; } catch { return null; } })());

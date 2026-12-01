@@ -80,12 +80,36 @@ console.log("== B. SUB_N accounting ==");
   };
   subReset(env, 0);
   const r1 = await verifyEspnGoal(env, { league: "CAF Champions League", home: "Zamalek SC", away: "Club Africain" }, 5, "Zamalek SC", "Chico Banze");
-  check("verifyEspnGoal scoreboard fetch counted once", subCount(env) === 1, "subCount=" + subCount(env) + " r=" + JSON.stringify(r1));
+  check("verifyEspnGoal miss fetches today + yesterday (2 counted)", subCount(env) === 2, "subCount=" + subCount(env) + " r=" + JSON.stringify(r1));
   const r2 = await verifyEspnGoal(env, { league: "CAF Champions League", home: "Zamalek SC", away: "Club Africain" }, 5, "Zamalek SC", "Chico Banze");
-  check("verifyEspnGoal memo hit counts nothing more", subCount(env) === 1, "subCount=" + subCount(env));
+  check("verifyEspnGoal memo hit counts nothing more", subCount(env) === 2, "subCount=" + subCount(env));
   subReset(env, 0);
   const ok = await espnFinalCheck(env, { league: "CAF Champions League", home: "Zamalek SC", away: "Club Africain" }, 1, 0, "20261128");
   check("espnFinalCheck fetches both days (2 counted)", subCount(env) === 2 && ok === false, "subCount=" + subCount(env) + " ok=" + ok);
+  globalThis.fetch = realFetch;
+}
+{ // 2026-12-01 g20-F04: today-hit control — the event sits on TODAY's board
+  // only, so verifyEspnGoal confirms with NO yesterday scoreboard fetch
+  // (yesterday is fetched only on a today-miss).
+  const env = makeEnv();
+  const fetched = [];
+  const TODAY = new Date().toISOString().slice(0, 10).replace(/-/g, "");
+  const ev = { id: "6113001", competitions: [{ competitors: [
+    { homeAway: "home", team: { displayName: "Zamalek SC" } },
+    { homeAway: "away", team: { displayName: "Club Africain" } },
+  ] }] };
+  const det = [{ scoringPlay: true, clock: { displayValue: "5'" }, team: { displayName: "Zamalek SC" }, participants: [{ athlete: { displayName: "Chico Banze" } }] }];
+  globalThis.fetch = async (url) => {
+    const u = String(url); fetched.push(u);
+    if (u.includes("/scoreboard?dates=" + TODAY)) return jsonResp({ events: [ev] });
+    if (u.includes("/scoreboard?dates=")) return jsonResp({ events: [] });
+    if (u.includes("/summary?event=")) return jsonResp({ header: { competitions: [{ details: det }] } });
+    return new Response("{}", { status: 404 });
+  };
+  subReset(env, 0);
+  const r = await verifyEspnGoal(env, { league: "CAF Champions League", home: "Zamalek SC", away: "Club Africain" }, 5, "Zamalek SC", "Chico Banze");
+  check("verifyEspnGoal today-hit confirms (no yesterday fetch)", r.v === "confirmed", "r=" + JSON.stringify(r));
+  check("verifyEspnGoal today-hit fetched no yesterday scoreboard", !fetched.some((u) => u.includes("/scoreboard?dates=") && !u.includes("dates=" + TODAY)), JSON.stringify(fetched.filter((u) => u.includes("scoreboard"))));
   globalThis.fetch = realFetch;
 }
 {
