@@ -1457,14 +1457,22 @@ async function fotmobScorersByTeams(env, sc) { // FotMob scorers for ANY match (
     const hk = teamKey(sc.home).k, ak = teamKey(sc.away).k;
     if (!hk || !ak) return null;
     const today = ymd(new Date());
-    for (const d of [today, ymdShift(today, -1)]) { // today, then yesterday (a late kickoff can sit on the previous UTC date)
-      const j = await fmBundleCached(env, d); if (!j) continue;
-      let mid = null;
-      for (const lg of (j.leagues || [])) { for (const m of (lg.matches || [])) { const mh = teamKey(m.home?.name || "").k, ma = teamKey(m.away?.name || "").k; if ((mh === hk && ma === ak) || (mh === ak && ma === hk)) { mid = m.id; break; } } if (mid) break; } // either orientation — same pattern as fotmobReferee
-      if (!mid) continue;
-      const det = await fmDetails(env, mid); if (!det) return null;
-      return fmScorersFrom(det, sc, await postedGoalMinutes(env, mid)); // 2026-11-23 (item 1): posted minutes beat feed minutes; null when the goals have not all landed yet — the caller retries after 45 s
+    // 2026-12-01 (g16 F01): league-filtered, unique-fixture lookup via fmFindByTeams — the same resolver discipline the lineup path already applies (N-P1-9). The old code scanned EVERY league and took the first same-teams match, so a league/cup twin (or an adjacent-date fixture) attached the WRONG fixture's scorers — or, if the twin's goals had not landed, returned null and the caller retried a fixture that could never satisfy the count gate. wantKey comes from sc.league via ESPN_FALLBACK_LG (the sc.league mapper espnScorersFallback itself uses), with the one slug->bot-key fix (ESPN "ksa.1" is the bot's "sau.1"). Unmapped leagues (friendlies etc.) keep the legacy team-only behaviour (wantKey "").
+    const _lg = ESPN_FALLBACK_LG(sc.league);
+    const wantKey = _lg === "ksa.1" ? "sau.1" : (_lg || "");
+    const found = await fmFindByTeams(env, sc.home, sc.away, today, wantKey);
+    let mid = found && found.mid;
+    if (!mid && wantKey && found && found.reason !== "ambiguous") {
+      // The league key may be wrong (bare "Ligue 1" maps to fra.1, but the fixture is ALG; a cup fmLgKey does not know) — a mapping gap must never lose scorers, so fall back to the legacy team-only scan below. Ambiguous stays fail-closed: two same-teams fixtures in the mapped league never guess.
+      for (const d of [today, ymdShift(today, -1)]) { // today, then yesterday (a late kickoff can sit on the previous UTC date)
+        const j = await fmBundleCached(env, d); if (!j) continue;
+        for (const lg of (j.leagues || [])) { for (const m of (lg.matches || [])) { const mh = teamKey(m.home?.name || "").k, ma = teamKey(m.away?.name || "").k; if ((mh === hk && ma === ak) || (mh === ak && ma === hk)) { mid = m.id; break; } } if (mid) break; } // either orientation — same pattern as fotmobReferee
+        if (mid) break;
+      }
     }
+    if (!mid) return null;
+    const det = await fmDetails(env, mid); if (!det) return null;
+    return fmScorersFrom(det, sc, await postedGoalMinutes(env, mid)); // 2026-11-23 (item 1): posted minutes beat feed minutes; null when the goals have not all landed yet — the caller retries after 45 s
   } catch {}
   return null;
 }
