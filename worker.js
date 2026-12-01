@@ -2243,10 +2243,10 @@ function varInfo(text) { // "VARX 82' — Kaiky Pereira. ..." / "❌⚽ VAR: Goa
   const t = String(text || "");
   let m = t.match(/VARX\s([\d+?]+)'\s—\s(.+)\.\s[^.]*\d+\s*[–-]\s*\d+/); // player may contain an initial ("A. Player") — anchor on the scoreline, not the first dot
   if (m && m[1] !== "?") return { min: m[1], player: m[2].trim() || null };
-  m = t.match(/VARX\s([\d+?]+)'\s—\s(.+?)\./);
+  m = t.match(/VARX\s([\d+?]+)'\s—\s((?:[A-Z]\.\s+)*[^.]+?)\./); // 2026-12-01 (fix-everything g23-F02): no-scoreline fallback must not stop at an initial's dot ("A. Player" parsed as "A") — allow leading initials, as the scoreline-anchored regex above already does
   if (m && m[1] !== "?") return { min: m[1], player: m[2] || null };
   m = t.match(/Goal Disallowed\s([\d+]+)'/);
-  if (m) { const p = t.match(/Goal Disallowed\s[\d+]+'\s*(?:—\s*)?(.+?)(?:\.|\[|$)/); return { min: m[1], player: (p && p[1] && !/^\s*$/.test(p[1])) ? p[1].trim() : null }; }
+  if (m) { const p = t.match(/Goal Disallowed\s[\d+]+'\s*(?:—\s*)?((?:[A-Z]\.\s+)*[^.\[]+?)(?:\.|\[|$)/); return { min: m[1], player: (p && p[1] && !/^\s*$/.test(p[1])) ? p[1].trim() : null }; } // 2026-12-01 (fix-everything g23-F02): same initial-dot fix as the VARX fallback above
   m = t.match(/VARX\s([\d+?]+)'/);
   if (m && m[1] !== "?") return { min: m[1], player: null };
   return null;
