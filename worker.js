@@ -412,16 +412,22 @@ async function resolveNames(names, env, budget = 6) {
 // ===== Pre-publish guard: every caption (tagify) and every overlay text (xl/cardUrl) =====
 const PSG_AR = "باريس سان جيرمان";
 const GUARD_FIX = [
+  // 2026-11-30 (g07): Persian/Arabic letter normalisation FIRST — the phrase
+  // patterns below match Arabic ي/ك, so Persian-letter input (ی/ک) must be
+  // normalised before matching, or phrase fixes like قصر الكريستال →
+  // كريستال بالاس and لامين جمال → لامين يامال are missed and the wrong
+  // name publishes uncorrected (node-proven on live bytes).
+  [/ی/g, "ي"], [/ک/g, "ك"],
   [/(?:نادي[\s_]+)?(?:باريس|بارس)[\s_]+(?:سانت|ساينت|سان|سينت|سنت|سان[\s_]+ت|القديس)[\s_]*[-–]?[\s_]*(?:جيرمان|جرمان|جيرمين|جرمين|غيرماين|غيرمان|جيرماين|غرمان|قيرمان|جيرمن|جرماين|جيرمانز|ژرمان)(?:[\s_]+(?:إف|اف)[\s_]+سي)?/g, PSG_AR],
   [/(?:نادي[\s_]+)?القديس[\s_]+(?:جيرمان|جرمان|جيرمين|جرمين|غيرماين)/g, PSG_AR],
-  [/باريس[\s_]+(?:إس|اس)[\s_]+جي(?![\u0600-\u06FF])/g, PSG_AR],
-  [/(?<![\u0600-\u06FF])بي[\s_]+(?:إس|اس)[\s_]+(?:جي)(?![\u0600-\u06FF])/g, PSG_AR],
+  [/(?:نادي[\s_]+)?القديس[\s_]+سان[\s_]+(?:جيرمان|جرمان|جيرمين|جرمين|غيرماين)/g, PSG_AR], // 2026-11-30 (g07): "القديس سان جيرمان" — same club as the line above, with سان; previously missed, so the post BLOCKED (literal-or-wrong-spelling) instead of being fixed.
+  [/باريس[\s_]+(?:إس|اس)[\s_]+(?:جي|جى)(?![\u0600-\u06FF])/g, PSG_AR],
+  [/(?<![\u0600-\u06FF])بي[\s_]+(?:إس|اس)[\s_]+(?:جي|جى)(?![\u0600-\u06FF])/g, PSG_AR], // 2026-11-30 (g07): جى (alif maksura) alongside جي — same precedent as سيتى in the City pattern below; "بي اس جى" used to pass through unchanged and unblocked.
   [/(?<![\u0600-\u06FF])مانشستر[\s_]+(?:المتحدة|يونايتيد|يونيتد)/g, "مانشستر يونايتد"], [/(?<![\u0600-\u06FF])(?:مدينة[\s_]+مانشستر|مانشستر[\s_]+(?:المدينة|ستي|سيتى))/g, "مانشستر سيتي"],
   [/(?<![\u0600-\u06FF])(نيوكاسل|وست[\s_]+هام|ليدز)[\s_]+(?:المتحدة|يونايتيد)/g, "$1 يونايتد"], [/(?<![\u0600-\u06FF])بايرن[\s_]+(?:ميونيخ|ميونيح|ميونخن|ميونيك)/g, "بايرن ميونخ"],
   [/(?<![\u0600-\u06FF])(?:أتلتيك|اتلتيكو|أتليتيكو|اتلتيك|أتلتيكو[\s_]+دي)[\s_]+مدريد/g, "أتلتيكو مدريد"], [/(?<![\u0600-\u06FF])(?:إيه|ايه|اي)[\s_]+سي[\s_]+ميلان/g, "ميلان"], [/(?<![\u0600-\u06FF])إنتر[\s_]+ميلانو/g, "إنتر ميلان"],
   [/(?<![\u0600-\u06FF])قصر[\s_]+الكريستال/g, "كريستال بالاس"], [/(?:غابة[\s_]+نوتنغهام|نوتنغهام[\s_]+(?:الغابة|فوريست))/g, "نوتنغهام فورست"], [/(?<![\u0600-\u06FF])سبورتنغ[\s_]+لشبونة/g, "سبورتينغ لشبونة"],
   [/(?<![\u0600-\u06FF])لامين[\s_]+جمال/g, "لامين يامال"], [/(?<![\u0600-\u06FF])ساينت[\s_]+(?:إتيان|ايتيان|إيتيان)/g, "سانت إتيان"], [/(?<![\u0600-\u06FF])مونشن[\s_]+غلادباخ/g, "مونشنغلادباخ"],
-  [/ی/g, "ي"], [/ک/g, "ك"],
 ];
 const TRANSLIT_EN = /سي?نيماتيك|هي?غلي?غتس|هاي[\s_]?لايت|هايلايتس|هايلايتز|هيلايتس|كومبيلايشن|[إا]كستندد|ريأكشن|برس[\s_]كونفرنس|فول[\s_]ماتش|ماتش[\s_]هايلايت/;
 // 2026-11-23 (sports audit, item 2): deterministic Arabic-typo guard —
@@ -438,13 +444,27 @@ const TRANSLIT_EN = /سي?نيماتيك|هي?غلي?غتس|هاي[\s_]?لايت
 // + guard:log), never corrupt one. "شاهق" is valid, so the هق rule has a
 // length floor of 5 letters; the triple-letter rule also catches emphatic
 // elongation ("مبروووك"), which has no place in a news post anyway.
-const AR_TYPO_DENY = new Set(["منافسهق", "قايد", "العباراة"]); // attested corruptions (audit 23 Nov); "العباراة" as TEXT is a genuine misspelling of "المباراة" (the Le Mans case was an image-OCR false positive, not text)
+// 2026-11-30 (g07): the floor alone does NOT save "الشاهق"/"المراهق"
+// (6–7 letters, so they still trip the هق rule) — HAQ_OK exempts the valid
+// هق-final words (مراهق/شاهق/ناهق) instead.
+const AR_TYPO_DENY = new Set(["منافسهق", "قايد", "العباراة", "عباراة"]); // attested corruptions (audit 23 Nov); "العباراة" as TEXT is a genuine misspelling of "المباراة" (the Le Mans case was an image-OCR false positive, not text). 2026-11-30 (g07): "عباراة" is the bare stem of "العباراة" — the ل-prefixed form "للعباراة" strips (ل + ال-with-dropped-alif) to "عباراة", never to "العباراة", so the stem must be denied too.
+const HAQ_OK = new Set(["مراهق", "شاهق", "ناهق"]); // 2026-11-30 (g07): valid MSA words ending in هق — the هق rule's target is a glued stray ق ("منافسهق"); without this, "المراهق" (teenager — standard press word for Yamal-class players) and "الشاهق" block legitimate posts.
 function hasArabicTypo(t) { // -> offending word or "" — word-boundary deny-list (+ ال/و/ف/ب/ل/ك prefixes stripped) + structural patterns
   const words = String(t || "").replace(new RegExp("[" + String.fromCharCode(0x064B) + "-" + String.fromCharCode(0x0652) + "]", "g"), "").match(/[؀-ۿ]+/g) || [];
   for (const w of words) {
     const base = w.replace(/^(?:ال|و|ف|ب|ل|ك)+/, "");
-    if (AR_TYPO_DENY.has(w) || AR_TYPO_DENY.has(base)) return w;
-    if (w.length >= 5 && /هق$/.test(w)) return w; // glued stray ق after the ه suffix ("منافسهق"); "شاهق" (4 letters, valid) is excluded by the length floor
+    // 2026-11-30 (g07): test deny membership after EACH prefix strip, not
+    // only on the fully-stripped base — "بالعباراة"/"والعباراة" used to escape
+    // because the fully-stripped base "عباراة" was not in the set while the
+    // intermediate "العباراة" is (same defect class as worker checkArabicTypos P1-3).
+    let b = w;
+    while (true) {
+      if (AR_TYPO_DENY.has(b)) return w;
+      const nb = b.replace(/^(?:ال|و|ف|ب|ل|ك)/, "");
+      if (nb === b) break;
+      b = nb;
+    }
+    if (w.length >= 5 && /هق$/.test(w) && !HAQ_OK.has(base)) return w; // glued stray ق after the ه suffix ("منافسهق"); "شاهق" (4 letters, valid) is excluded by the length floor — and "المراهق"/"الشاهق"/prefixed forms by HAQ_OK above
     if (/([؀-ۿ])\1\1/.test(w)) return w; // 3+ identical letters in a row — no valid MSA word has them
   }
   return "";
