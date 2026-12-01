@@ -1671,8 +1671,8 @@ function verifyGoalDecide(det, sc, min, team, scorer) { // PURE decision on fetc
     let fh = null, fa = null;
     if (ht.length === 2) {
       const h0 = teamKey(ht[0]?.name || "").k, a0 = teamKey(ht[1]?.name || "").k;
-      if (h0 === homeK && a0 === awayK) { fh = +ht[0].score || 0; fa = +ht[1].score || 0; }
-      else if (h0 === awayK && a0 === homeK) { fh = +ht[1].score || 0; fa = +ht[0].score || 0; }
+      if (h0 === homeK && a0 === awayK) { if (ht[0].score != null && ht[1].score != null) { fh = +ht[0].score; fa = +ht[1].score; } } // 2026-12-01 g18-F03: a missing header score is "unknown", not 0 — leave fh/fa null so the goal-count fallback below runs
+      else if (h0 === awayK && a0 === homeK) { if (ht[0].score != null && ht[1].score != null) { fh = +ht[1].score; fa = +ht[0].score; } }
     }
     if (fh === null) { fh = goals.filter((g) => sideK(g) === homeK).length; fa = goals.filter((g) => sideK(g) === awayK).length; }
     if (fh < hs || fa < as) return { v: "contradicted", why: "P2-finished" };
