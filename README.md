@@ -6,8 +6,8 @@ match goals, kickoffs and full-times to the Kahwa Sports Facebook page
 
 ## Live state
 
-- **Repo head `b7c14201` (main, 1 Dec 2026)** — `worker.js` 15,159 lines,
-  1,689,740 bytes, sha256 `91398be9…`. The last snapshotted live version in
+- **Repo head `5fbbb475` (main, 1 Dec 2026)** — `worker.js` 15,186 lines,
+  1,693,158 bytes, sha256 `fa00ca5f…`. The last snapshotted live version in
   this file is #163 (22 Nov 2026, see Deploy history below); the repo has
   moved hundreds of commits since that snapshot (288 commits / 183 files
   already at 30 Nov), so the #163 block is history, not current live state.
@@ -82,10 +82,10 @@ refusal proof).
 
 ## Files
 
-- `worker.js` — the deployed source (repo main @ `b7c14201`: 15,159 lines,
-  sha256 `91398be9…`; `manifest.json` still records live #156 — stale).
+- `worker.js` — the deployed source (repo main @ `5fbbb475`: 15,186 lines,
+  sha256 `fa00ca5f…`; `manifest.json` still records live #156 — stale).
 - `wrangler.toml` — worker config (crons, bindings, compat date).
-- `test-*.mjs` — the test suite (309 files, run with node).
+- `test-*.mjs` — the test suite (313 files, run with node).
 - `audit-teams.mjs`, `build-fm-seed.mjs`, `build_matrix.mjs` — helpers.
 - `manifest.json` — live manifest (version, bindings, source sha256).
 - `live-sync.meta.json` — live-sync metadata.
