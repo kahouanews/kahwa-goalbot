@@ -7053,7 +7053,7 @@ async function kcHandle(st, b) {
   if (b.op === "kc_del") { await st.put(K(b.k), { tomb: 1, e: now + 30 * 86400000 }); return { ok: true }; }
   if (b.op === "kc_list") { // D1 backfill (2026-11-26): enumerate the DO's kc: rows, paginated. startAfter = last key returned (full "kc:..." form). Returns live-or-expired entries; the caller filters by expiry. Tombstones are flagged (tomb: 1) so the caller can skip deleted rows (Luna re-audit N-P0-7, 2026-11-27) — kc_del rows carry no value and must never read as live claims.
     const L = await st.list({ prefix: b.prefix || "kc:", limit: Math.min(+b.limit || 500, 2000), ...(b.startAfter ? { startAfter: b.startAfter } : {}) });
-    const entries = []; for (const [k, e] of L) entries.push({ k, v: e && e.v, e: e && e.e, tomb: e && e.tomb ? 1 : 0 });
+    const entries = []; for (const [k, e] of kcPruneEntries(L)) entries.push({ k, v: e && e.v, e: e && e.e, tomb: e && e.tomb ? 1 : 0 }); // 2026-12-01 (g65 F04): normalise the list() shape like kcPrune does — a Map in production, array/object doubles tolerated.
     return { ok: true, entries };
   }
   if (b.op === "kc_stats") { // per UTC day KV op counters + throttle level (self-measured; watchdog reports its own ops as ext.wd)
@@ -7081,8 +7081,8 @@ const KC_USAGE_KEEP_MS = 7 * 86400000; // N-P2-5 (Luna 2026-11-27): daily usage 
 function kcPruneEntries(L) { // normalize a DO-storage list() result (a Map in production) to [key, value] pairs; tolerates array/object shapes from test doubles.
   try {
     if (!L) return [];
+    if (Array.isArray(L)) return L.map((e) => (Array.isArray(e) ? e : [e && e.k, e && e.v])); // 2026-12-01 (g65 F04): arrays FIRST — Array.prototype.entries would otherwise hijack the check below and yield [index, element] pairs, so the array branch was dead for every array double (node-proven: kc_list on an array double returned k:0).
     if (typeof L.entries === "function") return [...L.entries()];
-    if (Array.isArray(L)) return L.map((e) => (Array.isArray(e) ? e : [e && e.k, e && e.v]));
     if (typeof L === "object") return Object.entries(L);
   } catch {}
   return [];
