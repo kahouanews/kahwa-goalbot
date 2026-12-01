@@ -5404,7 +5404,7 @@ function toArabic(raw, actor = "", opts = {}) {
     // headline + shootout in parens (ESPN pattern); undecided/no pens ->
     // exactly today's rendering (ftLine + scoreLine). CARD stays hs/as.
     const pens = opts && opts.pens;
-    if (pens && pens.p1 != null && pens.p2 != null && +pens.p1 !== +pens.p2) {
+    if (pens && pens.p1 != null && pens.p2 != null && Number.isFinite(+pens.p1) && Number.isFinite(+pens.p2) && +pens.p1 !== +pens.p2) { // 2026-12-01 (g49-F01): non-finite pens (a manual typo like p1 "3-1" coerces to NaN, and NaN !== NaN) must never select the decided-shootout branch — it used to render a "NaN–NaN" headline. Falls through to the plain FT line.
       const p1 = +pens.p1, p2 = +pens.p2, wHome = p1 > p2;
       const w = wHome ? sc.home : sc.away, l = wHome ? sc.away : sc.home;
       const head = `🏁 نهاية المباراة بفوز ${flagOf(w)}${tr(w)} على ${flagOf(l)}${tr(l)} بركلات الترجيح ${Math.max(p1, p2)}–${Math.min(p1, p2)} بعد التعادل ${sc.hs}–${sc.as}`;
