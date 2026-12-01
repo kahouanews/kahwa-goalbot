@@ -2101,8 +2101,9 @@ function verifyHtDecide(det, sc) { // PURE: FotMob's header score AT HT must equ
   let fh = null, fa = null;
   if (ht.length === 2) {
     const h0 = teamKey(ht[0]?.name || "").k, a0 = teamKey(ht[1]?.name || "").k;
-    if (h0 === homeK && a0 === awayK) { fh = +ht[0].score || 0; fa = +ht[1].score || 0; }
-    else if (h0 === awayK && a0 === homeK) { fh = +ht[1].score || 0; fa = +ht[0].score || 0; }
+    const hdrScore = (v) => (v === null || v === undefined || v === "") ? null : (Number.isFinite(+v) ? +v : null); // 2026-12-01 (fix-everything g23-F04): a missing/non-numeric header score is ABSENT, not 0 (+undefined is NaN, and NaN || 0 silently invented a 0 that could confirm 0-0 or contradict any other claim)
+    if (h0 === homeK && a0 === awayK) { const s0 = hdrScore(ht[0].score), s1 = hdrScore(ht[1].score); if (s0 !== null && s1 !== null) { fh = s0; fa = s1; } }
+    else if (h0 === awayK && a0 === homeK) { const s0 = hdrScore(ht[1].score), s1 = hdrScore(ht[0].score); if (s0 !== null && s1 !== null) { fh = s0; fa = s1; } }
   }
   const ltRaw = String(det?.header?.status?.liveTime?.short ?? det?.header?.status?.liveTime?.long ?? "").trim().toUpperCase();
   const finished = !!det?.header?.status?.finished;
