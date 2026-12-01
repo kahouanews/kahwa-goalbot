@@ -946,8 +946,9 @@ async function d1Cleanup(env) { // hourly hygiene: chunked DELETEs of expired ro
     await del("DELETE FROM phantom_flags WHERE created_at < ?", [monthAgo]);
     await del("DELETE FROM blocked_fixtures WHERE created_at < ?", [monthAgo]);
     await del("DELETE FROM guard_log WHERE id NOT IN (SELECT id FROM guard_log ORDER BY ts DESC LIMIT " + GUARD_LOG_KEEP_ROWS + ")", []); // the 20,000-row cap stays as a volume backstop (tested by test-d1-primary) alongside the 30-day retention above
-    D1_CLEANUP_AT = Date.now(); // throttle completed passes (a failed pass retries next hour instead of being throttled away)
-  } catch (e) { try { await guardLog(env, "d1_cleanup_fail", String((e && e.message) || e).slice(0, 80), ["d1"]); } catch {} }
+    D1_CLEANUP_AT = Date.now(); // throttle completed passes (see the catch below for failed passes)
+  } catch (e) { D1_CLEANUP_AT = Date.now(); // fix-everything g06 (g11-F04): a failed pass is throttled too — the old code only set the timestamp on completion, so an outer-catch failure re-ran on every tick instead of retrying next hour, as this comment promises. Set here (not in a finally on the whole try): the two early returns above must not reset the throttle, or a throttled call would postpone the next cleanup indefinitely under frequent ticks.
+ try { await guardLog(env, "d1_cleanup_fail", String((e && e.message) || e).slice(0, 80), ["d1"]); } catch {} }
 }
 // Backfill: enumerate the DO's kc: rows (kc_list op, paginated) and INSERT OR IGNORE
 // them into D1. Idempotent — safe to re-run. Runs via GET /?d1backfill=1&t=<BULLETIN_TOKEN>,
