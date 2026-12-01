@@ -14785,7 +14785,7 @@ const GOALBOT = {
       if (!feedAuthOk(req, env)) return new Response("no", { status: 403 });
       const JOBS = Object.assign(Object.create(null), { fixtures: fixturesRun, lineup: lineupRun, kickoff: (e) => kickoffTick(e, true), mustcover: (e) => mustCoverTick(e, true), standings: (e) => standingsRun(e, true, true), scorers: async (e) => { const o = [], lg = new URL(req.url).searchParams.get("lg"); for (const L of ESPN_LG.filter((x) => LG_LOGO[x.k] && (!lg || x.k === lg))) await scorersCard(e, L, true, o); return o; }, otd: onThisDayRun, cup: (e, d) => cupRun(e, d, new URL(req.url).searchParams.get("lg")), bracket: (e, d) => bracketRun(e, d, new URL(req.url).searchParams.get("lg"), +new URL(req.url).searchParams.get("y") || null) });
       const f = Object.prototype.hasOwnProperty.call(JOBS, job) ? JOBS[job] : null; if (typeof f === "function") return Response.json(await f(env, true)); }
-    if (new URL(req.url).searchParams.get("yt") === "1") return Response.json(await ytRun(env, true));
+    if (new URL(req.url).searchParams.get("yt") === "1") { if (!feedAuthOk(req, env)) return new Response("no", { status: 403 }); return Response.json(await ytRun(env, true)); } // wg15-F04: the dry endpoint is QUOTA_KEY-gated like the neighbouring ?job= branches (dry ytRun itself writes no KV since P2-33, but the preview still spends translation/fetch budget)
     // P0-1 (2026-11-27, goalbot deep audit): the default path used to run the
     // LIVE feed loop with NO auth — anyone reaching the public URL fired a
     // live run out of schedule (and every 5-min UptimeRobot health probe did
