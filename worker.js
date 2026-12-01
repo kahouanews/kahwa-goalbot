@@ -5783,7 +5783,7 @@ async function run__0(env, dry = false) {
       const tG = await fixtureTruth(env, { home: sc0.home, away: sc0.away, league: sc0.league, actor });
       if (TRUTH_DROP_STATES.includes(tG.state)) {
         await guardLog(env, "truth_" + tG.state, ar, [actor, tG.why]);
-        if (!dry) { await truthBlockWrite(env, { fmId: tG.fmId, home: sc0.home, away: sc0.away, day: ymd(new Date(p.indexedAt)), reason: tG.state, actor }); await trustDec(env, actor, TRUTH_TRUST_DEC_TRUTH, "truth_" + tG.state); }
+        if (!dry) { await truthBlockWrite(env, { fmId: tG.fmId, home: sc0.home, away: sc0.away, day: tG.day || ymd(new Date(p.indexedAt)), reason: tG.state, actor }); await trustDec(env, actor, TRUTH_TRUST_DEC_TRUTH, "truth_" + tG.state); } // 2026-12-01 (phase2 g53-F03): day is the fixture's scheduled day (tG.day), matching the read below — writing today's date made the block invisible to the read on a replayed fixture
         continue;
       }
       if (tG.fmId && (await isBlocked(env, { fmId: tG.fmId, day: tG.day || ymd(new Date(p.indexedAt)) }))) { await guardLog(env, "truth_blocked", ar, [actor, "fm" + tG.fmId]); continue; } // 2026-11-27 (P1-5): day-scoped fmId key — the fixture's scheduled day (tG.day), so a replay under the same id is not refused for the original day's block
@@ -5925,7 +5925,7 @@ async function run__0(env, dry = false) {
     if (sc0 && ageMin < FEED_KO_MAX_AGE_MS / 60000) { // P1-16: a KO up to 90 min old is still verified (never posted blind) — the feed is the only source for cup KOs
       verified++;
       const v = await verifyFeedKo(env, sc0, actor, feedLeagueKey(sc0.league, actor)); // 2026-11-28 (Yanga–MCA follow-up, Opus Fix 6): the key is passed explicitly — today identical to fixtureTruth's fallback, but the caller now owns the resolver, and a caller that HAS the canonical key (the watchdog, rec.lg) can pass it instead of a name-derived guess.
-      if (v.v === "contradicted") { await guardLog(env, "ko_status_drop", ar, [actor, v.why, "fm" + (v.mid || "?")]); if (!dry) { await koDropMark(env, sc0.home, sc0.away, ymd(new Date(p.indexedAt))); await truthBlockWrite(env, { fmId: v.mid, home: sc0.home, away: sc0.away, day: ymd(new Date(p.indexedAt)), reason: v.why, actor }); await trustDec(env, actor, TRUTH_TRUST_DEC_TRUTH, v.why); } continue; } // 2026-11-28 (Yanga–MCA follow-up, Opus Fix 6): every KO decision log carries the resolved FotMob id — a drop without it cannot be matched to a fixture in forensics.
+      if (v.v === "contradicted") { await guardLog(env, "ko_status_drop", ar, [actor, v.why, "fm" + (v.mid || "?")]); if (!dry) { await koDropMark(env, sc0.home, sc0.away, ymd(new Date(p.indexedAt))); await truthBlockWrite(env, { fmId: v.mid, home: sc0.home, away: sc0.away, day: v.day || ymd(new Date(p.indexedAt)), reason: v.why, actor }); await trustDec(env, actor, TRUTH_TRUST_DEC_TRUTH, v.why); } continue; } // 2026-12-01 (phase2 g53-F03): day is the fixture's scheduled day (v.day), matching the read below // 2026-11-28 (Yanga–MCA follow-up, Opus Fix 6): every KO decision log carries the resolved FotMob id — a drop without it cannot be matched to a fixture in forensics.
       if (v.v === "unknown") { await guardLog(env, "ko_status_fail", ar, [actor, v.why, "fm" + (v.mid || "?")]); blockedAny = true; continue; } // 2026-11-28 (Yanga–MCA follow-up, Opus Fix 6): the fmId rides along when the verdict resolved a fixture (not-started/postponed-late unknowns carry mid); absent/outage unknowns log fm?.
       koMid = v.mid || null;
       // 2026-11-27 (P1-5): the KO branch consults the fmId block too, so
@@ -6079,7 +6079,7 @@ async function run__0(env, dry = false) {
           const tH = await fixtureTruth(env, { home: scH.home, away: scH.away, league: scH.league, actor });
           if (TRUTH_DROP_STATES.includes(tH.state)) {
             await guardLog(env, "truth_" + tH.state, ar, [actor, tH.why]);
-            if (!dry) { await truthBlockWrite(env, { fmId: tH.fmId, home: scH.home, away: scH.away, day: ymd(new Date(p.indexedAt)), reason: tH.state, actor }); await trustDec(env, actor, TRUTH_TRUST_DEC_TRUTH, "truth_" + tH.state); }
+            if (!dry) { await truthBlockWrite(env, { fmId: tH.fmId, home: scH.home, away: scH.away, day: tH.day || ymd(new Date(p.indexedAt)), reason: tH.state, actor }); await trustDec(env, actor, TRUTH_TRUST_DEC_TRUTH, "truth_" + tH.state); } // 2026-12-01 (phase2 g53-F03): day is the fixture's scheduled day (tH.day), matching the read below
             continue;
           }
           if (tH.fmId && (await isBlocked(env, { fmId: tH.fmId, day: tH.day || ymd(new Date(p.indexedAt)) }))) { await guardLog(env, "truth_blocked", ar, [actor, "fm" + tH.fmId]); continue; } // 2026-11-27 (P1-5): day-scoped fmId key — the fixture's scheduled day (tH.day)
