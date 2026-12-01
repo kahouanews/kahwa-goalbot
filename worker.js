@@ -4437,7 +4437,7 @@ function srcF1ParseOpenf1(json) { // OpenF1 session_result -> [{pos, driver:"#<n
 function srcF1ParseEspn(json) { // ESPN F1 scoreboard -> [{pos, driver, team, time:status detail|"", pts:null, status}]; order + status only, no lap times; shape-defensive; pure, never throws
   try {
     const evs = json && Array.isArray(json.events) ? json.events : [];
-    const stRank = (e) => { const s = e && e.status && e.status.type && e.status.type.state; return s === "STATUS_FINAL" ? 3 : s === "STATUS_IN_PROGRESS" ? 2 : s === "STATUS_SCHEDULED" ? 1 : 0; };
+    const stRank = (e) => { const s = e && e.status && e.status.type && e.status.type.state; return s === "post" ? 3 : s === "in" ? 2 : s === "pre" ? 1 : 0; }; // 2026-12-01 (g41-F01): live ESPN vocabulary is pre|in|post (STATUS_* lives in type.name, not type.state) — the old test ranked every event 0 and the finished-vs-scheduled tie-break was dead.
     const compOf = (e) => { if (!e) return []; const c = e.competitions && e.competitions[0]; if (c && Array.isArray(c.competitors)) return c.competitors; return Array.isArray(e.competitors) ? e.competitors : []; };
     let best = null, bestKey = null;
     for (const e of evs) {
