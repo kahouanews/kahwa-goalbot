@@ -1,11 +1,20 @@
-# Amputee World Cup Final — v99 build note (2026-11-20, NOT deployed)
+# Amputee World Cup Final — v99 build note (2026-11-20)
+
+> **Correction — 30 Nov 2026 (verified against live main `a0d04e03`, worker.js 14,658 lines, sha256 `57790b64…`).** The note below is the 20 Nov build record; these statements in it no longer hold (or were wrong when written) and are corrected in place:
+> - **SF coverage:** SF has FULL ko+goal+ft coverage since v99 itself (Momo 20 Nov) — `AMPUTEE_WC.rounds.SF = ["ko","goal","ft"]` (worker.js L9691); only QF stays FT-only. The "SF stays FT-only" line below was wrong even on 20 Nov: test-v99 §(e) asserts SF ko+goal post, and test-v98 L41 asserts the same.
+> - **Finalists / scores:** the example payloads below (Egypt 2–1 Ghana, Ahmed Ali 23', Kwame Mensah 67' pen) are illustrative shape examples mirroring the test fixtures — they are NOT the real final. Real 2026 Amputee World Cup: semifinalists Ghana, Türkiye, Morocco, Brazil; Ghana beat Egypt 2–0 in the QF; final Sun 22 Nov, Ghana 1–0 Morocco (Opentil 32').
+> - **Test renders:** the tests render Egypt/Ghana only; no Ghana/Turkey pairing render exists in test-v99 (no "Turkey" string in the file).
+> - **Deployed status:** the v99 build is now in repo main — `manualRound` (worker.js L9693), `manualFtTick` (L9993), the restored `unclaim` `CLAIM_MEM.delete(key)` (L7194). "Live-sync only, no repo, NOT deployed" no longer holds as a repo-state statement (live-worker deploy state not verified here). The v98 coverage report (`AMPUTEE-WC-COVERAGE-REPORT.md`) is not in repo main.
+> - **Test-count drift:** the v99 test file has since gained one check (56 `check()` calls now vs 55 on 20 Nov, from the 24/27 Nov edits); the 55/55 figure below is the 20 Nov run.
+> - Minor: live `manualRound` returns the raw stripped string for an unknown round; FT-only comes from `manualFtTick`'s `(AMPUTEE_WC.rounds[rn] || ["ft"])` fallback (worker.js L10005), not from the normaliser itself. Behaviour is unchanged.
 
 Follow-up to v98 (AMPUTEE-WC-COVERAGE-REPORT.md). Final is Sun 22 Nov.
 `POST /manual` with round `"Final"` (or `"F"`) now produces FULL coverage —
 kickoff + goal + FT — through the normal leg chain exactly like
 `mustCoverTick`: same raw formats, same `toArabic` text builder, same
 `mcPublish` (koPublish legs), same exactly-once `manual:ft:<key>` claim,
-same DAILY_CAP accounting. SF (`"SF"`/`"Semi-final"`) and QF stay FT-only.
+same DAILY_CAP accounting. QF stays FT-only; SF has full ko+goal+ft
+coverage (Momo 20 Nov — see correction note above).
 A Final ko/goal entry is never reported as skipped.
 
 ## Files changed (live-sync only, no repo, nothing deployed)
@@ -25,6 +34,9 @@ A Final ko/goal entry is never reported as skipped.
 
 ## Entry schemas (POST /manual, `x-kahwa-key: <QUOTA_KEY>`)
 
+The entries below are illustrative shape examples (they mirror the test
+fixtures); the real final was Ghana 1–0 Morocco — see correction note above.
+
 ```json
 {"list":[
  {"key":"amputee-final-ko-2026-11-22","home":"Egypt","away":"Ghana","comp":"Amputee World Cup","round":"Final","date":"2026-11-22","kind":"ko","status":"KO"},
@@ -41,18 +53,21 @@ A Final ko/goal entry is never reported as skipped.
   `key`** — the key is the exactly-once guard. Aliases accepted:
   `scorer` for `player`, `minute` for `min`, `credited` for `team`.
 - Incomplete entries are reported as `skip: "incomplete"` (visible, never
-  silent). QF/SF ko/goal → `skip: "round allows ft only"`.
+  silent). QF ko/goal → `skip: "round allows ft only"` (SF ko/goal post).
 - The minute tick publishes within ~1 min. Verify via `GET /manual` +
   `?zstat` + the Sports page. Dry check first: `GET /?dry=1` shows the
   `manual` tick result (read-only).
-- All four possible finalists (Egypt, Ghana, Turkey, Japan) are in the BIG
-  set, so the normal text gates pass for any Final pairing (verified live
-  in the tests: KO + goal Arabic render for Egypt/Ghana and Ghana/Turkey).
+- Egypt, Ghana, Turkey and Japan are all in the BIG set (worker.js L56–75),
+  and so are the real finalists Ghana and Morocco, so the normal text gates
+  pass for any Final pairing. (The tests render Egypt/Ghana; the "four
+  possible finalists" framing is corrected in the note above — the real
+  semifinalists were Ghana, Türkiye, Morocco and Brazil.)
 
 ## Tests
 
 - v99: 55/55 — round normalisation; Final ko/goal/ft dry-run (Arabic text,
-  no claim, repeatable); pen + OG variants; SF/QF ko+goal still skipped;
+  no claim, repeatable); pen + OG variants; SF ko+goal post, QF ko+goal
+  skipped;
   incomplete/unknown-kind visible skips; live stubbed-Zernio run (ko+goal+ft
   post, 3 claims set, zokday +3, pday +3, second tick all "already posted",
   pday unchanged); duplicate key in one list posts once; legs-off failure
