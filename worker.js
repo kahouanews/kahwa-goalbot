@@ -5113,7 +5113,7 @@ function srcTnParseEspn(json) { // pure, never throws; ESPN scoreboard events[] 
   } catch { return []; }
 }
 async function srcTnFetchCached(env, key, url, opts, parse) { // parsed array (possibly []) on success, null on failure; never throws; SUB_N++ once per real fetch
-  try { const c = await env.STATE.get(key, "json"); if (Array.isArray(c)) return c; } catch {}
+  try { const c = await env.STATE.get(key, "json"); if (Array.isArray(c) && c.length) return c; } catch {} // 2026-12-01 (g46-F01): a cached [] is not a hit — a dead parser's empty result must be re-fetched, not served from cache for 300 s.
   if (runCtx(env).subN >= SUB_LIM) return null; // subrequest budget spent — leg unavailable this tick, failover continues
   let j = null;
   try {
@@ -5126,7 +5126,7 @@ async function srcTnFetchCached(env, key, url, opts, parse) { // parsed array (p
     return null;
   }
   const m = parse(j);
-  try { await env.STATE.put(key, JSON.stringify(m), { expirationTtl: SRC_TENNIS_TTL }); } catch {}
+  if (Array.isArray(m) && m.length) { try { await env.STATE.put(key, JSON.stringify(m), { expirationTtl: SRC_TENNIS_TTL }); } catch {} } // 2026-12-01 (g46-F01): never cache [] — an empty parse must be re-fetched next tick (tsdbEvents precedent).
   return m;
 }
 async function srcTnFetchLiveScore(env, day) { // PRIMARY; never throws (null = leg failed)
@@ -5150,9 +5150,9 @@ async function srcTennisDay(env, day) { // PRIMARY -> ALT1 -> ALT2; never throws
   const d = String(day || "").replace(/\D/g, "").slice(0, 8) || ymd(new Date());
   let m = null;
   try { m = await srcTnFetchLiveScore(env, d); } catch { m = null; }
-  if (Array.isArray(m)) return { ok: true, via: "livescore", matches: m };
+  if (Array.isArray(m) && m.length) return { ok: true, via: "livescore", matches: m }; // 2026-12-01 (g46-F01): an empty parse is not a successful leg — continue the failover instead of reporting success with zero matches.
   try { m = await srcTnFetch365(env, d); } catch { m = null; }
-  if (Array.isArray(m)) return { ok: true, via: "365scores", matches: m };
+  if (Array.isArray(m) && m.length) return { ok: true, via: "365scores", matches: m }; // 2026-12-01 (g46-F01): an empty parse is not a successful leg — continue the failover (ESPN may still answer).
   try { m = await srcTnFetchEspn(env, d); } catch { m = null; }
   if (Array.isArray(m)) return { ok: true, via: "espn", matches: m };
   return { ok: false, via: "none", matches: [] };

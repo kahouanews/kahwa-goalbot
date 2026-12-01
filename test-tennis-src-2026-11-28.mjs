@@ -190,8 +190,8 @@ const setup = (m) => { modes = { ...m }; calls = { ls: 0, s365: 0, espn: 0 }; su
   setup({ ls: "empty", s365: "ok", espn: "ok" });
   const env = fakeEnv(true);
   const out = await srcTennisDay(env, DAY);
-  ok("EMPTY-1 empty LiveScore day is ok, via livescore, matches []", out.ok === true && out.via === "livescore" && out.matches.length === 0, JSON.stringify(out));
-  ok("EMPTY-2 empty day does NOT fail over to alts", calls.s365 === 0 && calls.espn === 0, JSON.stringify(calls));
+  ok("EMPTY-1 empty LiveScore day fails over to 365scores (3 matches)", out.ok === true && out.via === "365scores" && out.matches.length === 3, JSON.stringify(out)); // 2026-12-01 (g46-F01): an empty parse is not a successful leg
+  ok("EMPTY-2 empty day fails over to alt1 (365scores), espn not fetched", calls.s365 === 1 && calls.espn === 0, JSON.stringify(calls)); // 2026-12-01 (g46-F01)
 }
 
 // ---------- (9) 500 on LiveScore never throws + guard log ----------
