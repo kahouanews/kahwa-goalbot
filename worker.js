@@ -13689,8 +13689,9 @@ async function cxWikiBoxes(env, page, ttl = 900) { // footballbox list from a Wi
     const P = {}; let j = i + 1, depth = 1;
     for (; j < lines.length && depth > 0; j++) { const L = lines[j]; depth += (L.match(/\{\{/g) || []).length - (L.match(/\}\}/g) || []).length; const m = L.match(/^\s*\|\s*([a-z0-9_]+)\s*=\s*(.*)$/i); if (m) P[m[1].toLowerCase()] = m[2]; }
     i = j - 1;
-    const dm = clean(P.date).match(/(\d{1,2})\s+([A-Za-z]+)\s+(\d{4})/), tm = (P.time || "").match(/(\d{1,2}):(\d{2})/);
-    const ko = dm && MON[dm[2].toLowerCase()] != null ? Date.UTC(+dm[3], MON[dm[2].toLowerCase()], +dm[1], tm ? +tm[1] - 1 : 17, tm ? +tm[2] : 0) : 0; // Algeria UTC+1
+    const dm = clean(P.date).match(/(\d{1,2})\s+([A-Za-z]+)\s+(\d{4})/), my = !dm && clean(P.date).match(/([A-Za-z]+)\s+(\d{4})/), tm = (P.time || "").match(/(\d{1,2}):(\d{2})/);
+    const ko = dm && MON[dm[2].toLowerCase()] != null ? Date.UTC(+dm[3], MON[dm[2].toLowerCase()], +dm[1], tm ? +tm[1] - 1 : 17, tm ? +tm[2] : 0)
+      : my && MON[my[1].toLowerCase()] != null ? Date.UTC(+my[2], MON[my[1].toLowerCase()], 1, tm ? +tm[1] - 1 : 17, tm ? +tm[2] : 0) : 0; // wg42-F04: month-year -> 1st of the month (trio call stands); Algeria UTC+1. Residual risk: the downstream 14h lastKO gate still consumes this defaulted ko, so a round completing >14h after the 1st of its month still marks "old" — the 1st-of-month default narrows the hole, it does not close it.
     const sm = clean(P.score).replace(/[–—−]/g, "-").match(/(\d+)\s*-\s*(\d+)/), pm = clean(P.penaltyscore || P.penalties || "").replace(/[–—−]/g, "-").match(/(\d+)\s*-\s*(\d+)/);
     const t1 = clean(P.team1), t2 = clean(P.team2);
     let win = null; if (sm && t1 && t2 && !/winner|loser|tbd/i.test(t1 + t2)) { if (+sm[1] !== +sm[2]) win = +sm[1] > +sm[2] ? "h" : "a"; else if (pm && +pm[1] !== +pm[2]) win = +pm[1] > +pm[2] ? "h" : "a"; }
