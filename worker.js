@@ -4581,7 +4581,7 @@ async function srcF1Standings(env, season) { // cached-rare: at most 1 fetch/day
     }
     if (res && res.status === 429) {
       if (cached) {
-        try { await env.STATE.put(SRC_F1_STANDINGS_DAY_KEY, today, { expirationTtl: SRC_F1_STANDINGS_TTL }); } catch {}
+        // 2026-12-01 (g42-F02): a 429 must NOT stamp the day guard — Jolpica's limit is hourly, so the next tick retries instead of pinning stale standings ~24h.
         return { ok: true, via: "jolpica-standings", standings: cached, cached: true, stale: true };
       }
       await srcF1Guard(env, "jolpica standings " + season + " http 429, no cache");
@@ -4601,8 +4601,8 @@ async function f1Tick(env, o = {}) { // activation tick (2026-11-28): results + 
     if (!round) round = "22"; // fallback: 2026 Qatar GP, verified LIVE vs the Jolpica 2026 schedule 28 Nov 2026 (Las Vegas r21, Qatar r22, Abu Dhabi r23); advance via o.round or the KV key when the round moves
     const res = await srcF1Results(env, season, round, o);
     const st = await srcF1Standings(env, season);
-    const summary = { ok: !!(res.ok || st.ok), season, round, via: res.via || "none", results: Array.isArray(res.results) ? res.results.length : 0, standings: Array.isArray(st.standings) ? st.standings.length : 0, standingsCached: !!st.cached, standingsVia: st.via || "", reason: res.ok ? "" : (res.reason || st.reason || "") };
-    try { await guardLog(env, "src_f1_tick", "f1 " + season + "/r" + round + " via=" + summary.via + " results=" + summary.results + " standings=" + summary.standings + (summary.standingsCached ? " cached" : "") + (summary.reason ? " reason=" + summary.reason : ""), ["src", "f1"]); } catch {}
+    const summary = { ok: !!(res.ok || st.ok), season, round, via: res.via || "none", results: Array.isArray(res.results) ? res.results.length : 0, standings: Array.isArray(st.standings) ? st.standings.length : 0, standingsCached: !!st.cached, standingsStale: !!st.stale, standingsVia: st.via || "", reason: res.ok ? "" : (res.reason || st.reason || "") };
+    try { await guardLog(env, "src_f1_tick", "f1 " + season + "/r" + round + " via=" + summary.via + " results=" + summary.results + " standings=" + summary.standings + (summary.standingsCached ? " cached" : "") + (summary.standingsStale ? " stale" : "") + (summary.reason ? " reason=" + summary.reason : ""), ["src", "f1"]); } catch {}
     return summary;
   } catch { return { ok: false, season: String((o && o.season) || ""), round: String((o && o.round) || ""), via: "none", results: 0, standings: 0, standingsCached: false, standingsVia: "", reason: "tick_failed" }; }
 }
