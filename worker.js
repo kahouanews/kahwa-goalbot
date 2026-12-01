@@ -1632,7 +1632,8 @@ function verifyGoalDecide(det, sc, min, team, scorer) { // PURE decision on fetc
   // (actor 85' vs FotMob 86') is not a "later" goal — its pre-goal score [1,1] is below
   // the claimed post-goal [2,1] and P1 fired on FotMob's own goal. Same ±1 tolerance
   // as C1: only a goal strictly later than min+1 can contradict.
-  for (const g of goals) { if (fmMin(g) > min + 1) { const p = pre(g); if (p[0] < hs || p[1] < as) return { v: "contradicted", why: "P1-arithmetic" }; } }
+  for (const g of goals) { if (fmMin(g) > min + 1) { if (g.homeScore == null || g.awayScore == null) continue; // 2026-12-01 g18-F01: a score-less later event's pre-scores default to 0s, so its "arithmetic" proves nothing (same guard as the stoppage-alias path above) — skip it, never contradict on it
+ const p = pre(g); if (p[0] < hs || p[1] < as) return { v: "contradicted", why: "P1-arithmetic" }; } }
   // 2026-11-24 (Al-Sadd Waad 22' skip + phantom Ronaldo 35' post): S1/S2 used to
   // CONTRADICT here — clock >= min+10 and no FotMob goal at min ±1 for the
   // claimed team. That is exactly what FotMob EVENT LAG looks like: the real
