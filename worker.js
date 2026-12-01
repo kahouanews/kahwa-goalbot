@@ -7915,14 +7915,16 @@ const tgLatinOk = (t) => TG_LATIN_L.has(String(t || "").toLowerCase());
 function tgH2(s) { let n = 0; for (const ch of String(s)) n += ch.codePointAt(0); return n % 2; }
 function tgIso(ms) { return new Date(ms == null ? Date.now() : ms).toISOString().replace(/\.\d{3}Z$/, "Z"); }
 function tgIndex(dic, nowMs) {
+  dic = dic && typeof dic === "object" ? dic : tgMinimal(); // g76: never throw on a malformed dict
   const now = tgIso(nowMs), idx = new Map(), official = {}, names = [], hot = dic.hot || {};
-  const add = (tag, cls, nms, det) => { const k = tgNorm(tag); if (!idx.has(k)) idx.set(k, [tag, cls]); for (const n of nms || []) { const kn = tgNorm(n); if (!idx.has(kn)) idx.set(kn, [tag, cls]); if (det(n)) names.push([kn, tag, cls]); } };
-  for (const c of Object.values(dic.comps || {})) { add(c.tag, "comp", c.names || [], () => true); if (c.official && tgLatinOk(c.official)) official[c.tag] = c.official; }
+  const add = (tag, cls, nms, det) => { const k = tgNorm(tag); if (!idx.has(k)) idx.set(k, [tag, cls]); for (const n of Array.isArray(nms) ? nms : []) { const kn = tgNorm(n); if (!idx.has(kn)) idx.set(kn, [tag, cls]); if (det(n)) names.push([kn, tag, cls]); } };
+  for (const c of Object.values(dic.comps || {})) { if (!c || typeof c !== "object") continue; add(c.tag, "comp", c.names || [], () => true); if (c.official && tgLatinOk(c.official)) official[c.tag] = c.official; }
   for (const [tag, e] of Object.entries(dic.entities || {})) {
+    if (!e || typeof e !== "object") continue;
     const typ = e.type || "club", cls = typ === "label" ? "label" : typ === "event" ? "event" : typ;
     add(tag, cls, e.names || [], (n) => { if (e.detect === false) return false; if (typ === "player" || typ === "auto") return ((hot[tag] || {}).until || "") > now; if (typ === "label") return false; return !!e.detect || tgNorm(n).split("_").length >= 2; });
   }
-  for (const ev of dic.events || []) if ((ev.until || "") > now) add(ev.tag, "event", ev.names || [], () => true);
+  for (const ev of Array.isArray(dic.events) ? dic.events : []) { if (!ev || typeof ev !== "object") continue; if ((ev.until || "") > now) add(ev.tag, "event", ev.names || [], () => true); }
   names.sort((a, b) => b[0].length - a[0].length);
   return { idx, official, names };
 }
@@ -7951,8 +7953,8 @@ function tgChoose(body, tags, kind = "post", dic = TAGS_DIC || tgMinimal(), last
   const caps = { ...TG_CAPS }; for (const [k, v] of Object.entries(dic.caps || {})) if (k in TG_CAPS) caps[k] = Math.min(v, TG_CAPS[k]);
   const cap = kind in caps ? caps[kind] : caps.post; if (cap <= 0) return [];
   const { idx, official, names } = tgIndex(dic, nowMs);
-  const drop = new Set([...TG_DROP, ...(dic.drop || [])].map(tgNorm)); drop.add(tgNorm(TG_BRAND));
-  let generic = (dic.generic || TG_GENERIC).filter((g) => TG_GENERIC.includes(g)); if (!generic.length) generic = [...TG_GENERIC];
+  const drop = new Set([...TG_DROP, ...(Array.isArray(dic.drop) ? dic.drop : [])].map(tgNorm)); drop.add(tgNorm(TG_BRAND));
+  let generic = (Array.isArray(dic.generic) ? dic.generic : TG_GENERIC).filter((g) => TG_GENERIC.includes(g)); if (!generic.length) generic = [...TG_GENERIC];
   const genKeys = new Set(TG_GENERIC.map(tgNorm)), spec = [], seen = new Set();
   for (let t of tags || []) {
     t = String(t).trim().replace(/_+$/, ""); if (t.length < 2 || !t.startsWith("#")) continue;
@@ -8003,18 +8005,24 @@ function tgTagOk(t) {
   if (!/[\u0600-\u06FF]/.test(t) || /[^\u0621-\u064A\u0660-\u0669\u0670_0-9#]/.test(t)) return false;
   return !TG_BANNED.test(t);
 }
-function tgAllTags(d) { return [...Object.values(d.comps || {}).map((c) => c.tag), ...Object.keys(d.entities || {}), ...(d.events || []).map((e) => e.tag)]; }
+function tgAllTags(d) { return [...Object.values(d.comps || {}).map((c) => c && c.tag), ...Object.keys(d.entities || {}), ...(Array.isArray(d.events) ? d.events : []).map((e) => e && e.tag)]; }
 function tagsValidate(d, prev, nowMs, maxChanges = 25) {
   const e = [];
   if (!d || typeof d !== "object" || d.schema !== TG_SCHEMA) return ["schema"];
   if (JSON.stringify(d).length > 120000) e.push("too big");
-  for (const [k, v] of Object.entries(d.caps || {})) if (!(k in TG_CAPS) || !Number.isInteger(v) || v > TG_CAPS[k] || v < 0) e.push("caps " + k);
-  for (const g of d.generic || []) if (!TG_GENERIC.includes(g)) e.push("generic " + g);
+  if (d.caps !== undefined && (typeof d.caps !== "object" || d.caps === null)) e.push("caps");
+  for (const [k, v] of Object.entries(typeof d.caps === "object" && d.caps !== null ? d.caps : {})) if (!(k in TG_CAPS) || !Number.isInteger(v) || v > TG_CAPS[k] || v < 0) e.push("caps " + k);
+  if (d.generic !== undefined && !Array.isArray(d.generic)) e.push("generic");
+  for (const g of Array.isArray(d.generic) ? d.generic : []) if (!TG_GENERIC.includes(g)) e.push("generic " + g);
+  if (d.drop !== undefined && !Array.isArray(d.drop)) e.push("drop");
   const nameOk = (n) => typeof n === "string" && /[\u0600-\u06FF]/.test(n) && !/[A-Za-z]/.test(n) && !TG_BANNED.test(n);
-  for (const [cid, c] of Object.entries(d.comps || {})) { if (c.official && !tgLatinOk(c.official)) e.push("official " + c.official); for (const n of c.names || []) if (!nameOk(n)) e.push(`name ${cid}`); }
-  for (const [t, x] of Object.entries(d.entities || {})) { if (!["club", "nat", "player", "auto", "event", "label"].includes(x.type)) e.push("type " + t); for (const n of x.names || []) if (!nameOk(n)) e.push("name " + t); }
+  if (d.comps !== undefined && (typeof d.comps !== "object" || d.comps === null || Array.isArray(d.comps))) e.push("comps");
+  for (const [cid, c] of Object.entries(typeof d.comps === "object" && d.comps !== null && !Array.isArray(d.comps) ? d.comps : {})) { if (!c || typeof c !== "object") { e.push("comp " + cid); continue; } if (c.official && !tgLatinOk(c.official)) e.push("official " + c.official); if (c.names !== undefined && !Array.isArray(c.names)) e.push(`name ${cid}`); for (const n of Array.isArray(c.names) ? c.names : []) if (!nameOk(n)) e.push(`name ${cid}`); }
+  if (d.entities !== undefined && (typeof d.entities !== "object" || d.entities === null || Array.isArray(d.entities))) e.push("entities");
+  for (const [t, x] of Object.entries(typeof d.entities === "object" && d.entities !== null && !Array.isArray(d.entities) ? d.entities : {})) { if (!x || typeof x !== "object") { e.push("type " + t); continue; } if (!["club", "nat", "player", "auto", "event", "label"].includes(x.type)) e.push("type " + t); if (x.names !== undefined && !Array.isArray(x.names)) e.push("name " + t); for (const n of Array.isArray(x.names) ? x.names : []) if (!nameOk(n)) e.push("name " + t); }
   const lim = tgIso((nowMs || Date.now()) + 8 * 86400e3);
-  for (const ev of d.events || []) { if (typeof ev.until !== "string" || ev.until > lim) e.push("event until " + ev.tag); if (!TG_EVENT_WORDS.some((w) => tgNorm(ev.tag || "").includes(tgNorm(w)))) e.push("event word " + ev.tag); }
+  if (d.events !== undefined && !Array.isArray(d.events)) e.push("events");
+  for (const ev of Array.isArray(d.events) ? d.events : []) { if (!ev || typeof ev !== "object") { e.push("event"); continue; } if (typeof ev.until !== "string" || ev.until > lim) e.push("event until " + ev.tag); if (!TG_EVENT_WORDS.some((w) => tgNorm(ev.tag || "").includes(tgNorm(w)))) e.push("event word " + ev.tag); }
   const all = tgAllTags(d);
   for (const t of all) if (!tgTagOk(t) || tgIsLatin(t)) e.push("bad tag " + t);
   const keys = all.filter((t) => typeof t === "string").map(tgNorm), dup = keys.filter((k, i) => keys.indexOf(k) !== i);
