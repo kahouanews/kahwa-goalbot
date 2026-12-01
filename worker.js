@@ -6104,8 +6104,7 @@ async function run__0(env, dry = false) {
       }
       }
       CAP_TIER = top && kind === "ft" ? "A" : top && kind === "ko" ? "B" : "C";
-      let capRes = null; if (!dry && !(capRes = await dayCap(env, top && (kind === "ft" || kind === "ko")))) { CAP_TIER = ""; blockedAny = true; continue; } // 2026-11-17 v78: cap-blocked = retryable, do not swallow
-      CAP_TIER = "";
+      let capRes = null; try { if (!dry && !(capRes = await dayCap(env, top && (kind === "ft" || kind === "ko")))) { blockedAny = true; continue; } } finally { CAP_TIER = ""; } // 2026-11-17 v78: cap-blocked = retryable, do not swallow — 2026-12-01 (wg45-F02 port from kahwa-worker #105): try/finally so a dayCap throw (KV down) still resets CAP_TIER instead of leaking it into the next item's cap check
       let image = `${env.SELF_URL || "https://kahwa-goalbot.monobb558.workers.dev"}/img/${kind}.jpg`;
       if (truthOutage) { image = ""; if (!dry) { try { await guardLog(env, "truth_outage", ar, [actor, kind]); } catch {} } } // 2026-11-26 (radical fix, PR B): the outage fail-open posts TEXT-ONLY (no card) — the audit (PR D) re-checks it
       else if (card) { for (const k of ["home", "away", "sub", "hsc", "asc"]) if (card[k]) card[k] = (await resolve(card[k], env)).replace(/^#/, ""); if (!dry || env.CREST_DRY === "true") await cardCrests(env, card, actor);
@@ -11002,8 +11001,7 @@ async function mcPublish(env, ar, kind, top, ev, claimKey, dry, cardObj, score =
   } catch (e) { image = ""; try { await guardLog(env, "card_build_throw", ar, ["mustcover", kind, String(e && e.message || e).slice(0, 80)]); } catch {} } // 2026-11-25: a card-build throw must never keep the corrupt /img/*.jpg default — text-only + loud log instead
   if (dry) return true;
   CAP_TIER = top && kind === "ft" ? "A" : top && kind === "ko" ? "B" : "C";
-  const capRes = await dayCap(env, top && (kind === "ft" || kind === "ko")); if (!capRes) { CAP_TIER = ""; return false; }
-  CAP_TIER = "";
+  let capRes; try { capRes = await dayCap(env, top && (kind === "ft" || kind === "ko")); } finally { CAP_TIER = ""; } if (!capRes) return false; // 2026-12-01 (wg45-F02 port, goalbot-only same-class site): try/finally so a dayCap throw still resets CAP_TIER
   let claimed = false;
   try { claimed = await claimOnce(env, claimKey, 30 * 60, "mustcover"); } catch { claimed = false; } // v89: TTL 6h -> 30 min (orphaned claims self-heal; see ev: claim)
   if (!claimed) { await capUndo(env, capRes && capRes.dayKey); return false; } // another isolate claimed it
@@ -11654,8 +11652,7 @@ async function lineupRun__0(env, dry = false) {
       // 2026-11-28 (cards radical fix #7): TRANSIENT card failure -> HOLD, don't post text-only yet. A budget/chain/validate failure is retryable (fresh budget + fresh fetches next tick); posting text-only now would seal lu: and lose the card forever (the Zamalek 28 Nov failure: the card failed at build, the text post sealed lu:, no retry ever happened). Hold only while a retry tick is GUARANTEED to exist: lineup slots run at mU%15==0 and ==5 (gaps 5/10 min) and the window closes at mins < -5, so mins >= 5 guarantees the next slot lands inside the window. Below that, degrade to text-only NOW (today's behaviour) — holding there could lose the post entirely if the next slot falls outside the window. mins is recomputed fresh here: the loop-head value is stale by several awaits and the boundary matters. Deterministic stages (validate_empty after the PR #5 crestless retry, hedged_template) degrade immediately — retrying them next tick would fail identically. With luRes null, send2Ok is false, so the postStory / lu: seal / luh: delete below are all skipped automatically and mcWrite records luPosted false + luFailWhy.
       const minsHold = (Date.parse(e.date) - Date.now()) / 60000;
       const luHold = !dry && !luImage && luFailWhy && ["chain_fail", "budget", "validate_fail"].includes(luFailWhy) && minsHold >= 5;
-      const luRes = luHold ? null : await send2(env, "lineup", msg, dry, out, luImage); // 2026-11-27 (N-P0-4): judge by send2's delivery outcome, never by out.length growth — out is a diagnostic log; a "budget" (or Make/provider) failure must not seal lu: or promise coverage
-      CAP_EXEMPT = false; CAP_TIER = "";
+      let luRes = null; try { luRes = luHold ? null : await send2(env, "lineup", msg, dry, out, luImage); } finally { CAP_EXEMPT = false; CAP_TIER = ""; } // 2026-11-27 (N-P0-4): judge by send2's delivery outcome, never by out.length growth — out is a diagnostic log; a "budget" (or Make/provider) failure must not seal lu: or promise coverage — 2026-12-01 (wg45-F02 port, goalbot-only same-class site): try/finally so a send2/dayCap throw still resets CAP_EXEMPT + CAP_TIER
       // 2026-11-27 (P2-27, goalbot deep audit): the luk: write is DELETED — it wrote a marker no reader ever consumed (no luKey read anywhere; grep: only this write, the def, and the export), and its comment ("-> its kickoff card is skipped") described a skip that never existed. The KO card posting after a lineup is the observed live behaviour (owner order 2026-11-14: "kickoff posts EVEN when the lineup card is already out"), and no Momo decision to skip the KO card after a lineup exists in the audit record — wiring a skip would newly SUPPRESS posts. luKey itself stays (key-builder + export; removing it churns the export list and the KVB_CRIT regex).
       if (!dry && topLu && send2Ok(luRes) && env.ENABLED2 === "true" && luImage) { try { await postStory(env, { kind: "lineup", big: true, until: Date.parse(e.date) + 10 * 60000 }, msg.split("\n")[0], (out[out.length - 1] || {}).image || luImage); } catch {} } // N-P1-8: pre-existing fix made mandatory — out[out.length-1].image assumed the last out entry is send2's, but the lineup_fm_pass entry now lands in out BEFORE send2, so a send2 that pushes nothing would read our own diagnostic entry and pass undefined
       if (!dry && send2Ok(luRes)) await env.STATE.put("lu:" + e.id, "1", { expirationTtl: 172800 }); // 2026-11-16: only mark done when the post actually went out — a failed send2 must not block the retry (Greece-Serbia + Switzerland-Scotland lineups)
@@ -13581,8 +13578,10 @@ async function cxPrep(env, now = Date.now()) {
 //   (cup round albums, spotlight card) and internally (league after-round album = table v2 + scorers).
 // - After a league round: table v2 + top scorers = ONE album (ROUND_ALBUM=true). 00:30-10:30 Algiers -> held to 10:30 (was 09:40 until 2026-10-28, best-times).
 // - TOP kickoff card used to be dropped when that match's lineup card was published (KO_MERGE=true) — REMOVED 2026-11-14 by owner order: kickoff posts even after the lineup card.
-// - Daily feed cap tiers (FB_CAP=50): A never dropped (TOP FT) · R reserved (videos, albums, spotlight) < 50 · B (TOP kickoff/lineup,
-//   cup cards) < 33 · C (others) < 30 · D (second-tier lineups) < 30, and < 27 before 21:00 Algiers.
+// - Daily feed cap tiers (limits scale with FB_CAP, default 35; DAILY_CAP default 30): A never dropped (TOP FT) · R reserved (videos,
+//   albums, spotlight) < FB_CAP · B (TOP kickoff/lineup, cup cards) < FB_CAP - 2 · C (others) < DAILY_CAP · D (second-tier lineups)
+//   < DAILY_CAP, and < DAILY_CAP - 3 before 21:00 Algiers. (Was "FB_CAP=50 / R < 50 / B < 33": those three numbers are jointly
+//   unsatisfiable — with the default FB_CAP=35, R < 35 and B < 33; the old comment mixed the two settings.)
 // Switches (meta vars): ROUND_ALBUM, KO_MERGE, CAL_ALBUM (the /album endpoint), CAP_TIERS. Each "false" = previous behaviour.
 let CAP_TIER = "";
 const dzHM = (ms = Date.now()) => { const d = new Date(ms + 3600000); return d.getUTCHours() * 60 + d.getUTCMinutes(); }; // Algiers minutes of day (UTC+1, no DST)
@@ -13612,7 +13611,7 @@ async function publishAlbum(env, o) { // o: {key, images[], message, story?, sto
   if (env.ENABLED === "false") return { via: "disabled", key: ak, n: images.length, message: msg }; // B1-Q1 (2026-11-30): publishes directly via bufferPost/makeAccept with no ENABLED check — this also covers the manual /album route (x-kahwa-key), which checks ENABLED2 only. After the dry check (previews unaffected) and before claimOnce (no 30d claim consumed). Explicit-false per the pinned G6 contract.
   if (!(await claimOnce(env, ak, 30 * 86400, "pending:" + Date.now()))) return { via: "dup", key: ak };
   CAP_TIER = o.tier || "R";
-  const capOk = await dayCap(env, false); CAP_TIER = "";
+  let capOk; try { capOk = await dayCap(env, false); } finally { CAP_TIER = ""; } // 2026-12-01 (wg45-F02 port from kahwa-worker #105, verbatim): try/finally so a dayCap throw still resets CAP_TIER (the alb: claim stays held on throw — same scope as the worker fix)
   if (!capOk) { await unclaim(env, ak); return { via: "cap" }; }
   let via = "", provider = "";
   const bp = await bufferPost(env, msg, images.length === 1 ? images[0] : images);
