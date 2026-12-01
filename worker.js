@@ -11392,7 +11392,7 @@ async function coachOf(env, team) {
   // team string, so "Borussia Dortmund" and "Dortmund" were separate entries, and a poisoned value had no
   // way out short of a kc_del + raw-KV delete (the wrapped STATE.delete only tombstones the DO copy).
   // The rekey orphans every poisoned coach2: entry at once. Cached values are re-validated on read.
-  const k = "coach3:" + teamKey(team).k; const c = await env.STATE.get(k); if (c !== null) return badCoachName(c) ? "" : c;
+  const k = "coach3:" + teamKey(team).k; let c = null; try { c = await env.STATE.get(k); } catch {} if (c !== null) return badCoachName(c) ? "" : c; // 2026-11-30 (g113 F1): a KV throw is a cache miss, not a fatal error — the old unguarded get killed the whole lineup tick
   let name = "";
   let failed = false;
   try {
@@ -11427,7 +11427,7 @@ async function coachOf(env, team) {
   if (name.length > 40 || /[{}|=]/.test(name)) name = "";
   // F-WAVE chunk05 P1-11: a failed lookup (transient Wikipedia failure) is NOT cached — the old 6h empty-string cache poisoned the whole lineup window. Skip the put entirely on failure so the next call retries; a successful lookup with no coach still caches "" as before.
   if (failed) return name;
-  await env.STATE.put(k, name, { expirationTtl: name ? 86400 : 21600 }); // 2026-11-30 (B3-Q2c): 3 days -> 24h. A sacking is a same-day event and the old TTL guaranteed up to 3 days of a known-wrong coach (Al Ahly: Ammouta sacked, Komsan appointed 25 Nov). The 6h empty TTL and the "never cache a failed lookup" rule (chunk05 P1-11) are unchanged.
+  try { await env.STATE.put(k, name, { expirationTtl: name ? 86400 : 21600 }); } catch {} // 2026-11-30 (B3-Q2c): 3 days -> 24h. A sacking is a same-day event and the old TTL guaranteed up to 3 days of a known-wrong coach (Al Ahly: Ammouta sacked, Komsan appointed 25 Nov). The 6h empty TTL and the "never cache a failed lookup" rule (chunk05 P1-11) are unchanged. // 2026-11-30 (g113 F1): a failed cache write must not throw — the looked-up name is already in hand; the next call re-resolves
   return name;
 }
 // 2026-11-23 (sports audit, River–Lanús lineup): FotMob's coach field
@@ -11598,7 +11598,7 @@ async function lineupRun__0(env, dry = false) {
       // Live bust (Fable, corrected form): a dict-known final coach is written to coach3: on teamKey, so a
       // poisoned entry survives at most until the next lineup for that team.
       for (const r of ro) { r.xi.sort((a, b) => (POSRANK[a.pos] ?? 9) - (POSRANK[b.pos] ?? 9) || (a.j || 99) - (b.j || 99)); if (!r.coach || badCoachName(r.coach)) r.coach = await coachOf(env, r.team); else if (!playerLookup(r.coach)) { const wk = await coachOf(env, r.team); if (wk && !badCoachName(wk) && playerKey(wk) !== playerKey(r.coach)) { if (!dry) { try { await guardLog(env, "coach_src_mismatch", `${r.team} :: fm="${r.coach}" wiki="${wk}"`, ["lineup"]); } catch {} } if (playerLookup(wk)) r.coach = wk; else r.coach = ""; } } if (badCoachName(r.coach)) r.coach = ""; const ovC = coachOverrideFor(r.team); if (ovC) r.coach = ovC; if (r.coach && playerLookup(r.coach) && env) { try { await env.STATE.put("coach3:" + teamKey(r.team).k, r.coach, { expirationTtl: 86400 }); } catch {} } } // 2026-11-29 audit E6/U1: audit-verified coach override beats a stale Wikipedia/FotMob coach (ASKO→Seydou Zerbo, Wiliete→Beto Bianchi)
-      const side = (r, ic) => `${ic} ${tr(r.team)}${r.f ? ` (${r.f})` : ""}:\n${r.xi.map((p) => `${p.j}. ${pl(bareNameOverride(r.team, p.j) || p.n, r.team)}`).join("، ")}${r.coach ? `\n🎽 المدرب: ${plc(r.coach, r.team)}` : ""}`; // 2026-11-30 (B3): coach via plc() (kind "C", never transliterated); XI names via the team+shirt pin (hunk 10, G-B3-5)
+      const side = (r, ic) => `${ic} ${tr(r.team)}${r.f ? ` (${r.f})` : ""}:\n${r.xi.map((p) => `${p.j || 99}. ${pl(bareNameOverride(r.team, p.j) || p.n, r.team)}`).join("، ")}${r.coach ? `\n🎽 المدرب: ${plc(r.coach, r.team)}` : ""}`; // 2026-11-30 (B3): coach via plc() (kind "C", never transliterated); XI names via the team+shirt pin (hunk 10, G-B3-5) // 2026-11-30 (g113 F3): jersey-less starter renders "99.", never a literal "undefined."
       const refLine = await refereeLine(env, ro[0].team, ro[1].team, ymd(new Date(e.date))); // owner 2026-11-15: referee on the lineup caption (FotMob)
       const luTitle = hedged ? "📋 التشكيلة المتوقعة" : "📋 التشكيلة الرسمية";
       const luNote = hedged ? "\n⚠️ تشكيلة متوقعة — لم يصدر الإعلان الرسمي بعد" : "";
@@ -11608,7 +11608,7 @@ async function lineupRun__0(env, dry = false) {
       // the tail is only the league + team + brand tags). The title +
       // disclaimer above are the signals that actually reach the post.
       const msg = (await resolveCheap(`${luTitle} | ${tr(ro[0].team)} × ${tr(ro[1].team)}\n🏆 ${L.ar}${luNote}\n\n${side(ro[0], "🔵")}\n\n${side(ro[1], "⚪")}${refLine ? `\n\n${refLine}` : ""}\n\n${times3(e.date)}\n\n#[[${tr(ro[0].team)}]] #[[${tr(ro[1].team)}]] #[[${L.ar}]] ${TAIL}`, env)).replace(/\n🎽 المدرب: *(?=\n|$)/g, ""); // 2026-11-30 (B3, kind "C"): an omitted coach resolves to "" — strip the dangling "🎽 المدرب: " line instead of posting an empty label
-      const im = (await resolveCheap([tr(ro[0].team), tr(ro[1].team), ro[0].xi.map((p) => `${p.j}. ${pl(bareNameOverride(ro[0].team, p.j) || p.n, ro[0].team)}`).join("\n"), ro[1].xi.map((p) => `${p.j}. ${pl(bareNameOverride(ro[1].team, p.j) || p.n, ro[1].team)}`).join("\n"), ro[0].coach ? plc(ro[0].coach, ro[0].team) : "-", ro[1].coach ? plc(ro[1].coach, ro[1].team) : "-"].join("\n@@\n"), env)).split("\n@@\n");
+      const im = (await resolveCheap([tr(ro[0].team), tr(ro[1].team), ro[0].xi.map((p) => `${p.j || 99}. ${pl(bareNameOverride(ro[0].team, p.j) || p.n, ro[0].team)}`).join("\n"), ro[1].xi.map((p) => `${p.j || 99}. ${pl(bareNameOverride(ro[1].team, p.j) || p.n, ro[1].team)}`).join("\n"), ro[0].coach ? plc(ro[0].coach, ro[0].team) : "-", ro[1].coach ? plc(ro[1].coach, ro[1].team) : "-"].join("\n@@\n"), env)).split("\n@@\n"); // 2026-11-30 (g113 F3): same 99 fallback as the caption — a jersey-less line would otherwise fail the luXi `^(\d+)\.` match AND print "undefined." on the legacy card
       // 2026-11-24 emerald swap: the lineup card is the 06-lineups emerald template (same post, new design); legacy base kahwa_lineup stays behind CARD_TEMPLATE=legacy
       let luImage = "";
       let luFailWhy = ""; // 2026-11-28 (cards radical fix #4): stage of the lineup-card failure (chain_fail / budget / validate_fail / validate_empty / hedged_template) — persisted in the mc record + lineup_skip so the next failure's sub-cause is captured, not guessed
@@ -11629,7 +11629,7 @@ async function lineupRun__0(env, dry = false) {
               const img2 = await firstGoodImage([url2], env);
               if (img2) { luImage = img2; luFailWhy = ""; await guardLog(env, "lineup_crestless_retry", msg, ["lineup", "ok"]); }
               else await guardLog(env, "lineup_crestless_retry", msg, ["lineup", "fail"]);
-            } catch (e2) { await guardLog(env, "lineup_crestless_retry", msg, ["lineup", isPreSendErr(e2) ? "budget" : "throw"]); }
+            } catch (e2) { luFailWhy = isPreSendErr(e2) ? "budget" : "chain_fail"; await guardLog(env, "lineup_crestless_retry", msg, ["lineup", isPreSendErr(e2) ? "budget" : "throw"]); } // 2026-11-30 (g113 F2): the retry failure reclassifies the stage — the only throwers here are emeraldLineupsUrl (chain, as the first-attempt catch labels it) and firstGoodImage (budget rethrow only), so a retry throw is NEVER a validate_empty; leaving it "validate_empty" skipped the #7 hold and lost the card on a transient failure
           }
         } catch (err) { await guardLog(env, "emerald_card_fail", msg, ["lineup", luFailWhy || "unknown", String(err && err.message || err).slice(0, 80)]); luImage = ""; } // loud fail: text-only post, never the legacy lineup card
       } else {
