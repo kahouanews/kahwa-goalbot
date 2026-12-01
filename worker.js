@@ -1141,10 +1141,10 @@ async function fmDetails(env, mid, fresh = false) { // 2026-11-20 RADICAL: per-i
   try {
     env = env || {};
     if (!env.__fmDetails) env.__fmDetails = new Map();
-    if (fresh) env.__fmDetails.delete(mid); // retry after a wait: drop the cached (stale) promise so the re-fetch is live
+    if (!env.__fmDetailsStatus) env.__fmDetailsStatus = new Map(); // F-WAVE P0-B (2026-11-27): last details-fetch HTTP status per match (0 = fetch threw); phantomAudit reads it to tell a 404 (genuinely absent) from an outage. A null det alone cannot tell them apart. g14-F02 (2026-12-01): initialised beside __fmDetails, not lazily inside the cache-miss branch, so the map exists even when fmDetails was never called in the invocation.
+    if (fresh) { env.__fmDetails.delete(mid); env.__fmDetailsStatus.delete(mid); } // g14-F02: retry after a wait — drop the cached (stale) promise AND its status, so a concurrent reader can never pair the fresh null det with the stale status (e.g. old 200 vs a re-fetch that 404s / fails).
     if (!env.__fmDetails.has(mid)) {
       runCtx(env).subN++; // P2-35: one live FotMob fetch per distinct match per invocation (memo hits cost nothing)
-      if (!env.__fmDetailsStatus) env.__fmDetailsStatus = new Map(); // F-WAVE P0-B (2026-11-27): last details-fetch HTTP status per match (0 = fetch threw); phantomAudit reads it to tell a 404 (genuinely absent) from an outage. A null det alone cannot tell them apart.
       env.__fmDetails.set(mid, (async () => { try { const r = await fetch(`https://www.fotmob.com/api/data/matchDetails?matchId=${mid}`, FMUA); try { env.__fmDetailsStatus.set(mid, r.status); } catch {} if (!r.ok) return null; return await r.json(); } catch { try { env.__fmDetailsStatus.set(mid, 0); } catch {} return null; } })());
     }
     return await env.__fmDetails.get(mid);
