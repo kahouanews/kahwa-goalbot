@@ -3127,14 +3127,14 @@ const CARD_COMP_F = 0.9; // 2026-11-21 item 56a (§9 comp-line fix, Momo's order
 // national teams. 2026-11-20 (universal crests): TheSportsDB is DELETED (owner order — no publication licence). A crest is used only when
 // exactly one team of the source matches (normalized name or same dictionary Arabic name); both teams must have one, else the card stays
 // text-only and the miss is logged in /?review=1 (kind C). ESPN lists cached 7 days in the state store (crestl:<src>); FotMob ids are
-// seeded (FM_BADGE_SEED, 84 clubs) + harvested from day bundles into KV (fmid:<teamKey>, 30 d).
+// seeded (FM_BADGE_SEED, 90 clubs) + harvested from day bundles into KV (fmid:<teamKey>, 30 d).
 const CREST_LG = { "epl.goalbot.dev": ["eng.1", "eng.2"], "laliga.goalbot.dev": ["esp.1", "esp.2"], "seriea.goalbot.dev": ["ita.1", "ita.2"], "bundesliga.goalbot.dev": ["ger.1", "ger.2"], "ligue1.goalbot.dev": ["fra.1", "fra.2"], // 2nd divisions 2026-11-14: cup matches bring 2nd-tier clubs (Clermont Foot, Ligue 2 — crest-miss 2026-11-14)
   "ucl.goalbot.dev": ["uefa.champions", "uefa.europa", "uefa.europa.conf"], "caf.goalbot.dev": ["caf.champions", "caf.confed"], "brasil.goalbot.dev": ["bra.1"] };
 const CREST_ALL = ["uefa.champions", "eng.1", "esp.1", "ita.1", "ger.1", "fra.1", "uefa.europa", "arg.1", "bra.1", "caf.champions", "caf.confed", "afc.champions", "uefa.europa.conf"]; // 2026-11-26 (pre-flight): uefa.europa.conf added — crest prefetch ONLY for UECL (this list feeds crest arms, never kickoffTick/lineupRun, which iterate ESPN_LG — the old comment's claim of a kickoffTick arm was wrong; the real arm is the 2026-11-27 P1-3 ESPN_LG entry). koGatePass still "small" for every UECL pairing (test §7), so no new posts from crests alone // 2026-11-24: afc.champions added (AFC CL Elite) // 2026-11-20 (universal crests): bra.1 + CAF added — ESPN works for them (probed 200) but the old slice(0,2) never reached them
-// FotMob badge seed map — 84 clubs (Algeria Ligue 1, Saudi Pro League, Brazil Serie A, Argentina Liga Profesional)
-// Harvested 2026-11-20 from FotMob day bundles (17 days) + the Algeria league table.
+// FotMob badge seed map — 90 clubs (Algeria Ligue 1, Saudi Pro League, Brazil Serie A, Argentina Liga Profesional, UEFA Champions League, Spain, CAF)
+// Harvested 2026-11-20 from FotMob day bundles (17 days) + the Algeria league table; hand additions since: Sabah (25 Nov, UCL), 4 CAF clubs (28 Nov: Wiliete, Maghreb Fès, RS Berkane, Colombe), Deportivo A Coruña (29 Nov, Spain).
 // Keys are teamKey() output; values are FotMob team ids for https://images.fotmob.com/image_resources/logo/teamlogo/{id}.png
-// Collision rule: one teamKey maps to one id — a collision across the 4 leagues is reported below and the FIRST id wins.
+// Collision rule: one teamKey maps to one id — a collision across the leagues is reported below and the FIRST id wins. The map is hand-edited now, so a duplicate literal key would silently take the LAST value (JS literal semantics) — test-fix-everything-g10-g31-F01 guards the live map (unique literal keys + unique ids).
 const FM_BADGE_SEED = {
   // Saudi Pro League
   "abha": 150414, // Abha
