@@ -8,17 +8,21 @@
   "tail_consumers": [],
   "logpush": false,
   "annotations": {
-   "workers/triggered_by": "version_upload"
+   "workers/triggered_by": "upload"
   },
   "bindings": [
    {
+    "name": "API_FOOTBALL_KEY",
+    "type": "secret_text"
+   },
+   {
     "name": "AP_OVERFLOW",
-    "text": "false",
+    "text": "true",
     "type": "plain_text"
    },
    {
     "name": "AP_WEBHOOK",
-    "text": "https://cloud.activepieces.com/api/v1/webhooks/ykuVqQRUO10wye1zEZxHw",
+    "text": "https://cloud.activepieces.com/api/v1/webhooks/7oxZN8zM9XynmeiL3A9ux",
     "type": "plain_text"
    },
    {
@@ -33,7 +37,7 @@
    },
    {
     "name": "BUFFER_CHANNEL",
-    "text": "6adf24302f1f5ed648d6e3a0",
+    "text": "6b083dab8541f09ecbb01000",
     "type": "plain_text"
    },
    {
@@ -52,8 +56,7 @@
    },
    {
     "name": "BULLETIN_TOKEN",
-    "text": "fa5e45fa2bdf63f43e151446a0c6dedf80cb2b071e742013582de4afdcbc2e22",
-    "type": "plain_text"
+    "type": "secret_text"
    },
    {
     "name": "CAL_ALBUM",
@@ -76,13 +79,24 @@
     "type": "plain_text"
    },
    {
-    "name": "DAILY_CAP",
-    "text": "45",
+    "name": "D1_PRIMARY",
+    "text": "true",
     "type": "plain_text"
    },
    {
+    "name": "DAILY_CAP",
+    "text": "200",
+    "type": "plain_text"
+   },
+   {
+    "database_id": "ea31a991-fb9f-4f88-bb3f-829b8488d0fe",
+    "id": "ea31a991-fb9f-4f88-bb3f-829b8488d0fe",
+    "name": "DB",
+    "type": "d1"
+   },
+   {
     "name": "ENABLED",
-    "text": "true",
+    "text": "false",
     "type": "plain_text"
    },
    {
@@ -91,19 +105,29 @@
     "type": "plain_text"
    },
    {
+    "name": "ENDROUND_RENDER_KEY",
+    "type": "secret_text"
+   },
+   {
     "name": "FAILOVER_SHADOW",
-    "text": "true",
+    "text": "false",
     "type": "plain_text"
    },
    {
     "name": "FB_CAP",
-    "text": "50",
+    "text": "120",
     "type": "plain_text"
    },
    {
     "name": "FEED_PLAN",
     "text": "shadow",
     "type": "plain_text"
+   },
+   {
+    "environment": "production",
+    "name": "FEED_SELF",
+    "service": "kahwa-goalbot",
+    "type": "service"
    },
    {
     "name": "FIXTURES_CARD",
@@ -141,22 +165,22 @@
    },
    {
     "name": "MAKE_VIDEO",
-    "text": "https://hook.eu1.make.com/x5jwgnsq6w4qa6s9g386lwwfz7vfbwl3",
+    "text": "https://hook.eu1.make.com/cxftmmazgodk7cxne9485jw7bj5rc945",
     "type": "plain_text"
    },
    {
     "name": "MAKE_WEBHOOK",
-    "text": "https://hook.eu1.make.com/x5jwgnsq6w4qa6s9g386lwwfz7vfbwl3",
+    "text": "https://hook.eu1.make.com/cxftmmazgodk7cxne9485jw7bj5rc945",
     "type": "plain_text"
    },
    {
     "name": "MAKE_WEBHOOK2",
-    "text": "https://hook.eu1.make.com/x5jwgnsq6w4qa6s9g386lwwfz7vfbwl3",
+    "text": "https://hook.eu1.make.com/cxftmmazgodk7cxne9485jw7bj5rc945",
     "type": "plain_text"
    },
    {
     "name": "MAKE_WEBHOOK3",
-    "text": "https://hook.eu1.make.com/x5jwgnsq6w4qa6s9g386lwwfz7vfbwl3",
+    "text": "https://hook.eu1.make.com/cxftmmazgodk7cxne9485jw7bj5rc945",
     "type": "plain_text"
    },
    {
@@ -240,8 +264,7 @@
    },
    {
     "name": "VOICE_TOKEN",
-    "text": "KxfUYM2mPMyzu606Tm_JkvG4s6Mdf17Je88d3RXX3zbKDt6lGLJY2wK0Cu4GkUFB",
-    "type": "plain_text"
+    "type": "secret_text"
    },
    {
     "name": "WOOP_ACCOUNT",
