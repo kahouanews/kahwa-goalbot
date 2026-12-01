@@ -5230,15 +5230,15 @@ function toArabic(raw, actor = "", opts = {}) {
     // is not itself a scoreline; fail closed (skip the item) when the minute
     // or either line cannot be found.
     const mm = L[0].match(/(\d+(?:\+\d+)?)'/);
-    if (!mm) return null;
+    if (!mm) { badNameGuard("varx_unparsed", raw, actor); return null; } // 2026-12-01 (g47-F01): an unparseable VAR block used to vanish with zero trace — toArabic has no env, so the guard line goes through the module guard buffer (same channel as bad_name).
     while (L.length > 1 && !L[L.length - 1].trim()) L.pop(); // trailing newline
     const last = L[L.length - 1];
-    if (!last || /\d+\s*–\s*\d+/.test(last)) return null; // last line is itself a scoreline, not a league
+    if (!last || /\d+\s*–\s*\d+/.test(last)) { badNameGuard("varx_unparsed", raw, actor); return null; } // last line is itself a scoreline, not a league
     let scoreLine = null;
     for (let i = 1; i < L.length - 1; i++) {
-      if (parseScore(`VARX ${mm[1]}' — ${L[i]}. ${last}`.replace(/\s\((?!agg)[^)]*\)/g, ""))) { scoreLine = L[i]; break; }
+      if (parseScore(`VARX ${mm[1]}' — ${L[i]}. ${last}`.replace(/\s\((?!agg)[^)]*\)/g, ""))) { scoreLine = L[i]; } // 2026-12-01 (g47-F01): LAST parseable line wins, not the first — a reason line carrying a scoreline-shaped pair (e.g. "Handball — Smith 1–1 Jones") used to beat the real scoreline below it. No break: keep scanning.
     }
-    if (!scoreLine) return null;
+    if (!scoreLine) { badNameGuard("varx_unparsed", raw, actor); return null; }
     raw = `VARX ${mm[1]}' — ${scoreLine}. ${last}`;
   }
   const text = raw.split("\n")[0];
