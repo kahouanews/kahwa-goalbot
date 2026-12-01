@@ -5350,7 +5350,7 @@ function toArabic(raw, actor = "", opts = {}) {
     }
     return `${ftLine(sc)}\n\n${scoreLine(sc)}${tag}`;
   }
-  if (/^⏸️ HALFTIME/.test(text)) return `⏸️ نهاية الشوط الأول\n\n${scoreLine(sc)}\n${HT_RESUME_LINE}${tag}`; // owner 2026-11-14: halftime card (was dead code after GOALS_ONLY) // 2026-11-21 item 55: resume line inside the HT post — NO standalone 2nd-half KO post
+  if (/^⏸️ HALFTIME/.test(text)) return `⏸️ نهاية الشوط الأول\n\n${scoreLine(sc)}\n${HT_RESUME_LINE}${tag}`; // owner 2026-11-14: halftime card (live branch: before the GOALS_ONLY gate) // 2026-11-21 item 55: resume line inside the HT post — NO standalone 2nd-half KO post
   if (env_kickoff && /^⚽ KICKOFF/.test(text)) return `🔔 انطلاق المباراة: ${flagOf(sc.home)}${tr(sc.home)} ضد ${flagOf(sc.away)}${tr(sc.away)}${tag}`;
   if ((m = text.match(/^PENALTY MISSED!\s([\d+]+)'\s—\s(.+?)'s penalty is (?:missed|saved) for\s(.+?)(?<!\bSt)(?<!\b[A-Z][a-z]?)(?<!\b[A-Z](?:\.[A-Z])+)(?<!\b\d)\.\s/))) {
     if (isBadScorer(m[2])) return null; // 2026-11-20 "تبد": placeholder player — skip, the named post follows
@@ -5359,7 +5359,7 @@ function toArabic(raw, actor = "", opts = {}) {
     return `❌ ضربة جزاء ضائعة! ${pl(m[2], m[3])} يضيّع ركلة جزاء لـ${tr(m[3])} في الدقيقة ${m[1]}\n\n${scoreLine(sc)}${tag}`;
   }
   if (/^PENALTY MISSED!/.test(text)) { if ((m = text.match(/^PENALTY MISSED!\s([\d+]+)'/))) CARD.sub = `ضربة جزاء ضائعة في الدقيقة ${m[1]}`; return `❌ ضربة جزاء ضائعة!\n\n${scoreLine(sc)}${tag}`; } // 2026-11-21 (O-76: "ضربة جزاء ضائعة لمن؟"): the unnamed fallback set NO sub, so the card showed only the score. The named form above already sets player+team+minute; here the minute is all the text carries — it now renders instead of a bare card. The team is unknowable from this wording (the named rendering follows from the other path, same as the v81 nameless-red skip).
-  if ((m = text.match(/^🟥\s(?:Red Card|Second Yellow \(off\))\s((?:[\d+]+)(?:'\+\d+)?)'\s(?:—\s(.+?)\s)?\((.+?)\)/))) { // owner 2026-11-15: red card posts (was dead code after GOALS_ONLY). 2026-11-24 (Waad 45+2'): also accept ESPN-style 45'+2' — the old ([\d+]+)' missed it and the card fell through to GOALS_ONLY null with no trace
+  if ((m = text.match(/^🟥\s(?:Red Card|Second Yellow \(off\))\s((?:[\d+]+)(?:'\+\d+)?)'\s(?:—\s(.+?)\s)?\((.+?)\)/))) { // owner 2026-11-15: red card posts (live branch: before the GOALS_ONLY gate). 2026-11-24 (Waad 45+2'): also accept ESPN-style 45'+2' — the old ([\d+]+)' missed it and the card fell through to GOALS_ONLY null with no trace
     const rmin = m[1].replace("'", ""); // "45'+2" -> "45+2"; "51" unchanged
     if (!m[2]) return null; // 2026-11-17 v81 (Saudi red card posted twice: 50' nameless + 51' Lajami): a card with no player name is noise — the named rendering follows from the other path; skip it rather than posting "(Team)" with no name
     if (isBadScorer(m[2])) return null; // 2026-11-20 "تبد": placeholder player — skip, the named post follows
@@ -5369,12 +5369,6 @@ function toArabic(raw, actor = "", opts = {}) {
     return `🟥 بطاقة حمراء${m[2] ? " لـ" + pl(m[2], m[3]) : ""} (${tr(m[3])}) في الدقيقة ${rmin}\n\n${scoreLine(sc)}${tag}`;
   }
   if (GOALS_ONLY) return null;
-  if (/missed penalty|penalty missed|penalty saved/i.test(text)) {
-    return `❌ ضربة جزاء ضائعة!\n\n${scoreLine(sc)}${tag}`;
-  }
-  if (/^⏸️ HALFTIME/.test(text)) return `⏸️ نهاية الشوط الأول\n\n${scoreLine(sc)}\n${HT_RESUME_LINE}${tag}`; // 2026-11-21 item 55: same resume line (dead branch after GOALS_ONLY, kept in sync)
-  if (/^🏁 FULLTIME/.test(text)) return `${ftLine(sc)}\n\n${scoreLine(sc)}${tag}`;
-  if (env_kickoff && /^⚽ KICKOFF/.test(text)) return `🔔 انطلاق المباراة: ${flagOf(sc.home)}${tr(sc.home)} ضد ${flagOf(sc.away)}${tr(sc.away)}${tag}`;
   return null; // skip substitutions, yellow cards, lineups, ratings, 2nd half
 }
 
