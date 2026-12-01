@@ -3136,7 +3136,7 @@ async function espnStatsFor(env, sc, kind) {
     const get = (n) => { const s = arr.find((x) => x.name === n); return s ? s.displayValue : null; };
     const poss = parseFloat(get("possessionPct")), pass = parseFloat(get("passPct"));
     if (poss === null || isNaN(poss) || pass === null || isNaN(pass)) return null;
-    const num = (n) => { const v = get(n); return v === null ? null : String(Math.round(parseFloat(v))); };
+    const num = (n) => { const v = get(n); if (v === null) return null; const x = Math.round(parseFloat(v)); return isNaN(x) ? null : String(x); }; // 2026-12-01 (fix-everything g30-F01): a non-numeric displayValue ("-") used to leak as the literal string "NaN" onto the FT/HT stats card — same isNaN guard as espnProofStats.
     const shots = num("totalShots"), onT = num("shotsOnTarget"), passes = num("totalPasses"), corners = num("wonCorners");
     if ([shots, onT, passes, corners].some((v) => v === null)) return null;
     return { poss: String(Math.round(poss)), shots, onTarget: onT, passes, passPct: String(Math.round(pass * 100)), corners };
