@@ -13560,7 +13560,7 @@ async function cupsTick(env, o = {}) {
       if (r === "posted") break;
     }
     if (!out.some((x) => x.kind)) { // nothing posted: prepare crests for the coming matchdays (TheSportsDB, max 3 per tick)
-      for (const x of order.filter((y) => y.t === "g" && y.C.clubs)) { const S = await cxStandings(env, x.C); if (!S.err) await cxCrestPrep(env, S.groups.flatMap((g) => g.rows), 3); break; }
+      for (const x of order.filter((y) => y.t === "g" && y.C.clubs)) { const S = await cxStandings(env, x.C); if (S.err) continue; await cxCrestPrep(env, S.groups.flatMap((g) => g.rows), 3); break; }
     }
   } finally { if (!o.force) await env.STATE.delete("cxlock"); }
   return { ran: true, out };
@@ -13663,16 +13663,17 @@ async function albDrain(env, now = Date.now(), dry = false) { // at most one due
   const it = q[i];
   const saveQ = async () => { if (!dry) await env.STATE.put("albq", JSON.stringify(q), { expirationTtl: 3 * 86400 }); };
   if (now - (it.made || now) > 14 * 3600000) { q.splice(i, 1); await saveQ(); return { key: it.key, skip: "stale (>14h)" }; }
-  if (it.scorersLg && !it.images[1]) { const S = await scorersCapture(env, it.scorersLg); if (S) { it.images.push(S.image); it.message = it.message.replace("\n\n#", `\n${S.lead}\n\n#`); } }
+  let scorers = it.scorersLg ? (it.images[1] ? "ok" : "missing") : "none"; // wg46-F02: scorers diagnostic — "ok" when the card is attached, "missing" when the capture failed, "none" when no scorers leg
+  if (it.scorersLg && !it.images[1]) { const S = await scorersCapture(env, it.scorersLg); if (S) { it.images.push(S.image); it.message = it.message.replace("\n\n#", `\n${S.lead}\n\n#`); scorers = "ok"; } }
   const res = await publishAlbum(env, { key: it.key, images: it.images, message: it.message, story: it.story, storyKind: "table2", tier: "R", dry });
-  if (dry) return { key: it.key, ...res }; // dry: never mutate the queue
-  if (ALB_DELIVERED.has(res.via)) { q.splice(i, 1); await saveQ(); return { key: it.key, ...res }; }
-  if (ALB_PERMANENT.has(res.via)) { q.splice(i, 1); await saveQ(); await guardLog(env, "alb_drain_drop", res.via + " — album dropped, retry cannot pass", [it.key]).catch(() => null); return { key: it.key, ...res, dropped: "permanent:" + res.via }; }
+  if (dry) return { key: it.key, scorers, ...res }; // dry: never mutate the queue
+  if (ALB_DELIVERED.has(res.via)) { q.splice(i, 1); await saveQ(); return { key: it.key, scorers, ...res }; }
+  if (ALB_PERMANENT.has(res.via)) { q.splice(i, 1); await saveQ(); await guardLog(env, "alb_drain_drop", res.via + " — album dropped, retry cannot pass", [it.key]).catch(() => null); return { key: it.key, scorers, ...res, dropped: "permanent:" + res.via }; }
   const tries = (it.tries || 0) + 1;
-  if (tries >= ALB_MAX_TRIES) { q.splice(i, 1); await saveQ(); await guardLog(env, "alb_drain_gave_up", res.via + " tries=" + tries + " — album dropped after bounded retries", [it.key]).catch(() => null); return { key: it.key, ...res, dropped: "retries_exhausted" }; }
+  if (tries >= ALB_MAX_TRIES) { q.splice(i, 1); await saveQ(); await guardLog(env, "alb_drain_gave_up", res.via + " tries=" + tries + " — album dropped after bounded retries", [it.key]).catch(() => null); return { key: it.key, scorers, ...res, dropped: "retries_exhausted" }; }
   it.tries = tries; it.due = now + ALB_RETRY_MS * tries; it.lastErr = res.via;
   await saveQ();
-  return { key: it.key, ...res, retry: true, tries, nextDue: new Date(it.due).toISOString() };
+  return { key: it.key, scorers, ...res, retry: true, tries, nextDue: new Date(it.due).toISOString() };
 }
 let SC_CAPTURE = null;
 async function scorersCapture(env, lg) { // renders the scorers card without posting -> {image, lead, msg} | null
@@ -13722,7 +13723,7 @@ async function t2RoundAlbum(env, C, T, kind, dry, out, why, F, now) {
   const S = item.scorersLg ? await scorersCapture(env, C.lg) : null;
   if (S) { item.images.push(S.image); item.message = msg.replace("\n\n#", `\n${S.lead}\n\n#`); }
   const res = await publishAlbum(env, { key, images: item.images, message: item.message, story: R.story, storyKind: "table2", tier: "R" });
-  out.push({ lg: C.lg, kind: "round_album", why, images: item.images, message: item.message, ...res });
+  out.push({ lg: C.lg, kind: "round_album", why, images: item.images, message: item.message, scorers: S ? "ok" : (item.scorersLg ? "missing" : "none"), ...res });
   // P0-7 (2026-11-27): the caller seals the day ONLY when this returns true — a publishAlbum refusal (cap / fail / guard_block / banned / three_clock_missing / bad_images) must return false, or the seal fires on a post that never went out. "dup" counts as posted: the album was already claimed once, so the round is not lost.
   if (res.via === "chain" || res.via === "make_first_card" || res.via === "dry" || res.via === "dup") { await markHistSnap(); return true; }
   return false;
