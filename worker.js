@@ -1728,8 +1728,6 @@ async function verifyEspnGoal(env, sc, min, team, scorer) { // SECOND SOURCE (20
       && teamKey(d.team.displayName).k === teamKk); // 2026-11-27 (F-wave P0-D): scoringPlay === true — a missing field is NOT a goal
     // 2026-11-25 DEVIATION from IMPLEMENTATION-SPEC.md E3 (see IMPLEMENTATION.md): the alias MUST be checked BEFORE the hasMatch early-return, not after it. As specified, the alias was dead code: hasMatch computed goalMin("90'+4'") = 90 (goalMin truncates the "4'" part to 0 via +"4'" || 0), so a claim at the base minute 90 already confirmed C4-espn-minute-team and the alias after it could never fire — and B4 (ESPN "90'+4'" vs claim 90 -> C4-espn-stoppage-alias, mmin "90+4") could never pass. 2026-11-25 COORDINATOR FIX (E3b): hasMatch now strips ALL apostrophes (.replace(/'/g, "")) so it compares TRUE minutes — goalMin("90+4") = 94 — which also fixes the mirror case (claim at the true minute 94 vs ESPN "90'+4'" -> C4, B4b). With true-minute comparison the alias-first order is still required, now for the opposite reason: without it a claim at the base minute 90 would FAIL hasMatch (|94-90| = 4) and fall to U4 before ever reaching the alias. A plain "90'" event has over=0, so no alias; hasMatch still confirms C4 as before.
     const espnMinParts = (dv) => { const s = String(dv || "").replace(/'/g, ""); const m = s.match(/^(\d+)\+(\d+)$/); return m ? { base: +m[1], over: +m[2], str: s } : { base: goalMin(s), over: 0, str: s }; };
-    const aliasEv = det.find((d) => d && d.scoringPlay === true && d.clock && d.clock.displayValue && d.team && d.team.displayName
-      && teamKey(d.team.displayName).k === teamKk && (() => { const p = espnMinParts(d.clock.displayValue); return p.over > 0 && p.base === goalMin(min); })());
     // 2026-11-27 (audit E2): same as C1 — the matched ESPN goal's scorer rides along (mscorer + og) for the run__0 caption rewrite. Correction only, never a drop.
     const espnScorer = (d) => (d?.participants || [])[0]?.athlete?.displayName || "";
     // 2026-11-27 (Luna N-P0-2): the confirming event must name the claimed
@@ -1738,6 +1736,10 @@ async function verifyEspnGoal(env, sc, min, team, scorer) { // SECOND SOURCE (20
     // scorer below — so the mismatch is remembered and only returns U6
     // after the plain path has had its turn.
     const espnNameOk = (d) => !scorer || fmPlayerMatch(espnScorer(d), scorer);
+    // 2026-12-01 g19-F03: the alias pick is two-pass (name-preferring, like C1 and the plain path below) — with two same-team stoppage goals sharing a base minute, the FIRST event must not mask the claimed scorer's later one.
+    const aliasPred = (d) => d && d.scoringPlay === true && d.clock && d.clock.displayValue && d.team && d.team.displayName
+      && teamKey(d.team.displayName).k === teamKk && (() => { const p = espnMinParts(d.clock.displayValue); return p.over > 0 && p.base === goalMin(min); })();
+    const aliasEv = det.find((d) => aliasPred(d) && espnNameOk(d)) || det.find(aliasPred);
     let aliasScorerMismatch = null;
     if (aliasEv) {
       if (espnNameOk(aliasEv)) { const out = { v: "confirmed", why: "C4-espn-stoppage-alias", mmin: espnMinParts(aliasEv.clock.displayValue).str }; const ms = espnScorer(aliasEv); if (ms) out.mscorer = ms; if (aliasEv.ownGoal === true) out.og = true; return out; }
