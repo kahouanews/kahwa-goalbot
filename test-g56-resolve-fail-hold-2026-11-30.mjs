@@ -4,7 +4,7 @@
 // `ar = tagify(await resolve(ar, env))` at L5892 sat outside ANY try block
 // (AST-verified: zero enclosing trys; the identical call at L8898 IS guarded
 // with a resolve_fail skip). A name-cache KV failure inside resolveNames
-// (unguarded `await env.STATE.get(ck(tn))` for a p3: key) threw out of
+// (unguarded `await env.STATE.get(ck(tn))` for a p4: key) threw out of
 // run__0 — run() has try/finally but no catch — and killed the WHOLE tick:
 // later actors were never fetched, the high-water mark write never ran.
 // Trigger: any item whose caption carries an unmapped team/player
@@ -15,10 +15,24 @@
 // continue (hold the item; the v78 rule keeps the high-water mark behind
 // it so the next tick retries it). Never post the unresolved caption.
 //
+// 2026-11-30 (followup-e2): the resolve_fail expectation below is STALE
+// against main — gL1-R3 (PR #164, merged 18:35:11Z, AFTER this test was
+// written) wrapped the KV p4-read inside resolveNames in try/catch (live
+// L265), so resolve() no longer throws on the poison and the L5909 guard
+// never fires. The poison item is instead held at its truth gate
+// (truth_unknown, FotMob down in this harness) — same tick-safety outcome
+// (run resolves, later actor fetched, mark held), different hold reason.
+// The test now asserts the NEW hold path: NO resolve_fail line, and a
+// truth_unknown line pinned to the poison item's actor (epl.goalbot.dev).
+// The L5909 guard stays as defense-in-depth for any future unguarded
+// await inside resolve(); it simply never fires on current live bytes.
+//
 // Tests: (1) poison red item (unknown player -> {{P: placeholder) with a
-// p3:-only KV failure: run() must RESOLVE (not throw); (2) the later
+// p4:-only KV failure: run() must RESOLVE (not throw); (2) the later
 // actor's feed must still be fetched (tick continued); (3) the epl mark
-// must NOT advance (item held); (4) a resolve_fail guard line is logged.
+// must NOT advance (item held); (4) NO resolve_fail guard line is logged
+// (resolve() no longer throws) AND the poison item is held at its truth
+// gate (truth_unknown for epl.goalbot.dev).
 // Run: node test-g56-resolve-fail-hold-2026-11-30.mjs
 import { run, toArabic, guardFlush } from "./worker.js";
 
@@ -57,7 +71,7 @@ store.set("last:epl.goalbot.dev", lastAt);
 store.set("last:laliga.goalbot.dev", lastAt);
 const STATE = {
   get: async (k) => {
-    if (typeof k === "string" && (k.startsWith("p3:") || k.startsWith("p3i:"))) throw new Error("kv down (simulated p3 read)");
+    if (typeof k === "string" && (k.startsWith("p4:") || k.startsWith("p4i:"))) throw new Error("kv down (simulated p4 read)");
     return store.has(k) ? store.get(k) : null;
   },
   put: async (k, v) => { store.set(k, String(v)); },
@@ -76,7 +90,8 @@ check("later actor (laliga) feed still fetched — tick continued", fetchedActor
 check("epl high-water mark NOT advanced (poison item held for retry)", store.get("last:epl.goalbot.dev") === lastAt);
 await guardFlush(env);
 const gl = JSON.parse(store.get("guard:log") || "[]");
-check("resolve_fail guard line logged", gl.some((l) => l.what === "resolve_fail"), JSON.stringify(gl.map((l) => l.what)));
+check("no resolve_fail guard line — resolve() no longer throws (gL1-R3, PR #164)", !gl.some((l) => l.what === "resolve_fail"), JSON.stringify(gl.map((l) => l.what)));
+check("poison item held at its truth gate (truth_unknown for epl.goalbot.dev)", gl.some((l) => l.what === "truth_unknown" && (l.issues || []).includes("epl.goalbot.dev")), JSON.stringify(gl));
 check("benign item reached its own gate (truth_unknown with FotMob down)", gl.some((l) => l.what === "truth_unknown"), JSON.stringify(gl.map((l) => l.what)));
 
 console.log(`\n${pass} passed, ${fail} failed`);
