@@ -122,6 +122,35 @@ const stale7d = "2026-11-20T03:30:19.644Z"; // caf.goalbot.dev's real newest pos
   check("(6) second check -> no repeat actor_stale line", (await staleLines(env2)).length === firstLines.length, "lines=" + (await staleLines(env2)).length);
 }
 
+// ---------- (7)-(13) phase2 g51-F01: the 7 actors CREST_LG never covered ----------
+// Each stale actor + a started match in its own leagues -> exactly one line.
+// (7) algeria via the fmLgKey arm (FotMob "Ligue 1" ccode ALG -> "alg";
+//     FM_LG has no "alg" entry, so the old fmMatchLeagues-only loop saw nothing).
+// (8) saudi via FM_LG ("sau.1"). (9) uefa via FM_LG ("uefa.nations").
+// (10) concacaf via the fmLgKey arm (no FM_LG concacaf.* entry).
+// (11) afc via FM_LG ("afc.asian.cup"). (12) conmebol via the fmLgKey arm
+// ("FIFA World Cup Qualification" -> "fifa.worldq", no FM_LG entry).
+// (13) worldcup via FM_LG ("fifa.world").
+function lgBundle(ccode, name, home, away) {
+  return { leagues: [{ ccode, name, matches: [{ id: 200001, home: { name: home }, away: { name: away }, status: { started: true, finished: false, utcTime: ko2hAgo } }] }] };
+}
+const f01Cases = [
+  ["(7) algeria stale + Ligue 1 (ALG) match -> one line", "algeria.goalbot.dev", lgBundle("ALG", "Ligue 1", "MC Alger", "ES Sétif")],
+  ["(8) saudi stale + Saudi Pro League match -> one line", "saudi-pro-league.goalbot.dev", lgBundle("KSA", "Saudi Pro League", "Al Hilal", "Al Nassr")],
+  ["(9) uefa stale + UEFA Nations League match -> one line", "uefa.goalbot.dev", lgBundle("INT", "UEFA Nations League", "France", "Spain")],
+  ["(10) concacaf stale + CONCACAF Nations League match -> one line", "concacaf.goalbot.dev", lgBundle("INT", "CONCACAF Nations League", "Mexico", "USA")],
+  ["(11) afc stale + AFC Asian Cup match -> one line", "afc.goalbot.dev", lgBundle("INT", "AFC Asian Cup", "Japan", "South Korea")],
+  ["(12) conmebol stale + FIFA World Cup Qualification match -> one line", "conmebol.goalbot.dev", lgBundle("INT", "FIFA World Cup Qualification", "Argentina", "Brazil")],
+  ["(13) worldcup stale + World Cup match -> one line", "worldcup.goalbot.dev", lgBundle("INT", "World Cup", "Morocco", "Portugal")],
+];
+for (const [name, actor, bundle] of f01Cases) {
+  bundleMode = "ok"; bundleJson = bundle;
+  const env = makeEnv();
+  await actorStaleCheck(env, { [actor]: stale7d });
+  const lines = await staleLines(env);
+  check(name, lines.length === 1 && lines[0].text.includes(actor), "got " + lines.length + " " + JSON.stringify(lines[0] && lines[0].text));
+}
+
 globalThis.fetch = realFetch;
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
