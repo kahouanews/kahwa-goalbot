@@ -862,7 +862,7 @@ async function d1NoteFallbackMany(env, kind, items) { // F-WAVE P1-9: batched fa
   const list = (items || []).filter((it) => it && it.k);
   if (!list.length) return;
   try { D1_FB_DIRTY = true; await guardLog(env, "d1_fallback", kind + " x" + list.length, ["d1"]); } catch {}
-  try { await d1FbAddMany(env, list.map((it) => ({ k: it.k, v: String(it.v ?? "1"), exp: Date.now() + Math.max(60, it.ttl || 86400) * 1000 }))); } catch {}
+  try { await d1FbAddMany(env, list.map((it) => ({ k: it.k, v: String(it.v ?? "1"), exp: Date.now() + Math.max(60, it.ttl || 86400) * 1000, ...((it.goal || it.isGoal) ? { goal: 1 } : {}), ...(it.fb ? { fb: it.fb } : {}) }))); } catch {} // fix-everything g06 (g11-F03): forward the goal/fb flags per item, mirroring the single-key d1NoteFallback (isGoal -> goal: 1, fb passthrough) — the old map dropped them, so a batched goal/table marker replayed as a plain claim and its posted_goals / round_posts / blocked_fixtures / actor_trust row was never written. d1FbAddMany pushes whole entries, so the flags pass through. Both spellings accepted (goal and isGoal); no caller passes either today (claimMany only passes ev: + scorer keys), so this is latent until a future caller does.
 }
 let D1_FB_CHECK_AT = 0, D1_FB_DIRTY = false; // D1_FB_DIRTY: this isolate fell back to KV (reconcile on the next flush); the 10-min throttle covers other isolates
 let D1_FB_OVERFLOW_N = 0, D1_FB_OVERFLOW_AT = 0; // P2-36 (audit 2026-11-27): cumulative fallback markers dropped by the 200-entry d1:fb cap, per isolate, + last overflow log time.
