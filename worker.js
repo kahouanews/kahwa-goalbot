@@ -2921,7 +2921,7 @@ async function verifyAfGoal(env, sc, min, team, leagueId) { // {v, why} — v "s
 // cupfinal_unknown, and retries next tick by holding the high-water mark).
 function cupFinalRound(det) { // PURE: the round string from fetched details (null = no details)
   if (!det) return null;
-  const r = String(det?.general?.matchRound ?? det?.general?.leagueRoundName ?? "").trim().toLowerCase();
+  const r = String(det?.general?.matchRound || det?.general?.leagueRoundName || "").trim().toLowerCase(); // 2026-12-01 (fix-everything g29-F01): ?? lets an empty matchRound beat a "final" leagueRoundName — || falls through on empty
   return r || null;
 }
 async function isCupFinal(env, sc) { // 'final' | 'not-final' | 'unknown'; per-tick cached on env
