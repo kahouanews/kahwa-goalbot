@@ -13898,7 +13898,7 @@ async function cxActive(env, now) { // -> list of comps with matches yesterday/t
 async function cupsTick(env, o = {}) {
   const now = o.now || Date.now(), dry = !!o.dry || env.ENABLED2 !== "true" || env.ENABLED !== "true", out = []; // B1-Q1 (2026-11-30): same master-stop derivation as table2Tick — with ENABLED=false/ENABLED2=true this tick previously ran !dry, so while publishing was stopped it still dropped stale queued cup jobs (cxCupJob 5h rule) and sealed "old" round/final keys.
   if (env.CUPS_X === "false") return { ran: false, out };
-  { const Q = JSON.parse((await env.STATE.get("cxq")) || "[]"); // queued cupRun cards first (one per tick)
+  { let Q; try { Q = JSON.parse((await env.STATE.get("cxq")) || "[]"); } catch { Q = []; } if (!Array.isArray(Q)) Q = []; // corrupt queue value must not kill the whole cups slot (wg44-F01)
     if (Q.length && !o.only) { const j = Q[0];
       let consumed = false;
       try { consumed = await cxCupJob(env, j, dry, out); } catch (err) { out.push({ skip: "cup job error " + String(err).slice(0, 80) }); }
