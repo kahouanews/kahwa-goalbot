@@ -3096,7 +3096,7 @@ async function espnFinalCheck(env, sc, hs, as, day) { // 2026-11-27 (sports audi
   } catch {}
   return false;
 }
-async function espnLiveCheck(env, sc, day) { // 2026-11-28 (cards radical fix #3): ESPN corroboration for a stale FotMob snapshot — the LIVE counterpart of espnFinalCheck. Returns true ONLY when ESPN's scoreboard lists this fixture with status type state "in" AND its detail carries no suspend/abandon/postpon/cancel wording. A pre-KO postponed fixture shows state "pre", never "in" — it can never pass. No score check: the live state alone is the signal (the detector's own override branches use the same signal). Fail-closed: no ESPN league, ESPN down, no match, not "in", or any reason wording all return false. Never throws.
+async function espnLiveCheck(env, sc, day) { // 2026-11-28 (cards radical fix #3): ESPN corroboration for a stale FotMob snapshot — the LIVE counterpart of espnFinalCheck. Returns true ONLY when ESPN's scoreboard lists this fixture with status type state "in" AND its detail carries no suspend/abandon/postpon/cancel/delay/interrupt/halt wording. 2026-12-01 (fix-everything g30-F02): a "Delayed - Rain" / "Interrupted" detail is a paused match, not a live one — returning true would corroborate a stale snapshot for a match that is not actually playing. A pre-KO postponed fixture shows state "pre", never "in" — it can never pass. No score check: the live state alone is the signal (the detector's own override branches use the same signal). Fail-closed: no ESPN league, ESPN down, no match, not "in", or any reason wording all return false. Never throws.
   try {
     const lg = ESPN_FALLBACK_LG(sc.league); if (!lg) return false;
     const hk = teamKey(sc.home || "").k, ak = teamKey(sc.away || "").k;
@@ -3112,7 +3112,7 @@ async function espnLiveCheck(env, sc, day) { // 2026-11-28 (cards radical fix #3
         if (!((hn === hk && an === ak) || (hn === ak && an === hk))) continue;
         if (e.status?.type?.state !== "in") return false; // found the fixture, not live (pre/post/postponed) — no second date can change that
         const detail = `${e.status?.type?.detail || ""} ${e.status?.type?.shortDetail || ""}`;
-        if (/suspend|abandon|postpon|cancel/i.test(detail)) return false;
+        if (/suspend|abandon|postpon|cancel|delay|interrupt|halt/i.test(detail)) return false; // 2026-12-01 (fix-everything g30-F02): delay/interrupt/halt wording also fails closed (hold) — a paused match must never corroborate a stale snapshot as live.
         return true;
       }
     }
