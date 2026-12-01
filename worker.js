@@ -12729,12 +12729,13 @@ function t2Layers(C, T, kind) { // -> Cloudinary layer list for base kahwa_br/t2
 
 async function t2Render(env, C, T, kind) { // -> {card, story} public URLs (PNG intermediates, final JPEG)
   const IL = t2Layers(C, T, kind), h = t2hash(IL.join("/") + C.key);
-  for (const l of IL) { const m = l.match(/^l_text:[^:]+:([^,]+)/); if (m) { const s = decodeURIComponent(decodeURIComponent(m[1])); if (guardText(s, true).block) return { err: "guard layer " + s.slice(0, 40) }; } }
+  for (const l of IL) { const m = l.match(/^l_text:[^:]+:([^,]+)/); if (m) { let s; try { s = decodeURIComponent(decodeURIComponent(m[1])); } catch { return { err: "guard layer undecodable" }; } if (guardText(s, true).block) return { err: "guard layer " + s.slice(0, 40) }; } } // g125 F3: a '%' in layer text (cenc '%' -> '%25') made the double decode throw URIError, aborting the whole table2Tick with no guard line — fail closed with {err} instead (both callers already handle R.err)
   let base = C.uefa ? `kahwa_br/t2v3_${C.key}` : `kahwa_br/t2v4_${C.key}`, i = 0, part = 0; // v4 = league base with the last-5 form column
   const up = async (url, id) => { const fd = new FormData(); fd.append("upload_preset", "kahwa_br"); fd.append("public_id", id); fd.append("file", url);
-    const r = await fetch("https://api.cloudinary.com/v1_1/l7scqr2u/image/upload", { method: "POST", body: fd }); const j = await r.json().catch(() => ({})); return j.public_id || null; };
+    let r; try { r = await fetch("https://api.cloudinary.com/v1_1/l7scqr2u/image/upload", { method: "POST", body: fd }); } catch { return null; } const j = await r.json().catch(() => ({})); return j.public_id || null; }; // g125 F1: a fetch-level throw (network/DNS) used to escape t2Render — neither caller (t2Publish, t2RoundAlbum) catches it, so the whole table2Tick aborted and every later league lost its slot; now {err: "cloudinary chain step N"} like any other upload failure
   while (i < IL.length) {
     const chunk = []; let len = 140; while (i < IL.length && len + IL[i].length < 5600) { len += IL[i].length + 1; chunk.push(IL[i++]); }
+    if (!chunk.length) chunk.push(IL[i++]); // g125 F2: a single layer >= 5460 chars left the chunk empty, so i never advanced and the chain uploaded forever; send it alone (Cloudinary may still refuse -> {err}) instead of looping unboundedly
     const id = await up(`${T2_CLD}/${chunk.join("/")}/${base}.png`, `t2c_${h}_${++part}`);
     if (!id) return { err: "cloudinary chain step " + part };
     base = id;
