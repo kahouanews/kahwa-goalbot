@@ -1836,8 +1836,7 @@ async function verifyEspnGoal(env, sc, min, team, scorer) { // SECOND SOURCE (20
         if (!espnNameOk(hit)) { const out = { v: "unknown", why: "U6-scorer-mismatch" }; const ms = espnScorer(hit); if (ms) out.mscorer = ms; return out; }
         const out = { v: "confirmed", why: "C4-espn-minute-team" }; const ms = espnScorer(hit); if (ms) out.mscorer = ms; if (hit.ownGoal === true) out.og = true; const s = espnMinParts(hit.clock.displayValue).str; if (s !== String(goalMin(min))) out.mmin = s; return out;
       }
-      return { v: "confirmed", why: "C4-espn-minute-team" };
-    }
+    } // 2026-12-01 g20-F03: the trailing bare C4 return was unreachable (the second det.find is hasMatch minus espnNameOk, so hit is always truthy inside if (hasMatch)) — removed; a falsy hit now falls through to the alias/U4 path below, still fail-closed
     if (aliasScorerMismatch) { const out = { v: "unknown", why: "U6-scorer-mismatch" }; const ms = espnScorer(aliasScorerMismatch); if (ms) out.mscorer = ms; return out; }
     return { v: "unknown", why: "U4-espn-unlisted" };
   } catch { return { v: "unknown", why: "U1-espn-error" }; }
