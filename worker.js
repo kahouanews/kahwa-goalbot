@@ -2186,7 +2186,8 @@ function verifyHtDecide(det, sc) { // PURE: FotMob's header score AT HT must equ
   const htH = goals.filter((g) => (+g.time || 0) <= 45 && sideK(g) === homeK).length;
   const htA = goals.filter((g) => (+g.time || 0) <= 45 && sideK(g) === awayK).length;
   if (htH === hs && htA === as) return { v: "confirmed", why: "C5-ht-score-events" };
-  if (finished || ltRaw === "HT") return { v: "contradicted", why: "P5-ht-score-mismatch" }; // finished / at-HT event list is complete for the first half
+  if (finished) return { v: "contradicted", why: "P5-ht-score-mismatch" }; // finished: the event list is complete for the first half
+  if (ltRaw === "HT") return { v: "unknown", why: "U5-ht-unconfirmed" }; // 2026-12-01 (fix-everything g23-F01): at HT with no usable header score, the event list is NOT proven complete — the whistle has just blown and a late first-half goal may still be unlisted (FotMob lag); hold, never contradict on absence
   return { v: "unknown", why: "U5-ht-unconfirmed" }; // second half, live: a late first-half goal may still be unlisted (lag) — hold, never contradict on absence
 }
 async function verifyFeedHt(env, sc, actor) { // {v, why, mid} — mirrors verifyFeedFt; mid feeds the canonical ev:ht:fm dedupe key
