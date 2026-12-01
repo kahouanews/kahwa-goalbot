@@ -1317,6 +1317,8 @@ function fmScorersFrom(det, sc, posted) { // same shape as espnScorersFallback {
   else if (h0 === awayK && h1 === homeK) detHomeIsScHome = false;
   else if (h0 === homeK && !h1) detHomeIsScHome = true;
   else if (h0 === awayK && !h1) detHomeIsScHome = false;
+  else if (!h0 && h1 === homeK) detHomeIsScHome = false; // 2026-12-01 (g16 F02): only the SECOND team is named and it is sc.home — det home is sc.away, so the orientation IS determinable from h1 alone (was: every branch missed, block omitted).
+  else if (!h0 && h1 === awayK) detHomeIsScHome = true; // 2026-12-01 (g16 F02): only the SECOND team is named and it is sc.away — det home is sc.home.
   if (detHomeIsScHome === null) return null; // header teams contradict the feed pair — the match is not this fixture, or the orientation is unknowable
   const goals = evs.map((x) => {
     const min = fmMinStr(x); // "90 + 4" -> "90+4"
