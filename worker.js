@@ -4191,7 +4191,7 @@ function rankingCaption(d) { // dynamic caption from the parsed data (works for 
   if (climber && !seen.has(climber.team)) { lines.push(`${flagOf(climber.team)}${tr(climber.team)} يقفز إلى المركز الـ${climber.rank} (+${climber.move})`); seen.add(climber.team); }
   if (faller && !seen.has(faller.team)) { lines.push(`${flagOf(faller.team)}${tr(faller.team)} يتراجع إلى المركز الـ${faller.rank} (${faller.move})`); seen.add(faller.team); }
   if (arab && !seen.has(arab.team)) { lines.push(`${flagOf(arab.team)}${tr(arab.team)} في المركز الـ${arab.rank} (${arab.pts.toFixed(2)} نقطة)`); seen.add(arab.team); }
-  if (d.alg) lines.push(`${flagOf(d.alg.team)}${tr(d.alg.team)} في المركز الـ${d.alg.rank} (${d.alg.pts.toFixed(2)} نقطة)`);
+  if (d.alg && !seen.has(d.alg.team)) { lines.push(`${flagOf(d.alg.team)}${tr(d.alg.team)} في المركز الـ${d.alg.rank} (${d.alg.pts.toFixed(2)} نقطة)`); seen.add(d.alg.team); } // wg12-F01: Algeria already listed as top1/climber/faller/first-Arab must not repeat
   // 2026-11-22 (E23 grouped format): the caption groups EVERY Arab team in
   // the release — name + flag + rank + points, one line each — so the post
   // is grouped in text exactly like the combined card groups it in pills.
@@ -4213,7 +4213,8 @@ function rankingCaption(d) { // dynamic caption from the parsed data (works for 
   // post. rankingTick keeps the whole-message check as a loud backstop.
   return lines.filter((l) => !isBanned(l)).join("\n");
 }
-async function rankingSeed(env) { // one-time deploy step: mark the current official release as already-handled, so the first cron run does not re-post it (the module still holds 7 Oct until FIFA publishes 18 Nov)
+async function rankingSeed(env, force = false) { // one-time deploy step: mark the current official release as already-handled, so the first cron run does not re-post it (the module still holds 7 Oct until FIFA publishes 18 Nov)
+  const last = JSON.parse((await env.STATE.get("ranking:last")) || "null"); if (last && !force) return { ok: false, err: "already-seeded", seeded: last.updated, kind: last.kind || null };
   const d = await fifaRankingFetch(env);
   if (d.err) return { ok: false, err: d.err };
   await env.STATE.put("ranking:last", JSON.stringify({ updated: d.updated.iso, kind: "seeded", postedAt: new Date().toISOString(), top1: d.rows[0] ? d.rows[0].team : "", via: "seed", src: d.via }), { expirationTtl: 365 * 86400 });
@@ -14231,7 +14232,7 @@ const GOALBOT = {
       if (!env.BULLETIN_TOKEN || q.get("t") !== env.BULLETIN_TOKEN) return new Response("no", { status: 403 });
       if (q.get("check") === "1") { const d = await fifaRankingFetch(env); if (d.err) return Response.json({ ok: false, err: d.err }); const last = JSON.parse((await env.STATE.get("ranking:last")) || "null"); return Response.json({ ok: true, current: d.updated, next: d.next, stored: last, dup: !!(last && last.updated === d.updated.iso), top1: d.rows[0], alg: d.alg, src: d.via, card: rankingCardUrl(d.rows, d.updated) }); }
       if (q.get("clear") === "1") { await env.STATE.delete("ranking:last"); const c = JSON.parse((await env.STATE.get("ranking:last")) || "null"); return Response.json({ ok: true, cleared: true, stored: c }); } // 2026-11-18 FIFA re-trigger: delete the DO+KV dup guard (ranking:last lives in the QuotaDO, not KV — API deletes cannot reach it)
-      if (q.get("seed") === "1") return Response.json(await rankingSeed(env)); // one-time deploy step: seed ranking:last with the current official release (7 Oct) so the first cron run does not re-post it
+      if (q.get("seed") === "1") { const r = await rankingSeed(env, q.get("force") === "1"); return Response.json(r, { status: r.ok ? 200 : 409 }); } // one-time deploy step: seed ranking:last with the current official release (7 Oct) so the first cron run does not re-post it — re-seed needs force=1
       return Response.json(await rankingTick(env, { dry: q.get("dry") === "1" }));
     }
     if (new URL(req.url).pathname === "/awards") { // weekly UCL awards (POTW + TOTW): Thu 17:00 UTC tick (Fri/Sat catch-up); dry=1 builds without posting; check=1 reports current round + stored keys; same BULLETIN_TOKEN auth as /ranking
