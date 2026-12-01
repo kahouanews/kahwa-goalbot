@@ -5533,7 +5533,9 @@ async function foRecord(env, ev) { // record a postable event seen by this copy 
     list.push(ev);
     const put = env.STATE.putBatched ? env.STATE.putBatched.bind(env.STATE) : env.STATE.put.bind(env.STATE); // batched on the scheduled path (flushed once per tick by kvFlush); plain put on a raw env
     await put("fo:pending", JSON.stringify(list.slice(-FO_MAX_PENDING))); // DO RADICAL (2026-11-19): batched (was an immediate kc_put + the get above)
-  } catch {}
+  } catch (e) { // 2026-12-01 (g50-F02): a KV throw / corrupt fo:pending used to drop the event silently — the "never throws" contract was kept but failover coverage vanished with zero trace. Log it; the event stays unrecorded (nothing safe to record into a store that just failed). Corrupt-value self-heal lives in foEvaluate (wg13-F03).
+    try { await guardLog(env, "fo_record_fail", ev.kind + " " + ev.actor + " " + ev.eventTime + " :: " + String((e && e.message) || e).slice(0, 120), [ev.actor]); } catch {}
+  }
 }
 const FO_LIVE_POST_WIRED = true; // phase-2 (2026-11-10): the armed live-post path (foPost -> bufferPost) exists in this build; the reported indicator is still false until armed (see foEvaluate)
 // ===== Make / ActivePieces webhook acceptance — NOT a verified publish (2026-11-19, Make verification fix) =====
