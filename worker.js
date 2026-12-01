@@ -4951,11 +4951,12 @@ function srcTnParseEspn(json) { // pure, never throws; ESPN scoreboard events[] 
       if (!h || !a) continue;
       const stName = e?.status?.type?.name || c?.status?.type?.name || "";
       const stDetail = e?.status?.type?.detail || c?.status?.type?.detail || "";
-      if (KO_DEAD_RE.test(stName) || KO_DEAD_RE.test(stDetail)) continue; // postponed/cancelled never enters a tick
+      const dead = KO_DEAD_RE.test(stName) || KO_DEAD_RE.test(stDetail);
+      const deadSt = dead ? (/postpon/i.test(stName + " " + stDetail) ? "postponed" : "cancelled") : ""; // 2026-12-01 (g45-F03): emit postponed/cancelled like the LiveScore/365 legs instead of dropping — the shared contract is st = pre|in|post|postponed|cancelled|"". postpon -> postponed; cancel/abandon/suspend -> cancelled (no dedicated state in the contract).
       const home = String(h.team?.displayName || "").trim();
       const away = String(a.team?.displayName || "").trim();
       if (!home || !away) continue;
-      out.push({ id: String(e?.id ?? ""), home, away, sets: [srcTnNum(parseInt(h.score, 10)), srcTnNum(parseInt(a.score, 10))], st: String(e?.status?.type?.state || c?.status?.type?.state || ""), ko: srcTnIso(e?.date) });
+      out.push({ id: String(e?.id ?? ""), home, away, sets: [srcTnNum(parseInt(h.score, 10)), srcTnNum(parseInt(a.score, 10))], st: dead ? deadSt : String(e?.status?.type?.state || c?.status?.type?.state || ""), ko: srcTnIso(e?.date) });
     }
     return out;
   } catch { return []; }
