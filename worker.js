@@ -987,11 +987,21 @@ async function d1Backfill(env, cursor) {
     if (/^(ev:|mcgoal:|mcft:|mcred:|mccorr:|manual:ft:|ko:shared:|ko:fire:|pub:)/.test(k)) { pushClaim(k, e.v, claimExp(e.e)); continue; }
     // everything else stays in KV/DO (counters, caches, ko: state machine, tick:lock, KV_ONLY)
   }
-  for (let i = 0; i < stmts.length; i += 40) {
-    const chunk = stmts.slice(i, i + 40);
-    const res = await d1Batch(env, chunk.map(([s, p]) => [s, p]));
-    chunk.forEach(([s, p, tag], j) => { const ch = res && res[j] && res[j].meta && res[j].meta.changes; if (ch) { out.inserted += ch; if (tag === "claims") out.tables.claims += ch; else if (tag === "posted_goals") out.tables.posted_goals += ch; else if (tag === "round_posts") out.tables.round_posts += ch; else if (tag === "guard_log") out.tables.guard_log += ch; else if (tag === "mc_matches") out.tables.mc_matches += ch; } });
-  }
+  // g12-F01 (2026-12-01): a mid-loop D1 throw used to propagate out of d1Backfill, so
+  // out.done / out.next were never returned and the ?d1backfill=1 route answered 500 with
+  // no record of how far the backfill got. Each d1Batch is its own atomic batch, so earlier
+  // chunks DID commit — report the progress so far and the page-start cursor, so the
+  // operator resumes with ?cursor=<next> instead of restarting blind. Re-running the page
+  // is idempotent (INSERT OR IGNORE + the DELETE ... expires_at <= ? guard). Sibling
+  // d1Reconcile is NOT changed: its batch loop already sits inside its outer try/catch
+  // ("never throws", returns 0, entries stay queued for the next pass).
+  try {
+    for (let i = 0; i < stmts.length; i += 40) {
+      const chunk = stmts.slice(i, i + 40);
+      const res = await d1Batch(env, chunk.map(([s, p]) => [s, p]));
+      chunk.forEach(([s, p, tag], j) => { const ch = res && res[j] && res[j].meta && res[j].meta.changes; if (ch) { out.inserted += ch; if (tag === "claims") out.tables.claims += ch; else if (tag === "posted_goals") out.tables.posted_goals += ch; else if (tag === "round_posts") out.tables.round_posts += ch; else if (tag === "guard_log") out.tables.guard_log += ch; else if (tag === "mc_matches") out.tables.mc_matches += ch; } });
+    }
+  } catch (e) { out.err = String((e && e.message) || e).slice(0, 80); out.next = cursor || ""; return out; }
   out.done = entries.length < 500;
   out.next = out.done ? "" : (entries.length ? String(entries[entries.length - 1].k || "") : "");
   return out;
