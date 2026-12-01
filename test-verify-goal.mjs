@@ -2,6 +2,7 @@
 // Pure decision tests use canned FotMob matchDetails JSON (no live calls); the
 // end-to-end tests stub global fetch (bundle + details). Run: node test-verify-goal.mjs
 import { verifyFeedGoal, verifyGoalDecide, parseScore } from "./worker.js";
+import { readFileSync } from "node:fs";
 
 let pass = 0, fail = 0;
 const check = (name, got, want) => {
@@ -146,6 +147,27 @@ check("e2e-no-match-unknown", await verifyFeedGoal({}, scSetif, 9, "ES Setif"), 
 // FotMob down entirely -> unknown (U1-no-match). Same as above: the function is unchanged; run__0 holds it on a partial failure, or posts it TEXT-ONLY on a total FotMob outage (PR B).
 globalThis.fetch = async () => { throw new Error("down"); };
 check("e2e-fotmob-down-unknown", await verifyFeedGoal({}, scSetif, 9, "ES Setif"), { v: "unknown", why: "U1-no-match" });
+// 2026-12-01 (phase2 g53-F01): U3-press-pending — the Lautaro case. FotMob
+// CONFIRMS the 32' Biskra goal at clock 33', but ESPN's summary lists no
+// scoring play for it yet (not_listed) and the goal is <3 min old, so
+// verifyFeedGoal holds it instead of posting the FotMob minute.
+globalThis.fetch = async (url) => {
+  if (String(url).includes("matches?date=")) return { ok: true, json: async () => bundle };
+  if (String(url).includes("matchDetails?matchId=5989885")) return { ok: true, json: async () => setifDet("33'") };
+  if (String(url).includes("site.api.espn.com") && String(url).includes("/scoreboard?")) return { ok: true, json: async () => ({ events: [{ id: "123", competitions: [{ competitors: [{ homeAway: "home", team: { displayName: "ES Setif" } }, { homeAway: "away", team: { displayName: "US Biskra" } }] }] }] }) };
+  if (String(url).includes("site.api.espn.com") && String(url).includes("/summary?event=123")) return { ok: true, json: async () => ({ header: { competitions: [{ details: [] }] } }) };
+  return { ok: false, json: async () => null };
+};
+check("e2e-press-pending-held", await verifyFeedGoal({}, scBiskra, 32, "US Biskra", "algeria.goalbot.dev"), { v: "unknown", why: "U3-press-pending" });
+// The run__0 goal hook's hold list must include U3-press-pending, or the
+// verdict above falls through to resolve()/publish. Source pin (the hook
+// itself is only reachable via a full run__0 drive).
+{
+  const src = readFileSync("./worker.js", "utf8");
+  const ok = src.includes('v.why === "U3-settle" || v.why === "U3-press-pending"');
+  if (ok) { pass++; console.log("  PASS", "run__0-holds-U3-press-pending"); }
+  else { fail++; console.log("  FAIL", "run__0-holds-U3-press-pending"); }
+}
 globalThis.fetch = realFetch;
 
 console.log(`\n${pass} passed, ${fail} failed`);
