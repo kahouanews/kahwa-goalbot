@@ -5515,7 +5515,7 @@ let STORY_AFTER = [];
 // gate as the normal live-goal path; ENABLED2 governs the secondary jobs,
 // which failover never touches). No extra day-cap slot: run__0 already
 // counted the event when it was first seen. No story, no Make fallback.
-// A failed post is retried on later ticks until the 15-min MAX_AGE window
+// A failed post is retried on later ticks until the 30-min MAX_AGE window // 2026-12-01 (g50-F04): was 15 min before the 2026-11-14 raise to 30 min (MAX_AGE_MS, L14).
 // prunes the event; a dup/guard block drops it.
 // Fail CLOSED: a failed ?zstat=1 fetch or a null lastOk means
 // "inconclusive" — log it and post nothing. A network blip never flips.
