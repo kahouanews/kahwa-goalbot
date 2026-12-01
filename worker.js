@@ -3835,8 +3835,10 @@ function emGoalOf(c) { // -> {min (digits only), player, team, side, own} | null
   const sideOf = (t) => (t === c.home ? "left" : t === c.away ? "right" : "left");
   let m = sub.match(/^(.*?)\s*\((.+?)\)\s*في الدقيقة\s*(\d+(?:\+\d+)?)/);
   if (m) return { min: m[3], player: m[1], team: m[2], side: sideOf(m[2]), own: false };
-  m = sub.match(/^هدف عكسي\s*—\s*(.*?)\s*لصالح\s*(.+?)\s*في الدقيقة\s*(\d+(?:\+\d+)?)/);
+  m = sub.match(/^هدف عكسي\s*[—–-]\s*(.*?)\s*لصالح\s*(.+?)\s*في الدقيقة\s*(\d+(?:\+\d+)?)/);
   if (m) return { min: m[3], player: m[1], team: m[2], side: sideOf(m[2]), own: true };
+  m = sub.match(/^هدف عكسي\s*لصالح\s*(.+?)\s*في الدقيقة\s*(\d+(?:\+\d+)?)/);
+  if (m) return { min: m[2], player: "هدف عكسي", team: m[1], side: sideOf(m[1]), own: true }; // 2026-12-01 (fix-everything g36-F01): the scorer-less own-goal sub (toArabic, no dash) used to fall through to the generic fallback, which swallowed the whole prefix as the team with own:false — the card then showed the wrong team and the wrong crest side.
   m = sub.match(/^(.+?)\s*في الدقيقة\s*(\d+(?:\+\d+)?)/);
   if (m) return { min: m[2], player: "", team: m[1], side: sideOf(m[1]), own: false };
   return null;
