@@ -6869,20 +6869,21 @@ function wrapState(env) {
     const kvKeys = todo.filter((k) => KV_ONLY.test(k)), doKeys = todo.filter((k) => !KV_ONLY.test(k));
     for (const k of kvKeys) memo.set(k, await kvGet(k));
     if (!doKeys.length) return;
-    let got = null;
-    if (!doDown) { try { got = {}; for (let i = 0; i < doKeys.length; i += 128) { const m = (await DO({ op: "kc_mget", keys: doKeys.slice(i, i + 128) })).m || {}; Object.assign(got, m); } } catch { doDown = true; got = null; } } // DO-quota batching (2026-11-19): chunk ≤128 — the handler silently drops keys past 128, and an unchunked prefetch >128 keys used to fall through to one legacy KV read + one kc_put migrate PER key
+    let got = null; const fetched = new Set();
+    if (!doDown) { try { got = {}; for (let i = 0; i < doKeys.length; i += 128) { const chunk = doKeys.slice(i, i + 128); const m = (await DO({ op: "kc_mget", keys: chunk })).m || {}; Object.assign(got, m); for (const k of chunk) fetched.add(k); } } catch { doDown = true; } } // DO-quota batching (2026-11-19): chunk ≤128 — the handler silently drops keys past 128, and an unchunked prefetch >128 keys used to fall through to one legacy KV read + one kc_put migrate PER key. 2026-12-01 (g64 F02): a mid-loop failure keeps the chunks that already landed — the catch no longer nulls got; keys never fetched are forced through the legacy path per-key (gk) below, so the DO-is-truth branches never see a key the DO never answered.
     for (const k of doKeys) {
-      if (kvb && !got) { const mv = dmemGet(k); if (mv !== undefined) { memo.set(k, mv); continue; } if (NO_FALLBACK.test(k) || KVB_MEM.test(k)) { memo.set(k, null); continue; } }
-      if (kvb && got && KVB_RATE.test(k)) { const de = DMEM.get(k); if (de && de.down) { const dv = got[k] && got[k].v; DMEM.delete(k);
+      const gk = got && fetched.has(k) ? got : null; // 2026-12-01 (g64 F02): per-key DO view — a fetched key keeps the DO answer, an unfetched key behaves as if the DO were down for that key only.
+      if (kvb && !gk) { const mv = dmemGet(k); if (mv !== undefined) { memo.set(k, mv); continue; } if (NO_FALLBACK.test(k) || KVB_MEM.test(k)) { memo.set(k, null); continue; } }
+      if (kvb && gk && KVB_RATE.test(k)) { const de = DMEM.get(k); if (de && de.down) { const dv = gk[k] && gk[k].v; DMEM.delete(k);
         if (de.v != null && (dv == null || String(de.v) > String(dv))) { memo.set(k, de.v); try { await DO({ op: "kc_put", k, v: de.v, ttl: 0 }); } catch { doDown = true; } continue; } } }
-      const e = got ? got[k] : undefined;
+      const e = gk ? gk[k] : undefined;
       if (e && e.tomb) { memo.set(k, null); continue; }
       if (e && e.v != null) { memo.set(k, e.v); continue; }
-      if (NO_FALLBACK.test(k) && got) { memo.set(k, null); continue; }
-      if (got && guard && (await lvl()) >= 1) { memo.set(k, null); continue; } // throttled: no legacy migrate-on-read (DO is the truth since 27 Oct)
+      if (NO_FALLBACK.test(k) && gk) { memo.set(k, null); continue; }
+      if (gk && guard && (await lvl()) >= 1) { memo.set(k, null); continue; } // throttled: no legacy migrate-on-read (DO is the truth since 27 Oct)
       KV_STATS.r++; let v = null; try { v = await kv.get(k); } catch (er) { kvErr(er); }
-      memo.set(k, v); if (kvb && !got && v != null) dmemSet(k, v, 300, false); // DO down: remember the legacy read for 5 min
-      if (v != null && got && !doDown) { try { await DO({ op: "kc_put", k, v, ttl: KC_MIGRATE_TTL }); } catch { doDown = true; } }
+      memo.set(k, v); if (kvb && !gk && v != null) dmemSet(k, v, 300, false); // DO down: remember the legacy read for 5 min
+      if (v != null && gk && !doDown) { try { await DO({ op: "kc_put", k, v, ttl: KC_MIGRATE_TTL }); } catch { doDown = true; } }
     }
   }
   const S = {
