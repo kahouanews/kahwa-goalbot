@@ -5519,7 +5519,11 @@ async function foEvaluate(env, dry = false) { // evaluate pending events vs the 
   const shadow = env.FAILOVER_SHADOW !== "false"; // default ON (shadow = log only)
   const armed = !shadow, gatesOpen = env.ENABLED === "true";
   let list = [];
-  try { list = JSON.parse((await env.STATE.get("fo:pending")) || "[]"); } catch {}
+  try { // wg13-F03: a corrupt fo:pending value must self-heal (log + reset to "[]") instead of silently dropping every pending event each tick
+    const raw = (await env.STATE.get("fo:pending")) || "[]";
+    try { list = JSON.parse(raw); } catch { await guardLog(env, "fo_pending_corrupt", String(raw).slice(0, 200), []); try { await env.STATE.put("fo:pending", "[]"); } catch {} list = []; }
+    if (!Array.isArray(list)) { await guardLog(env, "fo_pending_corrupt", "fo:pending not an array: " + String(raw).slice(0, 200), []); try { await env.STATE.put("fo:pending", "[]"); } catch {} list = []; }
+  } catch {}
   const fresh = list.filter((x) => x && x.eventTime && now - Date.parse(x.eventTime) < MAX_AGE_MS); // prune past the 15-min window
   const check = await foCheck(env);
   const out = { shadow, livePostWired: FO_LIVE_POST_WIRED && armed && gatesOpen, checkedAt: check.checkedAt, liveOk: check.ok, liveLastOk: check.lastOk || null, liveErr: check.err || null, pending: fresh.length, wouldPost: [], alive: [], inconclusive: [], posted: [], postFailed: [], makeAccepted: [], apAccepted: [] };
@@ -5530,7 +5534,7 @@ async function foEvaluate(env, dry = false) { // evaluate pending events vs the 
   } else {
     for (const ev of fresh) {
       const et = Date.parse(ev.eventTime);
-      if (check.lastOkMs >= et) { out.alive.push(ev.uri); continue; } // live worker posted at/after this event: alive (proxy — lastOk is its last post of any event)
+      // wg14-F01: NO alive proxy — a global lastOk (the live worker's last post of ANY event) is not proof THIS event posted; without it, a missed event goes to wouldPost (fail-safe: the publish chain dedupes per event via fo:claim: + pub:)
       if (now - et < FO_GRACE_MS) continue; // inside the 5-min grace: wait
       out.wouldPost.push(ev.uri); // grace expired and the live worker still hasn't posted at/after this event
       if (shadow || dry) { console.log("[failover] WOULD POST " + ev.kind + " " + ev.actor + " " + ev.eventTime + " :: " + String(ev.message || "").slice(0, 80) + " (live lastOk " + check.lastOk + ")"); continue; } // shadow mode, or a read-only dry run: log only, never post
