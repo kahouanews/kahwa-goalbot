@@ -2251,16 +2251,17 @@ function varInfo(text) { // "VARX 82' — Kaiky Pereira. ..." / "❌⚽ VAR: Goa
   if (m && m[1] !== "?") return { min: m[1], player: null };
   return null;
 }
-function fmSquadSide(det, sc, player) { // credited-side team key of the named player from the FotMob lineup (homeK/awayK), or null when the player is unnamed, the lineup is absent, or the player is in neither squad. 2026-11-27 (F-wave F-2): attributes a VAR claim's team when the feed line carries no team (varInfo parses minute + player only). Same squad scan as fmSquadHas; a surname-only collision can misattribute the side, but the player check in verifyVarDecide still gates the contradiction, and a wrong side fails safe to hold, never to a false confirm.
+function fmSquadSide(det, sc, player) { // credited-side team key of the named player from the FotMob lineup (homeK/awayK), or null when the player is unnamed, the lineup is absent, or the player is in neither squad. 2026-11-27 (F-wave F-2): attributes a VAR claim's team when the feed line carries no team (varInfo parses minute + player only). Same squad scan as fmSquadHas; a surname-only collision across BOTH squads returns null (ambiguous — hold), since the old first-match return misattributed the side and the stood branch then falsely contradicted on the namesake (2026-12-01 g23-F03).
   if (!player) return null;
   const lu = det?.content?.lineup;
   if (!lu || (!lu.homeTeam && !lu.awayTeam)) return null;
   const homeK = teamKey(sc.home).k, awayK = teamKey(sc.away).k;
+  let found = null; // 2026-12-01 (fix-everything g23-F03): a surname matching in BOTH squads is ambiguous — return null (hold) instead of the first (home) side, which misattributed the claim's team and dropped a real VAR post via a false contradiction
   for (const [tm, k] of [[lu.homeTeam, homeK], [lu.awayTeam, awayK]]) {
     if (!tm) continue;
-    for (const p of [...(tm.starters || []), ...(tm.substitutes || []), ...(tm.bench || [])]) if (p?.name && fmPlayerMatch(p.name, player)) return k;
+    for (const p of [...(tm.starters || []), ...(tm.substitutes || []), ...(tm.bench || [])]) if (p?.name && fmPlayerMatch(p.name, player)) { if (found !== null && found !== k) return null; found = k; }
   }
-  return null;
+  return found;
 }
 function fmSquadHas(det, player) { // true/false/null (null = no lineup data to check) — is the named player in either squad? Used only as a VAR contradiction: a disallowed goal by a player who never played cannot be real
   if (!player) return null;
@@ -2331,12 +2332,14 @@ function verifyVarDecide(det, sc, min, player, team) { // PURE: a VAR goal-disal
   // named. No team and no player -> the goal cannot be attributed to
   // the claim -> never contradict on it.
   const teamKk = team ? teamKey(team).k : (player ? fmSquadSide(det, sc, player) : null);
+  const teamDerived = !team && !!player; // 2026-12-01 (fix-everything g23-F03): when the team itself was derived from the named player, the team attribution AND the player check would both rest on the same surname match — the stood contradiction then needs the FULL player name, not a surname
   // At least one attribution dimension must be present AND match: with
   // neither a team nor a player, the goal cannot be attributed to the
   // claim at all, so it never contradicts (the old code contradicted
   // here on any goal at the minute).
   const hasTeam = !!teamKk, hasPlayer = !!player;
-  const stood = evs.find((x) => x && x.type === "Goal" && Math.abs(fmEvMin(x) - minN) <= 1 && (hasTeam || hasPlayer) && (!hasTeam || fmSideK2(det, sc, x.isHome) === teamKk) && (!hasPlayer || fmPlayerMatch(x.player?.name || "", player)));
+  const stoodPlayerOk = (goalName) => !hasPlayer || (teamDerived ? playerKey(goalName || "") === playerKey(player) : fmPlayerMatch(goalName || "", player));
+  const stood = evs.find((x) => x && x.type === "Goal" && Math.abs(fmEvMin(x) - minN) <= 1 && (hasTeam || hasPlayer) && (!hasTeam || fmSideK2(det, sc, x.isHome) === teamKk) && stoodPlayerOk(x.player?.name));
   if (stood) return { v: "contradicted", why: "P6-var-goal-stood" };
   if (player) { const sq = fmSquadHas(det, player); if (sq === false) return { v: "contradicted", why: "P6-var-no-player" }; } // the named scorer never played in this match
   const clock = fmClock(det);
