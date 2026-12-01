@@ -7976,6 +7976,9 @@ function tgChoose(body, tags, kind = "post", dic = TAGS_DIC || tgMinimal(), last
     else if (out.length > 1) out.pop();
     else if (out.length < room) out.push(generic[tgH2(body) % generic.length]);
     else out = [generic[tgH2(body) % generic.length]];
+    // g76 (2026-11-30): pop / B-removal above can undo the <2 filler (a lone specific
+    // tag, no filler); re-run it once, never duplicating a generic already present.
+    if (out.length < room && !out.some((t) => generic.includes(t)) && out.filter((t) => t !== B).length < 2) out.push(generic[tgH2(body) % generic.length]);
   }
   return [...out, TG_BRAND];
 }
