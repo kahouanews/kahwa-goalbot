@@ -13428,7 +13428,7 @@ async function cxChain(env, base, IL, tag) {
   const h = t2hash(IL.join("/") + base);
   let b = base, i = 0, part = 0;
   const up = async (url, id) => { const fd = new FormData(); fd.append("upload_preset", "kahwa_br"); fd.append("public_id", id); fd.append("file", url);
-    const r = await fetch("https://api.cloudinary.com/v1_1/l7scqr2u/image/upload", { method: "POST", body: fd }); const j = await r.json().catch(() => ({}));
+    let r; try { r = await fetch("https://api.cloudinary.com/v1_1/l7scqr2u/image/upload", { method: "POST", body: fd }); } catch { return null; } const j = await r.json().catch(() => ({})); // wg41-F02: mirror t2Render g125 F1 — a fetch throw must not escape cxChain; the existing {err: "cloudinary chain step N"} path handles it
     return j.public_id || (/already exists/i.test(j?.error?.message || "") ? "kahwa_br/" + id : null); };
   while (i < IL.length) {
     const chunk = []; let len = 140; while (i < IL.length && len + IL[i].length < 5600) { len += IL[i].length + 1; chunk.push(IL[i++]); }
@@ -13912,7 +13912,9 @@ async function cupsTick(env, o = {}) {
     const order = [...all.slice(rot), ...all.slice(0, rot)];
     for (const x of order) { // first competition with something ready posts; the others only accumulate (light)
       const fn = x.t === "g" ? cxGroupTick : x.t === "r" ? cxRoundTick : cxFinalTick;
-      const r = await fn(env, x.C, now, dry, out, true);
+      let r;
+      try { r = await fn(env, x.C, now, dry, out, true); }
+      catch (err) { out.push({ id: x.C.id, skip: "cup tick error " + String(err).slice(0, 80) }); continue; } // wg41-F02: one competition's throw must not abort the remaining competitions (or the scheduled fallback chain, which runs on success only)
       if (r === "posted") break;
     }
     if (!out.some((x) => x.kind)) { // nothing posted: prepare crests for the coming matchdays (TheSportsDB, max 3 per tick)
