@@ -560,7 +560,7 @@ function guardBufRestore(lines) { // N-P1-13 (Luna 2026-11-27): failed guard lin
 // Design (sections/migration.md + characteristics.md + limits.md):
 //   PRIMARY: D1 (100k rows written/day, strong consistency on the primary,
 //   batch() atomic, INSERT OR IGNORE + meta.changes dedupe). The publish gate
-//   is ONE SQL statement — never read-then-write as two calls (two D1 calls
+//   is ONE batch() call — never read-then-write as two calls (two D1 calls
 //   can double-post). NO BEGIN/COMMIT (D1 rejects it).
 //   FALLBACK (Momo 2026-11-26 10:30 CET — "نرجعو D1 اساسي ولوكان يتوقف او
 //   يخلصو ،يرجع اوتوماتيكي إلى kv"): on ANY D1 write failure the marker is
@@ -578,9 +578,13 @@ function guardBufRestore(lines) { // N-P1-13 (Luna 2026-11-27): failed guard lin
 //   INSERT OR IGNORE once D1 answers again, then clears the list. Fallback
 //   entries expire on their 24h TTL if D1 never comes back.
 //   GUARD: D1 paths are active ONLY when the binding exists AND the
-//   D1_PRIMARY flip is "true" (d1On). With no binding / flip off, every
-//   function below is a no-op and the existing KV/DO path runs byte-identical
-//   — so this PR is safely deployable BEFORE the database exists.
+//   D1_PRIMARY flip is "true" (d1On). With no binding / flip off, the helpers
+//   below are NOT no-ops: d1Run/d1All/d1First/d1Batch and the writers built on
+//   them (d1ClaimOne, d1ClaimMany, d1MarkClaim, d1MarkGoal) THROW "d1: no
+//   binding"; only d1BlockDelete/d1BlockHas (which check d1On themselves)
+//   and d1Unclaim (best-effort try/catch) are no-ops. Every caller must gate
+//   on d1On(env) first — all live callers do. The existing KV/DO path runs
+//   byte-identical, so this code is safely deployable BEFORE the database exists.
 //   BUDGET: batch() counts as ONE D1 query (50/invocation Free); all marker
 //   writes are one batch per event, reads are PK lookups, cleanup is hourly.
 //   withSession("first-primary") forces dedupe reads onto the primary (a
