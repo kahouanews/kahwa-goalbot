@@ -2666,6 +2666,18 @@ async function phantomAudit(env) {
     // must have an FT post row (by fmId) or an ft_skipped_<reason> guard line, else ft_missing.
     try {
       const ftIds = new Set(rows.filter((r) => r.kind === "ft").map((r) => String(r.fm_id || "")));
+      // 2026-12-01 (fix-everything g27-F01): the rows above cover only the last rolling 24h, but the bundle scan below covers today + yesterday (up to ~48h) — an FT posted for a yesterday-morning match is >24h old and false-flagged ft_missing on every run. Pull the older FT ids too (start of yesterday, UTC); best-effort — on failure ftIds keeps the 24h rows (old behaviour), never fails the audit.
+      try {
+        const y = ymdShift(ymd(new Date()), -1);
+        const ftSince = Date.UTC(+y.slice(0, 4), +y.slice(4, 6) - 1, +y.slice(6, 8));
+        for (let off = 0; ; off += 500) {
+          const fr = await d1All(env, "SELECT fm_id FROM posted_fixtures WHERE kind = 'ft' AND created_at > ? ORDER BY created_at DESC LIMIT 500 OFFSET ?", [ftSince, off]);
+          const page = (fr && fr.results) || [];
+          let added = 0;
+          for (const r of page) { const id = String(r?.fm_id || ""); if (id && !ftIds.has(id)) { ftIds.add(id); added++; } }
+          if (page.length < 500 || added === 0) break;
+        }
+      } catch {}
       let skipped = new Set();
       try { const gl = await d1GuardReadSkipped(env, since); for (const g of gl) { for (const iss of (g.issues || [])) { const m = /^fm(\d+)$/.exec(String(iss)); if (m) skipped.add(m[1]); } } } catch {} // F-WAVE P1-7 (chunk 2): LIKE-filtered read (no 2000-row cap, ts-bounded to the audit window) + strict fm-id match — the old blind slice(2) mangled any "fm*" issue that was not an id. NOTE: no dedicated SQL column for the fixture id — guard_log has none, and adding one needs a live-D1 schema migration this code-only PR cannot perform; the id stays in the issues JSON array (its existing structured slot), now extracted exactly.
       const days = [ymd(new Date()), ymdShift(ymd(new Date()), -1)];
