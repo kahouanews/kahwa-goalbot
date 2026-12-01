@@ -1687,7 +1687,7 @@ function verifyGoalDecide(det, sc, min, team, scorer) { // PURE decision on fetc
     const claimedCount = teamKk === homeK ? hs : as;
     const arithOk = (g) => hasScores(g) && postCount(g) === claimedCount;
     const nameOk = (g) => !scorer || fmPlayerMatch(g.player?.name || "", scorer);
-    const hit = cands.find((g) => arithOk(g) && nameOk(g)) || cands.find((g) => arithOk(g));
+    const hit = cands.find((g) => arithOk(g) && nameOk(g)) || cands.find((g) => arithOk(g)) || (scorer ? cands.find((g) => hasScores(g) && nameOk(g)) : undefined); // 2026-12-01 g19-F01: third tier — a minute+team+name match whose FotMob post-goal count differs from the actor's STALE scoreline still confirms (FotMob score/mmin rewrite the caption below); hasScores keeps the U6-score-unavailable path for score-less candidates
     if (hit && !nameOk(hit)) { const out = { v: "unknown", why: "U6-scorer-mismatch" }; const ms = hit.player?.name || ""; if (ms) out.mscorer = ms; return out; }
     if (hit) { const p = pre(hit); const ph = p[0] + (sideK(hit) === homeK ? 1 : 0), pa = p[1] + (sideK(hit) === awayK ? 1 : 0); const out = { v: "confirmed", why: "C1-minute-team", score: ph + "-" + pa }; const ms = hit.player?.name || ""; if (ms) out.mscorer = ms; if (hit.ownGoal === true || hit.suffix === "OG") out.og = true; const fm = fmMinStr(hit); if (fm !== String(min)) out.mmin = fm; return out; } // 2026-11-27 (sports audit E1): + score (FotMob-verified post-goal scoreline); (audit E2): + mscorer/og
     if (cands.some(hasScores)) return { v: "unknown", why: "U6-score-mismatch" };
