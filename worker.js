@@ -15,8 +15,10 @@ const MAX_AGE_MS = 30 * 60 * 1000; // ignore events older than 30 min (raised 20
 const KO_TRUTH_RESCUE_MS = 90 * 60 * 1000; // 2026-11-28 (Yanga–MCA KO miss, Fix 1): a truth-HELD KO keeps the 90-min ceiling — the 30-min wall-clock budget kept burning during the fixtureTruth hold (FotMob stale snapshot), so the KO landed at T+29:47, 13 s before the window shut. Bounded by TRUTH_DROP_STATES still dropping reason-based deaths, and by the ko:held: marker (only a fixture that was actually held gets the extension — a genuinely dead fixture can emit a KO inside 90 min at most).
 const FEED_KO_MAX_AGE_MS = 90 * 60 * 1000; // P1-16 (audit 2026-11-27): feed-only event classes (cup KOs — kickoffTick never sees cup leagues) get the 90-min recovery window, the playoff-KO precedent (PLAYOFF_KO_MAX_AGE_MS). Goals/FT/HT/reds still age out at 30 min (enforced by the in-loop gate in run__0), so the longer window can never post a stale goal unverified.
 const GOAL_LATE_SLA_MIN = 5; // (2026-11-24, Felix 52'): a goal posting more than 5 min after its minute is LATE — a defect even when it posts. Logged as goal_late_post on both paths; the SLA is a reporting line, never a reason to drop a real goal.
+async function dayCount(env, key) { const v = parseInt((await env.STATE.get(key)) || "0", 10); return Number.isFinite(v) && v >= 0 ? v : 0; } // gL1-R1-zernio (2026-12-01): corrupt/NaN counter reads clamp to 0 — cap enforced from 0, posting continues, counter self-heals on next write; "NaN" never persisted (dayCount pattern, as in kahwa-worker PR #96)
+const zernioCap = (env) => { const c = parseInt(env.ZERNIO_DAILY || "95", 10); return Number.isFinite(c) && c > 0 ? c : 95; }; // garbage cap falls back to the documented default 95
 async function zernioCapped(env) { // v91: true when Zernio hit its DAILY cap (zday) — the AP overflow must fire on the daily cap, not only the monthly cap (v88/v89: Zernio capped at 95/day while the monthly count was < 480, so AP never fired and every post died in the chain)
-  try { const day = "zday:" + new Date().toISOString().slice(0, 10); const n = parseInt((await env.STATE.get(day)) || "0"); return n >= parseInt(env.ZERNIO_DAILY || "95"); } catch { return false; }
+  try { return (await dayCount(env, "zday:" + new Date().toISOString().slice(0, 10))) >= zernioCap(env); } catch { return false; }
 }
 const FO_GRACE_MS = 5 * 60 * 1000; // shadow failover: wait 5 min after an event before presuming the live worker dead
 const FO_MAX_PENDING = 20; // cap on the pending-event store
@@ -6954,7 +6956,7 @@ async function kvUsage(env) { try { return await quotaDO(env, { op: "kc_stats" }
 // touched — they keep driving the daily caps. Same 2-day TTL as the attempts.
 async function kcIncr(env, k, ttl = 172800) { // 2026-11-27 (chunk03 P2-18): atomic increment via the DO; falls back to the old read-modify-write when the DO is down (best-effort counter, never blocks publishing)
   try { const r = await quotaDO(env, { op: "kc_incr", k, ttl }); if (r && r.ok) return r.v; } catch {}
-  try { const v = String(parseInt((await env.STATE.get(k)) || "0") + 1); await env.STATE.put(k, v, { expirationTtl: ttl }); return parseInt(v); } catch { return null; }
+  try { const v = String((await dayCount(env, k)) + 1); await env.STATE.put(k, v, { expirationTtl: ttl }); return parseInt(v); } catch { return null; } // gL1-R1-zernio (2026-12-01): same || 0 self-heal the DO-side kc_incr already has — corrupt value clamps to 0, next write is "1", "NaN" never persisted
 }
 async function bumpOkDay(env, prefix) {
   const k = prefix + new Date().toISOString().slice(0, 10);
@@ -7062,8 +7064,7 @@ async function zernioPost(env, text, image = "", video = "", fbType = "post") {
   if (env.ZERNIO_ON !== "true" || !env.ZERNIO_KEY) return false;
   if (await env.STATE.get("zskip")) return false; // 429 cooldown
   const day = "zday:" + new Date().toISOString().slice(0, 10);
-  const n = parseInt((await env.STATE.get(day)) || "0");
-  if (n >= parseInt(env.ZERNIO_DAILY || "95")) return false;
+  if (await zernioCapped(env)) return false; // gL1-R1-zernio (2026-12-01): one source of truth for the cap — corrupt zday clamps to 0 (cap enforced from 0), garbage ZERNIO_DAILY falls back to 95
   const media = video || image;
   if (fbType === "story" && !media) return false;
   const ent = { platform: "facebook", accountId: env.ZERNIO_ACCOUNT || "6adfe7ed36dd6c3b8548414a" };
