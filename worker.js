@@ -13654,7 +13654,7 @@ async function cxGroupTick__0(env, C, now, dry, out, doPost) { // -> "posted" | 
   for (const g of cards.flat()) for (const r of cxClinched(C, g)) {
     if (st.q[r.id]) continue;
     const want = C.clubs ? CX_ARAB_CLUBS.has(r.id) || popular(r.en) : CX_ARAB_NT.test(r.en);
-    if (!want || isBanned(r.en, uaeFor(env, C)) || !fresh) { st.q[r.id] = fresh ? "skip" : "old"; changed = true; continue; }
+    if (!want || isBanned(r.en, uaeFor(env, C)) || !fresh) { if (fresh) { st.q[r.id] = "skip"; changed = true; } continue; } // wg42-F01: do not persist "old" — a stale tick must not permanently suppress a qualification card; the team is re-evaluated on the next fresh tick. TRIO CALL (undecided): this posts the qual card LATE; if the trio rules qual cards must never post late, revert this PR and keep "old" permanent.
     if (!doPost) return "ready";
     const nm = await cxNames(env, g.rows); if (nm.err) { out.push({ id: C.id, skip: nm.err }); break; }
     const pos = g.rows.findIndex((x) => x.id === r.id) + 1;
