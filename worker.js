@@ -876,6 +876,7 @@ async function d1Reconcile(env) { // copy KV-fallback markers back into D1 (INSE
     if (!list.length) { D1_FB_DIRTY = false; try { await d1MirrorReconcile(env); } catch {} return 0; }
     await d1First(env, "SELECT 1 AS one", []); // probe: D1 must answer before we replay
     const stmts = [];
+    const skipped = []; // g11-F07 (2026-12-01): entries skipped FOR CAUSE (unparseable payload / bad trust score) — logged below, not silently cleared
     for (const e of list) {
       if (!e || !e.k || !e.exp || e.exp <= Date.now()) continue;
       if (e.fb === "round") { // N-P1-7: a round/snap post whose D1 write failed (queued by d1RoundPutSafe) — replay the round_posts row, not a claims entry.
@@ -883,7 +884,7 @@ async function d1Reconcile(env) { // copy KV-fallback markers back into D1 (INSE
         if (p && p.comp != null && p.roundNo != null) {
           if (p.kind === "snap") stmts.push(["INSERT OR REPLACE INTO round_posts(comp, zone, round_no, kind, sig, settled_at, posted_at, expires_at) VALUES(?, ?, ?, 'snap', ?, ?, ?, ?)", [p.comp, p.zone || "", p.roundNo, p.sig || null, p.settledAt || null, Date.now(), e.exp]]);
           else { stmts.push(["DELETE FROM round_posts WHERE comp = ? AND zone = ? AND round_no = ? AND kind = 'round' AND expires_at <= ?", [p.comp, p.zone || "", p.roundNo, Date.now()]]); stmts.push(["INSERT OR IGNORE INTO round_posts(comp, zone, round_no, kind, sig, settled_at, posted_at, expires_at) VALUES(?, ?, ?, 'round', NULL, NULL, ?, ?)", [p.comp, p.zone || "", p.roundNo, Date.now(), e.exp]]); }
-        }
+        } else skipped.push(e.k + " round:unparseable-or-missing-comp-roundNo"); // g11-F07: cannot replay — log it below instead of dropping it silently
         continue;
       }
       if (e.fb === "block") { // P2-36: a blocked_fixtures payload that fell back to KV — replay it as its own row (reason/actor parsed from the payload JSON), not as a claims entry.
@@ -894,6 +895,7 @@ async function d1Reconcile(env) { // copy KV-fallback markers back into D1 (INSE
       if (e.fb === "trust") { // P2-36: an actor_trust record that fell back to KV — replay it (score/streak from the payload JSON).
         let p = null; try { p = JSON.parse(e.v || "{}"); } catch {}
         if (p && typeof p.score === "number") stmts.push(["INSERT OR REPLACE INTO actor_trust(actor, score, streak, updated_at, expires_at) VALUES(?, ?, ?, ?, ?)", [e.k.replace(/^trust:/, ""), p.score, p.streak || 0, Date.now(), e.exp]]);
+        else skipped.push(e.k + " trust:bad-score"); // g11-F07: cannot replay — log it below instead of dropping it silently
         continue;
       }
       stmts.push(["DELETE FROM claims WHERE key = ? AND expires_at <= ?", [e.k, Date.now()]]);
@@ -901,6 +903,11 @@ async function d1Reconcile(env) { // copy KV-fallback markers back into D1 (INSE
       if (e.goal) { const p = mcGoalKeyParts(e.k); if (p) { stmts.push(["DELETE FROM posted_goals WHERE fm_id = ? AND min_raw = ? AND team_key = ? AND pk = ? AND expires_at <= ?", [p.fmId, p.min, p.teamK, p.pk, Date.now()]]); stmts.push(["INSERT OR IGNORE INTO posted_goals(fm_id, min_raw, min_true, team_key, pk, posted_at, expires_at) VALUES(?, ?, ?, ?, ?, ?, ?)", [p.fmId, p.min, goalMin(p.min), p.teamK, p.pk, Date.now(), e.exp]]); } }
     }
     for (let i = 0; i < stmts.length; i += 40) await d1Batch(env, stmts.slice(i, i + 40));
+    // g11-F07 (2026-12-01): entries skipped FOR CAUSE are still cleared (an unparseable
+    // payload can never replay), but the clear no longer drops them SILENTLY — one guard
+    // line names them. Expired-skipped entries are NOT logged: they can never replay either,
+    // and that was always the intended behaviour.
+    if (skipped.length) { try { await guardLog(env, "d1_reconcile_skip", skipped.length + " skipped-for-cause, cleared without replay: " + skipped.join(", ").slice(0, 200), ["d1"]); } catch {} }
     // F-WAVE P2-R: clear ONLY what was replayed (expired-skipped entries are
     // included — they can never replay, same as the old whole-key delete).
     // An entry appended after d1FbList read the list stays queued.
