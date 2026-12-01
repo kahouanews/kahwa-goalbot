@@ -4387,6 +4387,7 @@ function srcF1FmtLap(sec) { // seconds (float) -> "M:SS.mmm", e.g. 107.934 -> "1
   } catch { return ""; }
 }
 async function srcF1FetchJson(url, o = {}) { // -> {status, ok, json} or null; never throws; SUB_N++ once per fetch
+  if (runCtx(o.env).subN >= SUB_LIM) return null; // 2026-12-01 (g41-F02): subrequest budget spent — leg unavailable this tick, failover continues (tennis srcTnFetchCached precedent)
   try {
     runCtx(o.env).subN++;
     const init = { signal: AbortSignal.timeout(o.timeoutMs || 10000) };
