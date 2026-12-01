@@ -13415,7 +13415,7 @@ async function cxCrestPrep(env, teams, budget = 3, africa = true) {
 
 // final Cloudinary chain (PNG intermediates, final JPEG) + 9:16 story; guard every text layer first
 async function cxChain(env, base, IL, tag) {
-  for (const l of IL) { const m = l.match(/^l_text:[^:]+:([^,]+)/); if (m) { const s = decodeURIComponent(decodeURIComponent(m[1])); if (guardText(s, true).block) return { err: "guard layer " + s.slice(0, 40) }; } }
+  for (const l of IL) { const m = l.match(/^l_text:[^:]+:([^,]+)/); if (m) { let s; try { s = decodeURIComponent(decodeURIComponent(m[1])); } catch { return { err: "guard layer undecodable" }; } if (guardText(s, true).block) return { err: "guard layer " + s.slice(0, 40) }; } } // wg41-F01: mirror t2Render g125 F3 — an undecodable layer must fail closed with {err}, never throw URIError out of cxChain
   const h = t2hash(IL.join("/") + base);
   let b = base, i = 0, part = 0;
   const up = async (url, id) => { const fd = new FormData(); fd.append("upload_preset", "kahwa_br"); fd.append("public_id", id); fd.append("file", url);
