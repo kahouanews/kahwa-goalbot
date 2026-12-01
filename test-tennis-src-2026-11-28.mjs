@@ -120,7 +120,7 @@ const setup = (m) => { modes = { ...m }; calls = { ls: 0, s365: 0, espn: 0 }; su
 // ---------- (3) ESPN parse ----------
 {
   const m = srcTnParseEspn(ESPN_PAYLOAD);
-  ok("ESPN-1 postponed event is dropped (2 of 3 kept)", m.length === 2, JSON.stringify(m.length));
+  ok("ESPN-1 postponed event is kept with st postponed (3 of 3)", m.length === 3 && m[2].st === "postponed", JSON.stringify(m)); // 2026-12-01 (g45-F03): postponed is emitted, not dropped
   ok("ESPN-2 live match sets [1,0] st in", m[0].id === "7000001" && m[0].sets[0] === 1 && m[0].sets[1] === 0 && m[0].st === "in", JSON.stringify(m[0]));
   ok("ESPN-3 scheduled match st pre", m[1].st === "pre" && m[1].home === "Novak Djokovic", JSON.stringify(m[1]));
 }
@@ -170,7 +170,7 @@ const setup = (m) => { modes = { ...m }; calls = { ls: 0, s365: 0, espn: 0 }; su
   setup({ ls: "throw", s365: "404", espn: "ok" });
   const env = fakeEnv(true);
   const out = await srcTennisDay(env, "20261128");
-  ok("FO-3 primary throw + alt1 404 -> alt2 (espn)", out.ok === true && out.via === "espn" && out.matches.length === 2, JSON.stringify(out.via));
+  ok("FO-3 primary throw + alt1 404 -> alt2 (espn)", out.ok === true && out.via === "espn" && out.matches.length === 3, JSON.stringify(out.via)); // 2026-12-01 (g45-F03): ESPN now keeps the postponed match
 }
 {
   setup({ ls: "500", s365: "throw", espn: "500" });
@@ -226,7 +226,7 @@ const setup = (m) => { modes = { ...m }; calls = { ls: 0, s365: 0, espn: 0 }; su
   const a = await srcTnFetch365(env, "20261128");
   const b = await srcTnFetchEspn(env, "20261128");
   ok("FETCH-1 srcTnFetch365 returns 3 parsed matches", Array.isArray(a) && a.length === 3, JSON.stringify(a?.length));
-  ok("FETCH-2 srcTnFetchEspn returns 2 parsed matches (postponed dropped)", Array.isArray(b) && b.length === 2, JSON.stringify(b?.length));
+  ok("FETCH-2 srcTnFetchEspn returns 3 parsed matches (postponed kept)", Array.isArray(b) && b.length === 3, JSON.stringify(b?.length)); // 2026-12-01 (g45-F03)
   const bad = await srcTnFetchLiveScore(env, "");
   ok("FETCH-3 empty day string returns null, never throws", bad === null);
 }
