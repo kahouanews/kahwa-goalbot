@@ -808,7 +808,7 @@ async function d1FbAddMany(env, entries) { // F-WAVE P1-9 (chunk 3, 2026-11-27):
     } finally { if (locked) await d1FbUnlock(env); }
   } catch {}
 }
-async function d1FbClear(env, keys) { // F-WAVE P2-R: targeted clear — remove ONLY the given entry keys (the reconciler passes what it replayed). Entries appended after the reconciler's read survive. keys === undefined keeps the legacy whole-key delete (explicit callers only; d1Reconcile never uses it).
+async function d1FbClear(env, keys, snapshot) { // F-WAVE P2-R: targeted clear — remove ONLY the given entry keys (the reconciler passes what it replayed). Entries appended after the reconciler's read survive. keys === undefined keeps the legacy whole-key delete (explicit callers only; d1Reconcile never uses it). fix-everything g06 (g11-F06): when snapshot (the replayed entries) is given, removal is key-version-aware — an entry is removed only when its stored (k, v, exp) triple still matches the snapshot, so a same-key replacement landing after the reconciler's read survives (its v/exp differ); without a snapshot the clear stays key-only (other callers, e.g. tests, are unaffected).
   try {
     const raw = d1RawKv(env); if (!raw || typeof raw.delete !== "function") return;
     if (!keys) { await raw.delete(D1_FB_KEY); return; }
@@ -817,11 +817,11 @@ async function d1FbClear(env, keys) { // F-WAVE P2-R: targeted clear — remove 
     const locked = await d1FbLock(env);
     try {
       let arr = []; try { arr = JSON.parse((await raw.get(D1_FB_KEY)) || "[]"); if (!Array.isArray(arr)) arr = []; } catch {}
-      const kept = arr.filter((e) => !(e && want.has(e.k)));
+      const kept = arr.filter((e) => !(e && want.has(e.k) && (!snapshot || snapshot.some((w) => w && w.k === e.k && String(w.v ?? "1") === String(e.v ?? "1") && w.exp === e.exp))));
       if (kept.length === arr.length) return; // nothing to remove (already gone)
       if (!kept.length) await raw.delete(D1_FB_KEY);
       else await raw.put(D1_FB_KEY, JSON.stringify(kept), { expirationTtl: 86400 });
-    } finally { if (locked) await d1FbUnlock(env); }
+    } finally { if (locked) await d1FbUnlock(env, locked); }
   } catch {}
 }
 async function d1FbRemove(env, key) { // N-P1-2 (Luna 2026-11-27): cancel one queued fallback marker (release tombstone) — read-modify-write of the one-key list; never throws. A reconcile running in the SAME tick may still replay a marker queued before the release (narrow race); a release followed by a later tick's reconcile can no longer resurrect the claim.
@@ -911,7 +911,8 @@ async function d1Reconcile(env) { // copy KV-fallback markers back into D1 (INSE
     // F-WAVE P2-R: clear ONLY what was replayed (expired-skipped entries are
     // included — they can never replay, same as the old whole-key delete).
     // An entry appended after d1FbList read the list stays queued.
-    await d1FbClear(env, list.filter((e) => e && e.k).map((e) => e.k)); D1_FB_DIRTY = false;
+    // fix-everything g06 (g11-F06): pass the replayed entries as the snapshot so the clear is key-version-aware — a same-key replacement landing after the read survives (its v/exp differ from the replayed triple) instead of being deleted with the stale value.
+    await d1FbClear(env, list.filter((e) => e && e.k).map((e) => e.k), list.filter((e) => e && e.k)); D1_FB_DIRTY = false;
     try { await d1MirrorReconcile(env); } catch {} // N-P1-3: retry any failed D1→DO mirrors on the same reconcile pass
     await guardLog(env, "d1_recovered", `reconciled ${list.length} KV-fallback markers into D1`, ["d1"]);
     return list.length;
