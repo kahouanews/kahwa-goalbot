@@ -9094,7 +9094,7 @@ async function kickoffTick(env, dry = false, token = null) { // poll today's pop
       if (!dry && env.ENABLED === "false") { out.push({ ...base, skip: "disabled" }); continue; }
       const top = isTopMatch(e.home, e.away), arab = CX_ARAB_NT.test(e.home) || CX_ARAB_NT.test(e.away);
       CAP_TIER = top ? "B" : "C"; // TOP kickoff = tier B, like run__0 (FB_CAP-2); others tier C (DAILY_CAP)
-      let capRes = null; if (!dry && !(capRes = await dayCap(env, top))) { CAP_TIER = ""; out.push({ ...base, skip: "cap" }); continue; }
+      let capRes = null, capErr = null; if (!dry && !(capRes = await dayCap(env, top).catch((e) => { capErr = e; return false; }))) { CAP_TIER = ""; if (capErr) { try { await guardLog(env, "cap_throw", "kickoff :: " + capDayKey() + " :: " + String(capErr && capErr.message || capErr).slice(0, 80), []); } catch {} } out.push({ ...base, skip: "cap" }); continue; } // 2026-11-30 (g88 F1, H-2 pattern): dayCap THROWS when the pday: read/put fails (strict capReadN) — the unguarded call used to escape kickoffTick and kill the whole tick's remaining KOs (no out array, no skips). .catch turns the throw falsy so the existing false branch handles both; no claim is held yet at this site, so nothing to release (unlike ranking/POTW/TOTW); no slot was taken (the throw precedes the increment), so no capUndo. Skip stays "cap" (already in TICK_SKIP_LOG, so logTickSkips surfaces it); the cap_throw row carries the distinguishable cause.
       CAP_TIER = "";
       let ar = koCaption(e, L.ar);
       if (!ar) { await capUndo(env, capRes && capRes.dayKey); out.push({ ...base, skip: "bad_name" }); continue; } // safety net: mangled team name — drop, do not publish
