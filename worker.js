@@ -6389,7 +6389,7 @@ function ytParseTeams(title) {
   const okTeams = (a, b) => a.split(/\s+/).length <= 4 && b.split(/\s+/).length <= 4 && !/\d+\s*-\s*\d+/.test(a + " " + b) && !/\bU\d{2}\b/.test(a + " " + b);
   for (const seg of title.split("|").map((x) => x.replace(/LIVE\s*🔴|🔴/g, "").trim())) {
     if (/[!?]/.test(seg)) continue;
-    const m = seg.match(/^(.{3,40}?)\s*(?:(\d+)\s*-\s*(\d+)|\s-\s|-|\svs\.?\s)\s*(.{3,40})$/i);
+    const m = seg.match(/^(.{3,40}?)\s*(?:(\d+)\s*-\s*(\d+)|\s-\s|\svs\.?\s)\s*(.{3,40})$/i); // wg15-F03: no bare "-" separator — it split hyphenated names ("Paris Saint-Germain" -> "Paris Saint" / "Germain vs Real Madrid"); an unspaced "A-B" title now returns null (skipped) instead of posting garbled teams
     if (m) { const a = m[1].trim(), b = m[4].trim(); if (okTeams(a, b)) return { a, b, hs: m[2], as: m[3] }; }
     // 2026-11-30 (g60): two more evidenced live formats — Serie A
     // "INTER-GENOA 4-0" (teams hyphen-joined, score trailing) and Ligue 1
