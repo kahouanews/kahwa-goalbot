@@ -5560,10 +5560,11 @@ async function foEvaluate(env, dry = false) { // evaluate pending events vs the 
 async function actorStaleCheck(env, actorNewest) {
   try {
     const now = Date.now();
+    if (!Object.values(actorNewest || {}).some(Boolean)) return; // 2026-12-01 (phase2 g51-F02): cold path — no actor has a baseline newest, so nothing can fire; skip the stamp AND the bundle fetch instead of burning both on a check that cannot log
     const checkedAt = parseInt((await env.STATE.get("actor:stale:checkedAt")) || "0", 10) || 0;
     if (now - checkedAt < 3600000) return; // throttled 1x/hour — bounds the cost to 24 FotMob bundle fetches/day
+    await env.STATE.put("actor:stale:checkedAt", String(now)); // 2026-12-01 (phase2 g51-F02): DIRECT put, not putBatched — the throttle stamp must not be lost at the final flush (a lost stamp re-fetches the bundle next tick and can repeat the per-day latch line). One KV write/hour. The stamp stays BEFORE the bundle fetch by design: it is what bounds bundle cost while FotMob is down, so a FotMob outage still costs the check up to 1h of delay after recovery — accepted, not fixed here.
     const put = env.STATE.putBatched ? env.STATE.putBatched.bind(env.STATE) : env.STATE.put.bind(env.STATE);
-    await put("actor:stale:checkedAt", String(now));
     const bundle = await fmBundleCached(env, ymd(new Date()));
     if (!bundle) return; // FotMob down — fail closed, no lines
     const day = ymd(new Date());
