@@ -1973,6 +1973,7 @@ async function espnProofStats(env, sc, day) { // ESPN summary numbers for one fi
 async function verifyFtStatsFinal(det, st, kind, ctx) { // async L0–L5 path (FT only; kind is "ft" at both call sites). ctx: {env, fmid, goals:{home,away}, nowMs, attempt, day, sc, dry}. Returns {ok, why, holdable, decision} — decision ∈ render|hold|drop. The call site acts: render -> attach stats; hold -> bounded retry (ftStatsHold, hn<=2); drop -> plain FT card NOW (the FT post is never delayed past the deadline). Never throws: any internal error degrades to drop — a stale-stats card must never render on an exception path.
   const env = ctx.env, nowMs = ctx.nowMs || Date.now();
   const done = (ok, why, holdable, decision) => ({ ok, why, holdable: !!holdable, decision: decision || (ok ? "render" : (holdable ? "hold" : "drop")) });
+  if (kind !== "ft") return done(false, "ft-stats-kind-not-ft", false); // 2026-12-01 (fix-everything g22-F02): kind was dead in this FT-only path — a non-"ft" kind now degrades to drop (plain FT card now) instead of silently verifying under the wrong contract
   try {
     const isFm = !!(st && st._period); // fm-sourced (fmStatsFrom) vs ESPN-sourced (no _period — cumulative by construction)
     // --- sampling first (feeds L0 + L4 + the deadline clock; dry reads only, never writes) ---
