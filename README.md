@@ -6,7 +6,23 @@ match goals, kickoffs and full-times to the Kahwa Sports Facebook page
 
 ## Live state
 
-- **Live version #163 (`8c8b5f33`), deployed 22 Nov 2026 11:56:52 CET** — the
+- **Repo head `5fbbb475` (main, 1 Dec 2026)** — `worker.js` 15,186 lines,
+  1,693,158 bytes, sha256 `fa00ca5f…`. The last snapshotted live version in
+  this file is #163 (22 Nov 2026, see Deploy history below); the repo has
+  moved hundreds of commits since that snapshot (288 commits / 183 files
+  already at 30 Nov), so the #163 block is history, not current live state.
+  `manifest.json` in this repo is likewise stale (still live #156, last
+  re-derived 30 Nov 2026 22:13 UTC).
+- **Publishing STOPPED — `ENABLED=false`, `ENABLED2=true`** (wrangler.toml,
+  repo main): Sports posting stopped 30 Nov 2026 (PR #162). Do not read the
+  older "ENABLED/ENABLED2=true" line in the history below as current.
+- Cron `* * * * *` (every minute). 59 bindings, DAILY_CAP=200.
+  (44 plain vars incl. `D1_PRIMARY`, 10 secrets, 1 KV, 1 DO, 2 services,
+  1 D1 — wrangler.toml, repo main.)
+
+## Deploy history (Nov 2026)
+
+- Live version #163 (`8c8b5f33`), deployed 22 Nov 2026 11:56:52 CET — the
   Algeria Cup patch (E39: `ALG_CUP_RE` + "Algeria Cup", bare-"Cup" from the
   algeria actor only, `LG_MORE` "Algeria Cup" line; deploy before the 3 Dec
   cup start) **plus, by a race, the S4 patch** (E25 Xavi dict — "Xavi" /
@@ -43,8 +59,6 @@ match goals, kickoffs and full-times to the Kahwa Sports Facebook page
   audit-log entry and changed no binding — no functional change. Tests 30/30
   new (test-af-verify); goalbot-fixes 41/41. Verified: live sourcemap
   `sourcesContent[0]` sha256 == local `worker.js` (re-verified 21:37Z).
-- Cron `* * * * *` (every minute). 57 bindings, DAILY_CAP=200,
-  ENABLED/ENABLED2=true.
 - Older live: #155 `92753ba4` (21 Nov 2026 20:32 CET, `API_FOOTBALL_KEY`
   secret put); #152 `6050da4e` (21 Nov 2026 20:21 CET, /health hang fix,
   2.5 s caps); #151 `799233ee` (20:16 CET, /health 5 s caps); #150
@@ -63,14 +77,15 @@ gate, the deploy, and the live-bundle sha256 + service verification. The
 one-off script that deployed #163 without a PR is the reason this rule
 exists; ad-hoc deploy scripts are banned. Full record:
 `~/workspace/kahwa-project/live-sync/deploy.py` +
-`test_deploy_guard.py` (21 tests, incl. the synthetic unmirrored-change
+`test_deploy_guard.py` (28 checks, incl. the synthetic unmirrored-change
 refusal proof).
 
 ## Files
 
-- `worker.js` — the deployed source (live #163, sha256 `93a24645…`, see `manifest.json`).
+- `worker.js` — the deployed source (repo main @ `5fbbb475`: 15,186 lines,
+  sha256 `fa00ca5f…`; `manifest.json` still records live #156 — stale).
 - `wrangler.toml` — worker config (crons, bindings, compat date).
-- `test-*.mjs` — the test suite (run with node).
+- `test-*.mjs` — the test suite (313 files, run with node).
 - `audit-teams.mjs`, `build-fm-seed.mjs`, `build_matrix.mjs` — helpers.
 - `manifest.json` — live manifest (version, bindings, source sha256).
 - `live-sync.meta.json` — live-sync metadata.
