@@ -2836,10 +2836,11 @@ async function afFetch(env, path) { // parsed JSON or null — every failure is 
         // AF_RELAY_FALLBACK ("skip" today: null, same as before, but loud).
         const stamp = (rr.headers && typeof rr.headers.get === "function") ? rr.headers.get("x-af-upstream-status") : null;
         if (stamp === null || stamp === undefined) { await guardLog(env, "af_relay_fail", "relay " + rr.status + " " + path, ["af"]).catch(() => null); if (AF_RELAY_FALLBACK !== "direct") return null; /* relay-side failure, fallback is skip -> null; "direct" falls through below */ }
-        return null; // relay answered (upstream status incl. suspended/429 passed through): treat as upstream answer, never fall back to direct
+        if (stamp !== null && stamp !== undefined) return null; // relay answered (upstream status incl. suspended/429 passed through): treat as upstream answer, never fall back to direct. 2026-12-01 (fix-everything g28-F01): the old unconditional return made the stamp-null + "direct" fall-through unreachable, contradicting the comment above — now a stamp-null relay failure with fallback "direct" reaches the direct fetch. Inert while AF_RELAY_FALLBACK is "skip".
       } catch { if (AF_RELAY_FALLBACK !== "direct") return null; /* relay unreachable -> fall through to direct */ }
     }
-    const r = await fetch(AF_BASE + path, { headers, ...(sig ? { signal: sig } : {}) });
+    const sigD = (typeof AbortSignal !== "undefined" && AbortSignal.timeout) ? AbortSignal.timeout(AF_TIMEOUT_MS) : undefined; // 2026-12-01 (fix-everything g28-F01): fresh signal for the direct attempt — the relay attempt may have consumed the shared one (timeout path), which would abort the direct fetch instantly
+    const r = await fetch(AF_BASE + path, { headers, ...(sigD ? { signal: sigD } : {}) });
     if (!r.ok) return null;
     return await r.json();
   } catch { return null; }
