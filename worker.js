@@ -5548,7 +5548,7 @@ async function foEvaluate(env, dry = false) { // evaluate pending events vs the 
   }
   const keep = fresh.filter((x) => !out.alive.includes(x.uri) && (!out.wouldPost.includes(x.uri) || out.postFailed.includes(x.uri))); // drop alive + handled events; keep grace-period, inconclusive, and failed/gated ones for retry
   if (!dry) { // persist the decision (real ticks only; dry runs are read-only)
-    const sig = [out.liveOk, out.liveLastOk, out.pending, out.wouldPost.length, out.alive.length, out.inconclusive.length, out.posted.length, out.postFailed.length, out.makeAccepted.length, out.apAccepted.length].join("|");
+    const sig = [out.liveOk, out.liveLastOk, out.pending, out.wouldPost.length, out.alive.length, out.inconclusive.length, out.posted.length, out.postFailed.length, out.makeAccepted.length, out.apAccepted.length, out.wouldPost.join(","), out.alive.join(","), out.inconclusive.join(","), out.posted.join(","), out.postFailed.join(","), out.makeAccepted.join(","), out.apAccepted.join(",")].join("|"); // 2026-12-01 (phase2 g51-F04): counts-only sig went stale when the pending set changed identity but not counts — the decision's URIs ride in the sig, so fo:shadow:last is rewritten when the named events change
     const put = env.STATE.putBatched ? env.STATE.putBatched.bind(env.STATE) : env.STATE.put.bind(env.STATE); // DO RADICAL (2026-11-19): batched (flushed once per tick by kvFlush)
     if (sig !== FO_SHADOW_SIG) { FO_SHADOW_SIG = sig; try { await put("fo:shadow:last", JSON.stringify({ ...out, at: new Date().toISOString() })); } catch {} } // write only when the decision CHANGED (was: identical write every tick)
     if (keep.length !== list.length) { try { await put("fo:pending", JSON.stringify(keep)); } catch {} }
