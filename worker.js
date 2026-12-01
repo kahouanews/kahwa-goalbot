@@ -5829,7 +5829,7 @@ async function run__0(env, dry = false) {
           cupFinalChecks++;
           const cf = await isCupFinal(env, scF);
           if (cf === "final") {
-            ar = toArabic(p.record?.text || "", actor, { isFinal: true }); // 2026-11-27 (N-P2-4): this call stays EXACTLY { isFinal: true } — test-cup-final pins that literal string. The per-item relaxation is already applied by the FIRST toArabic call above (which is where the ban is decided); the re-run only fires when the first parse returned null, so the only lost case is a UAE Asian Cup final whose text fails the first parse but passes the final-parse (it then re-hits the strict ban). Narrow enough to accept over breaking the pinned test; the item is held by the gate_drop path below, not silently posted.
+            ar = toArabic(p.record?.text || "", actor, { isFinal: true, allowUaeNt: uaeNt }); // 2026-12-01 (phase2 g52-F01): the re-run carries the per-item UAE relaxation from the first call above — without it a new-league cup final whose text carries a UAE-banned token (uaeLive true) and fails the first parse on the 0-big sync gates re-hit the strict ban and dropped. test-cup-final pins this literal (L344 updated in the same change). Note: a pure Asian Cup item never reaches this re-run (isNewLeagueCup excludes it) — the live class is new-league cup finals with a UAE token.
             if (ar) isFinalPost = true;
           } else if (cf === "unknown") {
             await guardLog(env, "cupfinal_unknown", `${scF.home} vs ${scF.away} — ${scF.league}`, [actor]);
