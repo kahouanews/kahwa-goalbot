@@ -46,7 +46,7 @@ const TEAMS = {
   "MC Alger": "مولودية الجزائر", "USM Alger": "اتحاد العاصمة", "CR Belouizdad": "شباب بلوزداد",
   "ES Setif": "وفاق سطيف", "JS Kabylie": "شبيبة القبائل", "CS Constantine": "شباب قسنطينة",
   "MC Oran": "مولودية وهران", "JS Saoura": "شبيبة الساورة", "Paradou AC": "نادي بارادو",
-  "Témouchent": "عين تموشنت", "Ben Aknoun": "نجم بن عكنون", "ASO Chlef": "جمعية الشلف",
+  "Témouchent": "شباب عين تموشنت", "Ben Aknoun": "نجم بن عكنون", "ASO Chlef": "جمعية الشلف",
   "MB Rouisset": "مستقبل الرويسات", "NC Magra": "نجم مقرة", "USM Khenchela": "اتحاد خنشلة", "ES Mostaganem": "اتحاد مستغانم",
   "Olympique Akbou": "أولمبي أقبو", "MC El Bayadh": "مولودية البيض", "Benfica": "بنفيكا", "Porto": "بورتو", "Sporting CP": "سبورتينغ لشبونة", "Ajax": "أياكس",
   "Celtic": "سلتيك", "Galatasaray": "غلطة سراي", "Fenerbahçe": "فنربخشة",
