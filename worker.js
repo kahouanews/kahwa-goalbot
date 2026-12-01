@@ -718,12 +718,12 @@ async function d1SnapGet(env, comp, suf, roundNo) { // {rnd, sig, t} or null; ne
   if (!d1On(env)) return null;
   try { const row = await d1RoundGet(env, comp, (suf || "").replace(/^:/, ""), roundNo, "snap"); if (!row) return null; return { rnd: roundNo, sig: row.sig, t: row.settled_at }; } catch { return null; }
 }
-async function d1RoundPosted(env, comp, suf, roundNo) { // true = round already posted. Never throws. D1 first, then KV; FAIL-CLOSED (skip the standings post) only when D1 AND KV both fail to answer.
+async function d1RoundPosted(env, comp, suf, roundNo) { // true = round already posted. Never throws. D1 first, then KV; FAIL-CLOSED (skip the standings post) when D1 AND KV both fail to answer, or when the KV read throws while D1 is on (g09-F01: an unreadable KV is unknown, not "not posted").
   const zone = (suf || "").replace(/^:/, ""), rk = `st:round:${comp}${suf || ""}:${roundNo}`;
   if (d1On(env)) {
     let d1err = false;
     try { if (await d1RoundGet(env, comp, zone, roundNo, "round")) return true; } catch { d1err = true; }
-    try { if (await env.STATE.get(rk)) return true; } catch (e) { if (d1err) { try { await guardLog(env, "d1_read_fail", "round_posts " + comp + " r" + roundNo + " skipped=1", ["d1"]); } catch {} return true; } }
+    try { if (await env.STATE.get(rk)) return true; } catch (e) { if (env.STATE && typeof env.STATE.get === "function") { try { await guardLog(env, "d1_read_fail", "round_posts " + comp + " r" + roundNo + " skipped=1", ["d1"]); } catch {} return true; } } // fix-everything g06 (g09-F01): a KV read exception is "unknown", not "not posted", even when the D1 read succeeded with no row — the old `if (d1err)` swallowed it and re-posted the standings table (29 Nov duplicate). No STATE binding at all means no KV mirror can exist, so that case still falls through.
     if (d1err) { // N-P1-7 (Luna 2026-11-27): D1 missed AND the KV mirror is absent — the KV mirror write may have failed too, so "absent" is not proof the round is unposted. A queued round fallback entry IS proof it posted; an unreadable fallback list is unknown, not "not posted" — fail closed either way. (Read the list directly, not via d1FbList — that helper swallows read errors and would turn "unreadable" into "absent".)
       try { const raw = d1RawKv(env); let has = false; if (raw && typeof raw.get === "function") { const arr = JSON.parse((await raw.get(D1_FB_KEY)) || "[]"); if (Array.isArray(arr)) has = arr.some((e) => e && e.k === rk); } if (has) return true; } catch { try { await guardLog(env, "d1_read_fail", "round_posts " + comp + " r" + roundNo + " fb_unreadable skipped=1", ["d1"]); } catch {} return true; }
     }
