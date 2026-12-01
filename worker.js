@@ -5236,9 +5236,10 @@ async function awardsTick(env, o = {}) {
                 if (bp === true) { posted = true; out.potw = { ok: true, posted: true, via: "buffer:" + (typeof LAST_VIA !== "undefined" ? LAST_VIA : "chain"), winner: w.name, image: image || null }; }
                 else if (bp) { out.potw = { ok: false, err: "chain_skip:" + bp }; }
                 else {
-                  const mon = "count2:" + new Date().toISOString().slice(0, 7);
-                  const n = parseInt((await env.STATE.get(mon)) || "0");
-                  if (n >= parseInt(env.MONTHLY_CAP2 || "450")) { out.potw = { ok: false, err: "make_cap" }; }
+                  const mon = "count2:" + new Date().toISOString().slice(0, 7), rawMon = (await env.STATE.get(mon)) || "0", nRaw = parseInt(rawMon), capRaw = parseInt(env.MONTHLY_CAP2 || "450");
+                  const n = Number.isFinite(nRaw) ? nRaw : 0, cap = Number.isFinite(capRaw) ? capRaw : 450;
+                  if (n !== nRaw || cap !== capRaw) await guardLog(env, "monthly_cap_nan", `count2=${rawMon} cap2=${env.MONTHLY_CAP2}`, ["md" + rnd.round]); // wg15-F02: corrupt counter/cap: repair to 0/450 instead of silently bypassing the monthly cap
+                  if (n >= cap) { out.potw = { ok: false, err: "make_cap" }; }
                   else {
                     await env.STATE.put(mon, String(n + 1), { expirationTtl: 3456000 });
                     const mk = await makeAccept(env, env.MAKE_WEBHOOK2, { message: msg, link: "", image });
@@ -5311,9 +5312,10 @@ async function awardsTick(env, o = {}) {
                 if (bp === true) { posted = true; out.totw = { ok: true, posted: true, via: "buffer:" + (typeof LAST_VIA !== "undefined" ? LAST_VIA : "chain"), image: image || null }; }
                 else if (bp) { out.totw = { ok: false, err: "chain_skip:" + bp }; }
                 else {
-                  const mon = "count2:" + new Date().toISOString().slice(0, 7);
-                  const n = parseInt((await env.STATE.get(mon)) || "0");
-                  if (n >= parseInt(env.MONTHLY_CAP2 || "450")) { out.totw = { ok: false, err: "make_cap" }; }
+                  const mon = "count2:" + new Date().toISOString().slice(0, 7), rawMon = (await env.STATE.get(mon)) || "0", nRaw = parseInt(rawMon), capRaw = parseInt(env.MONTHLY_CAP2 || "450");
+                  const n = Number.isFinite(nRaw) ? nRaw : 0, cap = Number.isFinite(capRaw) ? capRaw : 450;
+                  if (n !== nRaw || cap !== capRaw) await guardLog(env, "monthly_cap_nan", `count2=${rawMon} cap2=${env.MONTHLY_CAP2}`, ["md" + rnd.round]); // wg15-F02: corrupt counter/cap: repair to 0/450 instead of silently bypassing the monthly cap
+                  if (n >= cap) { out.totw = { ok: false, err: "make_cap" }; }
                   else {
                     await env.STATE.put(mon, String(n + 1), { expirationTtl: 3456000 });
                     const mk = await makeAccept(env, env.MAKE_WEBHOOK2, { message: msg, link: "", image });
@@ -5660,20 +5662,21 @@ async function foPost(env, ev) { // ARMED MODE ONLY: post one dead-worker event 
     if (r === "guard_block") { await guardLog(env, "failover_guard_block", ev.kind + " " + ev.actor + " " + ev.eventTime + " :: pre-publish guard refused it", [ev.actor]); return "blocked"; } // will never pass the guard — drop
     // v91: chain failed — try the AP overflow, then Make, before giving up. foPost previously had NO fallback at all, so on a Zernio-capped day every failover retry died in the chain and the event aged out of fo:pending unposted (Denmark-Norway + Wales-Portugal FTs, 2026-11-17).
     {
-      const mon = "count:" + new Date().toISOString().slice(0, 7);
-      const n = parseInt((await env.STATE.get(mon)) || "0");
-      const apk = "apcount:" + new Date().toISOString().slice(0, 7);
-      const useAP = env.AP_WEBHOOK && ((await env.STATE.get("aptest")) || (env.AP_OVERFLOW === "true" && (n >= parseInt(env.MONTHLY_CAP || "480") || await zernioCapped(env)) && parseInt((await env.STATE.get(apk)) || "0") < 900));
+      const mon = "count:" + new Date().toISOString().slice(0, 7), rawMon = (await env.STATE.get(mon)) || "0", nRaw = parseInt(rawMon), capRaw = parseInt(env.MONTHLY_CAP || "480");
+      const n = Number.isFinite(nRaw) ? nRaw : 0, cap = Number.isFinite(capRaw) ? capRaw : 480;
+      if (n !== nRaw || cap !== capRaw) await guardLog(env, "monthly_cap_nan", `count=${rawMon} cap=${env.MONTHLY_CAP}`, [ev.actor]); // wg15-F02: corrupt counter/cap: repair to 0/480 instead of silently bypassing the monthly cap
+      const apk = "apcount:" + new Date().toISOString().slice(0, 7), rawApk = (await env.STATE.get(apk)) || "0", apn = Number.isFinite(parseInt(rawApk)) ? parseInt(rawApk) : 0;
+      const useAP = env.AP_WEBHOOK && ((await env.STATE.get("aptest")) || (env.AP_OVERFLOW === "true" && (n >= cap || await zernioCapped(env)) && apn < 900));
       if (useAP) {
         await env.STATE.delete("aptest");
-        await env.STATE.put(apk, String(parseInt((await env.STATE.get(apk)) || "0") + 1), { expirationTtl: 3456000 });
+        await env.STATE.put(apk, String(apn + 1), { expirationTtl: 3456000 });
         await env.STATE.put("aplast", JSON.stringify({ t: new Date().toISOString(), message: text.slice(0, 120) }), { expirationTtl: 604800 });
         let apRes = { accepted: false, postId: null }; try { apRes = await makeAccept(env, env.AP_WEBHOOK, { target_page: "Kahwa sports", text: text, image_url: ev.image || "" }); } catch { apRes = { accepted: false, postId: null }; }
         if (apRes.accepted) { await guardLog(env, "failover_ap_accepted", ev.kind + " " + ev.actor + " " + ev.eventTime + " :: via activepieces (unverified — webhook 2xx only" + (apRes.postId ? ", post id " + apRes.postId : "") + ") " + String(ev.message || "").slice(0, 80), [ev.actor, "activepieces"]); return "ap_accepted"; } // NOT "posted": webhook acceptance is not a verified Facebook publish
-        await env.STATE.put(apk, String(Math.max(0, parseInt((await env.STATE.get(apk)) || "0") - 1)), { expirationTtl: 3456000 }); // (perfile followup-f, 2026-11-30) refund the AP count on refusal — mirrors the Make refund below and PR #166's koPublish fix; the old code burned one of the 900 monthly AP slots per refused webhook, so a sustained AP outage exhausted the cap and forced premature Make fallback
+        await env.STATE.put(apk, String(Math.max(0, (parseInt((await env.STATE.get(apk)) || "0") || 0) - 1)), { expirationTtl: 3456000 }); // (perfile followup-f, 2026-11-30) refund the AP count on refusal — mirrors the Make refund below and PR #166's koPublish fix; the old code burned one of the 900 monthly AP slots per refused webhook, so a sustained AP outage exhausted the cap and forced premature Make fallback
         await guardLog(env, "ap_failed", ev.kind + " " + ev.actor + " " + ev.eventTime + " :: AP webhook failed, trying Make", [ev.actor]);
       }
-      if (env.MAKE_WEBHOOK && n < parseInt(env.MONTHLY_CAP || "480")) {
+      if (env.MAKE_WEBHOOK && n < cap) {
         await env.STATE.put(mon, String(n + 1), { expirationTtl: 3456000 });
         let mkRes = { accepted: false, postId: null }; try { mkRes = await makeAccept(env, env.MAKE_WEBHOOK, { message: text, image: ev.image || "", source: ev.uri || "" }); } catch { mkRes = { accepted: false, postId: null }; }
         if (mkRes.accepted) { await guardLog(env, "failover_make_accepted", ev.kind + " " + ev.actor + " " + ev.eventTime + " :: via make (unverified — webhook 2xx only" + (mkRes.postId ? ", post id " + mkRes.postId : "") + ") " + String(ev.message || "").slice(0, 80), [ev.actor, "make"]); return "make_accepted"; } // NOT "posted": Make acceptance is not a verified Facebook publish (2026-11-19 FT was "posted via make" but never landed). lastOk is NOT set, no success counter moves; the fo claim stays held so it cannot re-post.
@@ -6352,13 +6355,14 @@ async function run__0(env, dry = false) {
         if (okb === true && storyable) STORY_AFTER.push({ kind, text: ar.split("\n")[0], card: image });
         if (okb === true) { try { const psc = parseScore(ar); await postFixtureRecord(env, { fmId: kind === "goal" ? goalMid : kind === "ft" ? ftMid : kind === "ht" ? htMid : kind === "ko" ? koMid : null, home: (card && card.homeEn) || (psc && psc.home) || "", away: (card && card.awayEn) || (psc && psc.away) || "", day: ymd(new Date(p.indexedAt)), league: (card && card.lgEn) || (psc && psc.league) || "", kind, score: psc ? psc.hs + "-" + psc.as : "", postId: "", actor, via: "feed" }); } catch {} } // DESIGN §7.1: every published post gets a posted-fixture row (the phantom audit's input)
         if (okb) { if (okb !== true) { await capUndo(env, capRes && capRes.dayKey); if (evK) await unclaim(env, evK); await unclaimAll(env, evgK); if (skK) await unclaim(env, skK); if (skFmK) await unclaim(env, skFmK); if (okb !== "dup_block") unpush(); /* g59 F1: nothing went out — except dup_block, whose content IS already out (settled, like send2) so it stays counted */ if (okb === "quota_skip" || okb === "budget" || okb === "guard_block") blockedAny = true; } else { if ((kind === "ht" && !htMid) || (kind === "ft" && !ftMid)) { try { await guardLog(env, kind + "_text_key_only", ar, [actor, "no-fm-id"]); } catch {} } if (kind === "goal") { await feedGoalMark(env, goalMid, goalSc, goalGtV, goalScore); if (postAgeMin > GOAL_LATE_SLA_MIN + 3) await guardLog(env, "goal_late_post", ar, [actor, "age_min=" + Math.round(postAgeMin)]); } } continue; } // 2026-11-17 v78: release the shared KO key too; guard_block / dup_block / quota_skip: nothing went out; release the ev claim so a later retry can post. 2026-11-22: "budget" (subrequest limit) must ALSO hold the high-water mark — without it the next tick never re-fetches the item and the goal is swallowed (Bellingham 66'). 2026-11-27 (F-wave P1-K): guard_block holds the mark too — the same swallow, via the guard instead of the budget.
-        const mon = "count:" + new Date().toISOString().slice(0, 7);
-        const n = parseInt((await env.STATE.get(mon)) || "0");
-        const apk = "apcount:" + new Date().toISOString().slice(0, 7);
-        const useAP = env.AP_WEBHOOK && ((await env.STATE.get("aptest")) || (env.AP_OVERFLOW === "true" && (n >= parseInt(env.MONTHLY_CAP || "480") || await zernioCapped(env)) && parseInt((await env.STATE.get(apk)) || "0") < 900)); // v91: AP fires on the Zernio DAILY cap too, not only the monthly cap
+        const mon = "count:" + new Date().toISOString().slice(0, 7), rawMon = (await env.STATE.get(mon)) || "0", nRaw = parseInt(rawMon), capRaw = parseInt(env.MONTHLY_CAP || "480");
+        const n = Number.isFinite(nRaw) ? nRaw : 0, cap = Number.isFinite(capRaw) ? capRaw : 480;
+        if (n !== nRaw || cap !== capRaw) await guardLog(env, "monthly_cap_nan", `count=${rawMon} cap=${env.MONTHLY_CAP}`, [actor]); // wg15-F02: corrupt counter/cap: repair to 0/480 instead of silently bypassing the monthly cap (a NaN count wrote "NaN" back and never self-healed)
+        const apk = "apcount:" + new Date().toISOString().slice(0, 7), rawApk = (await env.STATE.get(apk)) || "0", apn = Number.isFinite(parseInt(rawApk)) ? parseInt(rawApk) : 0;
+        const useAP = env.AP_WEBHOOK && ((await env.STATE.get("aptest")) || (env.AP_OVERFLOW === "true" && (n >= cap || await zernioCapped(env)) && apn < 900)); // v91: AP fires on the Zernio DAILY cap too, not only the monthly cap
         if (useAP) {
           await env.STATE.delete("aptest");
-          await env.STATE.put(apk, String(parseInt((await env.STATE.get(apk)) || "0") + 1), { expirationTtl: 3456000 });
+          await env.STATE.put(apk, String(apn + 1), { expirationTtl: 3456000 });
           await env.STATE.put("aplast", JSON.stringify({ t: new Date().toISOString(), message: ar.slice(0, 120) }), { expirationTtl: 604800 });
           let apRes = { accepted: false, postId: null }; try { apRes = await makeAccept(env, env.AP_WEBHOOK, { target_page: "Kahwa sports", text: ar, image_url: image }); } catch { apRes = { accepted: false, postId: null }; }
           if (!apRes.accepted) { await capUndo(env, capRes && capRes.dayKey); if (evK) await unclaim(env, evK); await unclaimAll(env, evgK); if (skK) await unclaim(env, skK); if (skFmK) await unclaim(env, skFmK); await guardLog(env, "ap_failed_release", ar, [actor]); blockedAny = true; unpush(); continue; } // 2026-11-17 v78: a failed overflow post must release every dedupe claim so the next tick can retry
@@ -6368,7 +6372,7 @@ async function run__0(env, dry = false) {
           if (storyable) STORY_AFTER.push({ kind, text: ar.split("\n")[0], card: image }); // 2026-11-30 (g59 F2): the AP-accepted leg is a confirmed publish like Make — it was the only leg that queued no story (Buffer + Make both do)
           continue;
         }
-        if (n >= parseInt(env.MONTHLY_CAP || "480")) { await capUndo(env, capRes && capRes.dayKey); if (evK) await unclaim(env, evK); await unclaimAll(env, evgK); if (skK) await unclaim(env, skK); if (skFmK) await unclaim(env, skFmK); await guardLog(env, "make_cap_release", ar, [actor]); blockedAny = true; unpush(); continue; } // 2026-11-17 v78: a Make-cap block must release every dedupe claim so the next tick can retry — the Libya KO + Tunisia goal were poisoned here (claimed, never posted, swallowed for 6h)
+        if (n >= cap) { await capUndo(env, capRes && capRes.dayKey); if (evK) await unclaim(env, evK); await unclaimAll(env, evgK); if (skK) await unclaim(env, skK); if (skFmK) await unclaim(env, skFmK); await guardLog(env, "make_cap_release", ar, [actor]); blockedAny = true; unpush(); continue; } // 2026-11-17 v78: a Make-cap block must release every dedupe claim so the next tick can retry — the Libya KO + Tunisia goal were poisoned here (claimed, never posted, swallowed for 6h)
         await env.STATE.put(mon, String(n + 1), { expirationTtl: 3456000 });
         let mkRes = { accepted: false, postId: null }; try { mkRes = await makeAccept(env, env.MAKE_WEBHOOK, { message: ar, image, source: p.uri }); } catch { mkRes = { accepted: false, postId: null }; }
         if (!mkRes.accepted) { await env.STATE.put(mon, String(n), { expirationTtl: 3456000 }); await capUndo(env, capRes && capRes.dayKey); if (evK) await unclaim(env, evK); await unclaimAll(env, evgK); if (skK) await unclaim(env, skK); if (skFmK) await unclaim(env, skFmK); await guardLog(env, "make_failed_release", ar, [actor]); blockedAny = true; unpush(); continue; } // 2026-11-17 v78: a failed Make post refunds the monthly count and releases every dedupe claim so the next tick can retry
@@ -11465,8 +11469,10 @@ async function send2(env, kind, message, dry, out, image = "", allowUaeNt = fals
       // 2026-11-27 (N-P0-4): "budget" (subrequest budget exhausted — nothing published) is a RETRYABLE failure, not a terminal outcome. dup_block is the only settled suppression: the identical post is already out.
       return bp === "dup_block" ? { delivered: false, settled: true, why: "dup_block" } : { delivered: false, settled: false, why: bp };
     }
-    c = parseInt((await env.STATE.get(mon)) || "0");
-    if (c >= parseInt(env.MONTHLY_CAP2 || "450")) { await capUndo(env, capRes && capRes.dayKey); unpush(); return { delivered: false, settled: false, why: "make_cap" }; }
+    const rawMon = (await env.STATE.get(mon)) || "0", cRaw = parseInt(rawMon), capRaw = parseInt(env.MONTHLY_CAP2 || "450");
+    c = Number.isFinite(cRaw) ? cRaw : 0; const cap = Number.isFinite(capRaw) ? capRaw : 450;
+    if (c !== cRaw || cap !== capRaw) await guardLog(env, "monthly_cap_nan", `count2=${rawMon} cap2=${env.MONTHLY_CAP2}`, [kind]); // wg15-F02: corrupt counter/cap: repair to 0/450 instead of silently bypassing the monthly cap
+    if (c >= cap) { await capUndo(env, capRes && capRes.dayKey); unpush(); return { delivered: false, settled: false, why: "make_cap" }; }
     await env.STATE.put(mon, String(c + 1), { expirationTtl: 3456000 });
     counted2 = true;
     if (fpIsNU(kind)) fpNote(kind, message.split("\n")[0], { sub: FP_SUB, lg: FP_SUB.split(":")[1] || "", via: "make" });
