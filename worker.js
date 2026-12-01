@@ -4894,7 +4894,7 @@ function srcTnLsStatus(eps) { // LiveScore Eps: NS | Live | FT | Postp | Canc
   if (s === "FT") return "post";
   if (s === "Postp") return "postponed";
   if (s === "Canc") return "cancelled";
-  return s.toLowerCase();
+  return ""; // 2026-12-01 (g45-F04): unknown Eps (e.g. "Ret.", "Int.") maps to "" (unknown) — never leak a raw provider string into the normalized st contract (pre|in|post|postponed|cancelled|"").
 }
 function srcTnParseLiveScore(json) { // pure, never throws; Stages[].Events[] -> normalized matches
   try {
