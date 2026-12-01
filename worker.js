@@ -835,19 +835,22 @@ async function d1MirrorList(env) { try { const raw = d1RawKv(env); if (!raw || t
 async function d1MirrorRemove(env, key) { // cancel a pending mirror retry (release tombstone); never throws.
   try { const raw = d1RawKv(env); if (!raw || typeof raw.get !== "function" || typeof raw.put !== "function") return; let arr = []; try { arr = JSON.parse((await raw.get(D1_MIRROR_KEY)) || "[]"); if (!Array.isArray(arr)) arr = []; } catch {} const next = arr.filter((e) => !e || e.k !== key); if (next.length === arr.length) return; if (next.length) await raw.put(D1_MIRROR_KEY, JSON.stringify(next), { expirationTtl: 86400 }); else if (typeof raw.delete === "function") await raw.delete(D1_MIRROR_KEY); } catch {}
 }
-async function d1MirrorReconcile(env) { // N-P1-3: retry failed D1→DO claim mirrors until the DO accepts (ok true) or already holds the claim (ok false — already mirrored). Never throws; returns #resolved. Expired entries are dropped, still-failing ones kept for the next attempt (≤10-min cadence via d1Reconcile's throttle).
+async function d1MirrorReconcile(env) { // N-P1-3: retry failed D1→DO claim mirrors until the DO accepts (ok true) or already holds the claim (ok false — already mirrored). Never throws; returns #resolved. Expired entries are dropped, still-failing ones kept for the next attempt (≤10-min cadence via d1Reconcile's throttle). fix-everything g06 (g11-F02): serialised through d1fb:lock like the other d1:mirror writers — the old unlocked whole-list write-back erased a mirror queued mid-loop. The lock is held across the read, the retry loop and the write-back; a failed acquisition degrades to the old best-effort behaviour. The unlock passes the token d1FbLock returned (g10-F03 token form); on main today the extra argument is ignored and the release is the plain kc_del.
   try {
-    const list = await d1MirrorList(env);
-    if (!list.length) return 0;
-    const now = Date.now(); let resolved = 0; const keep = [];
-    for (const e of list) {
-      if (!e || !e.k || !e.exp || e.exp <= now) continue;
-      try { await quotaDO(env, { op: "kc_claim", k: e.k, ttl: Math.max(60, Math.floor((e.exp - now) / 1000)), v: String(e.v ?? "1") }); resolved++; }
-      catch { keep.push(e); }
-    }
-    try { const raw = d1RawKv(env); if (raw && typeof raw.put === "function") { if (keep.length) await raw.put(D1_MIRROR_KEY, JSON.stringify(keep), { expirationTtl: 86400 }); else if (typeof raw.delete === "function") await raw.delete(D1_MIRROR_KEY); } } catch {}
-    if (resolved) { try { await guardLog(env, "d1_mirror_recovered", `mirrored ${resolved} D1 claim(s) into the DO after a failed mirror`, ["d1"]); } catch {} }
-    return resolved;
+    const locked = await d1FbLock(env);
+    try {
+      const list = await d1MirrorList(env);
+      if (!list.length) return 0;
+      const now = Date.now(); let resolved = 0; const keep = [];
+      for (const e of list) {
+        if (!e || !e.k || !e.exp || e.exp <= now) continue;
+        try { await quotaDO(env, { op: "kc_claim", k: e.k, ttl: Math.max(60, Math.floor((e.exp - now) / 1000)), v: String(e.v ?? "1") }); resolved++; }
+        catch { keep.push(e); }
+      }
+      try { const raw = d1RawKv(env); if (raw && typeof raw.put === "function") { if (keep.length) await raw.put(D1_MIRROR_KEY, JSON.stringify(keep), { expirationTtl: 86400 }); else if (typeof raw.delete === "function") await raw.delete(D1_MIRROR_KEY); } } catch {}
+      if (resolved) { try { await guardLog(env, "d1_mirror_recovered", `mirrored ${resolved} D1 claim(s) into the DO after a failed mirror`, ["d1"]); } catch {} }
+      return resolved;
+    } finally { if (locked) await d1FbUnlock(env, locked); }
   } catch { return 0; }
 }
 async function d1CancelFallbacks(env, key) { // N-P1-2 + N-P1-3: a released claim must never be resurrected — cancel its d1:fb replay marker AND any pending DO-mirror retry for the same key. Never throws.
