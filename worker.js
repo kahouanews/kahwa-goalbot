@@ -12902,7 +12902,7 @@ async function t2Day(env, lg, ymd, ttl) { // events of one day (ESPN single-date
       const r = await fetch(`https://site.api.espn.com/apis/site/v2/sports/soccer/${lg}/scoreboard?dates=${ymd}`, EH); if (r.ok) { const j = await r.json();
         ev = (j.events || []).map((e) => { const t = e.status?.type || {}; const cs = e.competitions?.[0]?.competitors || [];
           return { id: e.id, ko: Date.parse(e.date), st: t.state, done: !!t.completed, name: t.name, teams: cs.map((c) => c.team?.id) }; })
-          .filter((e) => t2ymdDZ(e.ko) === ymd); }
+          .filter((e) => Number.isFinite(e.ko) && t2ymdDZ(e.ko) === ymd); } // wg37-F01: one dateless ESPN event (ko NaN) must not throw and discard the whole fallback — fotmobDay already guards this way; t2Day did not
     } catch {}
   }
   if (!ev || !ev.length) { // 2026-11-17: koFetchDay is the proven direct ESPN path (?job=kickoff returns 42 events) — use it when FotMob + the scoreboard branch yield nothing
