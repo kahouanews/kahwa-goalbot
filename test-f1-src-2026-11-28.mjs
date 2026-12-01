@@ -36,11 +36,11 @@ const OPENF1_QUALI = [
 ];
 const OPENF1_SESSION = [{ session_key: 11424, session_type: "Qualifying", session_name: "Qualifying", date_start: "2026-11-28T18:00:00+00:00", date_end: "2026-11-28T19:00:00+00:00", meeting_key: 1301, circuit_key: 150, circuit_short_name: "Lusail", country_code: "QAT", country_name: "Qatar", location: "Lusail", gmt_offset: "03:00:00", year: 2026, is_cancelled: false }];
 const ESPN_F1 = { events: [
-  { id: "704000001", name: "Qatar Grand Prix — Qualifying", date: "2026-11-28T18:00:00Z", status: { type: { state: "STATUS_FINAL", detail: "Final" } }, competitions: [{ competitors: [
+  { id: "704000001", name: "Qatar Grand Prix — Qualifying", date: "2026-11-28T18:00:00Z", status: { type: { state: "post", name: "STATUS_FINAL", detail: "Final" } }, competitions: [{ competitors: [
     { order: 1, athlete: { displayName: "Andrea Kimi Antonelli" }, team: { displayName: "Mercedes" } },
     { order: 2, athlete: { displayName: "Max Verstappen" }, team: { displayName: "Red Bull" } },
   ] }] },
-  { id: "704000002", name: "Qatar Grand Prix", date: "2026-11-29T15:00:00Z", status: { type: { state: "STATUS_FINAL", detail: "Final" } }, competitions: [{ competitors: [
+  { id: "704000002", name: "Qatar Grand Prix", date: "2026-11-29T15:00:00Z", status: { type: { state: "post", name: "STATUS_FINAL", detail: "Final" } }, competitions: [{ competitors: [
     { order: 1, athlete: { displayName: "Max Verstappen" }, team: { displayName: "Red Bull" } },
     { order: 2, athlete: { displayName: "Lando Norris" }, team: { displayName: "McLaren" } },
     { order: 3, athlete: { displayName: "Oscar Piastri" }, team: { displayName: "McLaren" } },
