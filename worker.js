@@ -5298,7 +5298,7 @@ function toArabic(raw, actor = "", opts = {}) {
   if (CONCACAF_RE.test(sc.league || "") && !bigTeam(sc.home) && !bigTeam(sc.away) && !concacafImp) return null; // owner 2026-11-16: the remaining CONCACAF matches are ALL important (detailed coverage) until 2027-04-01; after that the old gate returns
   let lg = actor.startsWith("saudi") && sc.league === "Pro League" ? "الدوري السعودي" : actor.startsWith("algeria") && sc.league === "Ligue 1" ? "الرابطة المحترفة الأولى الجزائرية" : actor.startsWith("brasil") && sc.league === "Serie A" ? "الدوري البرازيلي" : /Liga Profesional/i.test(sc.league) ? "الدوري الأرجنتيني" : leagueAr(sc.league); // FotMob names carry round suffixes ("Liga Profesional - Clausura - 8th Finals") so the map's exact key never matches — substring override, Brazil pattern
   const ht = (x) => `#[[${x}]]`;
-  LG_UNMAPPED = ""; if (!lg || /[A-Za-z]/.test(lg)) { LG_UNMAPPED = sc.league || "?"; lg = ""; } // unknown competition -> omitted (a Latin name is blocked by the guard = lost post)
+  LG_UNMAPPED = ""; if (!lg || /[A-Za-z]/.test(lg)) { LG_UNMAPPED = sc.league || "?"; lg = ""; } // unknown competition -> omitted (a Latin name is blocked by the guard = league line/tag omitted, post still publishes) // 2026-12-01 (g48-F02): the old comment wrongly said "lost post".
   const tag = `${lg ? `\n\n🏆 ${lg}` : ""}\n\n${[ht(tr(sc.home)), ht(tr(sc.away)), ...(lg ? [ht(lg)] : []), "#كرة_القدم", "#كورة", "#Football", "#Kahwa_sports"].join(" ")}`;
   CARD = { home: tr(sc.home), away: tr(sc.away), hs: sc.hs, as: sc.as, sub: lg, lg, dt: koDtLine(), homeEn: sc.home, awayEn: sc.away, lgEn: sc.league, caf: CAF_NAME_KEY[String(sc.league || "").trim()] || false };
   let m;
