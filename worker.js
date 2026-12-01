@@ -1855,8 +1855,10 @@ async function espnPressMinuteX(env, sc, fotmobMin, team) { // 2026-11-29 (audit
     const claimed = teamKk === teamKey(sc.home).k ? (+sc.hs || 0) : teamKk === teamKey(sc.away).k ? (+sc.as || 0) : null;
     if (claimed === null) return { min: null, why: "fetch_fail" };
     const fmMin = goalMin(fm);
+    // 2026-12-01 g20-F05: count the post-goal ordinal in CHRONOLOGICAL order — the loop assumes ESPN details[] is oldest-first, but no sort enforced it (goalMinRecheck / espnScorersFallback sort explicitly). Sorting a copy is a no-op when ESPN is already chronological.
+    const detOrd = [...det].sort((a, b) => goalMin(String(a?.clock?.displayValue || "0").replace(/'/g, "")) - goalMin(String(b?.clock?.displayValue || "0").replace(/'/g, "")));
     let ord = 0; const applied = []; let agree = false, nearAny = false;
-    for (const d of det) {
+    for (const d of detOrd) {
       if (!d || d.scoringPlay !== true || !d.clock || !d.clock.displayValue || !d.team || !d.team.displayName) continue; // 2026-11-27 (F-wave P0-D): scoringPlay === true — a missing field must not inflate the ordinal
       if (teamKey(d.team.displayName).k !== teamKk) continue; // (F-wave P1-J DROPPED: d.team already IS the credited team for OGs — see note above; no flip)
       ord++;
