@@ -23,8 +23,12 @@ function makeD1() {
       return { success: true };
     }
     if (s.startsWith("INSERT INTO PHANTOM_FLAGS")) {
-      const [fm_id, day, kind, post_id, reason, payload, created_at] = params;
-      T.phantom_flags.push({ id: ++pid, fm_id, day, kind, post_id, reason, payload, created_at });
+      const [fm_id, day, kind, post_id, reason, payload, created_at, expires_at] = params;
+      // 2026-12-01 (phase2 go07-F01): the live schema declares expires_at
+      // INTEGER NOT NULL with no default — enforce it here like D1 does,
+      // or a missing expires_at passes silently (the old mock hid the bug).
+      if (expires_at == null) throw new Error("NOT NULL constraint failed: phantom_flags.expires_at");
+      T.phantom_flags.push({ id: ++pid, fm_id, day, kind, post_id, reason, payload, created_at, expires_at });
       return { success: true };
     }
     if (s.startsWith("INSERT INTO GUARD_LOG")) {
@@ -220,6 +224,8 @@ console.log("== C. phantomAudit (step 10) ==");
   const out = await phantomAudit(env);
   check("C1 postponed fixture goal: audit flags 1", out.flagged === 1 && out.checked === 1, JSON.stringify(out));
   check("C1b phantom_flags row (reason truth_postponed)", env.__d1.tables.phantom_flags.length === 1 && env.__d1.tables.phantom_flags[0].reason === "truth_postponed" && env.__d1.tables.phantom_flags[0].post_id === "fb-post-1", JSON.stringify(env.__d1.tables.phantom_flags));
+  // 2026-12-01 (phase2 go07-F01): the row's expires_at must be created_at + 30d.
+  check("C1b2 phantom_flags expires_at = created_at + 30d", (() => { const r = env.__d1.tables.phantom_flags[0]; return !!r && Math.abs(r.expires_at - (r.created_at + 30 * 86400e3)) < 5000; })(), JSON.stringify(env.__d1.tables.phantom_flags[0] || null));
   const gl1 = await readGuardLog();
   check("C1c guard log phantom_flagged WITH the post id", gl1.some((l) => l.startsWith("phantom_flagged") && l.includes("fb-post-1")), JSON.stringify(gl1.filter((l) => l.includes("phantom"))));
   const blocked = await isBlocked(env, { fmId: "5989893", home: CRB, away: CSC, day: DAY });
