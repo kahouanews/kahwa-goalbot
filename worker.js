@@ -2698,7 +2698,7 @@ async function phantomAudit(env) {
       const days = [ymd(new Date()), ymdShift(ymd(new Date()), -1)];
       for (const d of days) {
         let bundle = null; try { bundle = await fmBundleCached(env, d); } catch { bundle = null; }
-        if (!bundle) continue;
+        if (!bundle) { try { await guardLog(env, "ft_missing_bundle_unavailable", "day " + d + " :: bundle unavailable, ft_missing coverage skipped", ["audit"]); } catch {} continue; } // 2026-12-01 (fix-everything g27-F03): a day whose bundle fails to load must not look like a clean coverage pass — log the skip, as the phantom loop does for outages
         for (const lg of (bundle.leagues || [])) {
           const lk = fmLgKey(lg.name || "", lg.ccode); if (!lk) continue; // unmapped league: the mapping-health job reports it, not the audit
           for (const m of (lg.matches || [])) {
