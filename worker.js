@@ -2249,11 +2249,13 @@ function verifyVarDecide(det, sc, min, player, team) { // PURE: a VAR goal-disal
   if (!det) return { v: "unknown", why: "U1-fotmob-down" };
   const minN = goalMin(min);
   const evs = det?.content?.matchFacts?.events?.events || [];
+  const teamKkConfirm = team ? teamKey(team).k : null; // 2026-12-01 (fix-everything g24-F02): the confirm branch must honour the claimed team like the stood branch below does (vi.team is undefined today, so the gate stays open until a caller passes one)
   const varEv = evs.find((x) => {
     if (!x || x.type !== "VAR") return false;
     if (Math.abs(fmEvMin(x) - minN) > 1) return false;
     const dk = ((x.VAR?.decision?.key || []).join(" ") + " " + (x.VAR?.decision?.value || []).join(" ")).toLowerCase();
     if (!/goal/.test(dk) || !/cancel|disallow|ruled out|overturn/.test(dk)) return false;
+    if (teamKkConfirm && fmSideK2(det, sc, x.isHome) !== teamKkConfirm) return false;
     return !player || fmPlayerMatch(x.player?.name || "", player);
   });
   if (varEv) return { v: "confirmed", why: "C6-var-goal-cancelled" };
