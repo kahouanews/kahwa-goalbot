@@ -5,7 +5,7 @@
 //
 // PROOFS in this file:
 //   (A) Source: AbortSignal.timeout(8000) + SUB_N++ inside koFetchDay;
-//       45 s burstStart guard + SUB_LIM - 5 reserve stop inside kickoffTick;
+//       45 s burstStart guard + SUB_LIM - MC_BUDGET_RESERVE reserve stop (35) inside kickoffTick — 2026-12-01 must-cover outage fix (was SUB_LIM - 5 = 40);
 //       SUB_N++ on the real FotMob bundle fetch (fmDayBundle, memoised per
 //       tick by fmBundleCached — fotmobDay itself does no fetch, it reads the
 //       shared memo, so the count lives at the one live-fetch site);
@@ -14,8 +14,8 @@
 //       stub returns [] in ~8 s (not forever) and counts exactly 1 subrequest.
 //   (C) Behaviour: kickoffTick stops its own ESPN burst at the reserve —
 //       with ESPN_LG extended by 10 fake leagues (52 scoreboard fetches
-//       would be needed), exactly 39 ESPN fetches happen (2 FotMob bundles
-//       + 39 = SUB_N 41, the 40th check fails) and the last leagues are
+//       would be needed), exactly 34 ESPN fetches happen (2 FotMob bundles
+//       + 34 = SUB_N 36, the 35th check fails) and the last leagues are
 //       never fetched; the tick returns [] (leagues unseen, retried next
 //       tick), never throws, never marks stale.
 //   (D) Behaviour: kvFlush returns in ~5 s when d1Reconcile hangs — stubbed
@@ -64,7 +64,7 @@ ok("koFetchDay counts one subrequest per real ESPN fetch", koSrc.includes("runCt
 const koTickSrc = fnSrc("async function kickoffTick");
 ok("kickoffTick records burstStart at entry", koTickSrc.includes("const burstStart = Date.now()"));
 ok("kickoffTick has the 45 s burst guard", koTickSrc.includes("45000") && koTickSrc.includes("burstBudgetLeft"));
-ok("kickoffTick stops the burst at SUB_LIM - 5", koTickSrc.includes("SUB_LIM - 5"));
+ok("kickoffTick stops the burst at SUB_LIM - MC_BUDGET_RESERVE", koTickSrc.includes("SUB_LIM - MC_BUDGET_RESERVE")); // 2026-12-01 must-cover outage fix: reserve is 10 (stop 35), was 5 (stop 40)
 const fmSrc = fnSrc("async function fmDayBundle");
 ok("fmDayBundle counts one subrequest per real FotMob fetch", fmSrc.includes("runCtx(env).subN++"));
 const flushSrc = fnSrc("async function kvFlushInner");
@@ -113,13 +113,15 @@ ok("kvFlushInner is exported for tests", typeof kvFlushInner === "function");
   ok("koFetchDay counted exactly one subrequest", subCount(koEnv) === 1, "SUB_N=" + subCount(koEnv));
 }
 
-// ---------- (C) burst reserve stops kickoffTick before the burst spends past 40 ----------
+// ---------- (C) burst reserve stops kickoffTick before the burst spends past 35 ----------
+// 2026-12-01 (must-cover outage fix): stop moved SUB_LIM - 5 (40) -> SUB_LIM -
+// MC_BUDGET_RESERVE (35) so mustCoverTick keeps a 10-fetch slice on a cold tick.
 // kickoffTick resets SUB_N at entry (same run__0 precedent), so a preset
 // cannot trip the reserve — the burst itself must spend past it. ESPN_LG
-// carries 16 ESPN leagues x 2 days = 32 scoreboard fetches, under the 40
+// carries 16 ESPN leagues x 2 days = 32 scoreboard fetches, under the 35
 // reserve on its own, so extend it with fake leagues (this process only) so
-// the burst would need 52 fetches: fmStartedSet's 2 FotMob bundles + 39
-// koFetchDay fetches bring SUB_N to 41, the 40th check fails, and the rest
+// the burst would need 52 fetches: fmStartedSet's 2 FotMob bundles + 34
+// koFetchDay fetches bring SUB_N to 36, the 35th check fails, and the rest
 // of the leagues stay unfetched (unseen this tick, retried next tick).
 {
   const seenUrls = [];
@@ -137,7 +139,7 @@ ok("kvFlushInner is exported for tests", typeof kvFlushInner === "function");
   globalThis.fetch = realFetch;
   ESPN_LG.splice(ESPN_LG.length - extra.length, extra.length); // restore
   const espnFetches = seenUrls.filter((u) => u.includes("site.api.espn.com"));
-  ok("burst reserve: kickoffTick stops the ESPN burst at SUB_LIM - 5 (39 fetches)", espnFetches.length === 39, "espnFetches=" + espnFetches.length);
+  ok("burst reserve: kickoffTick stops the ESPN burst at SUB_LIM - MC_BUDGET_RESERVE (34 fetches)", espnFetches.length === 34, "espnFetches=" + espnFetches.length);
   ok("burst reserve: the last leagues are never fetched", !seenUrls.some((u) => u.includes("zz.9")), seenUrls.join(","));
   ok("burst reserve: kickoffTick returns [] when the burst is stopped", Array.isArray(out) && out.length === 0, JSON.stringify(out));
 }
