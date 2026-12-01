@@ -14238,7 +14238,7 @@ const GOALBOT = {
     }
     if (new URL(req.url).pathname === "/bulletin" && req.method === "POST") { // daily video bulletin from GitHub Actions
       if (!env.BULLETIN_TOKEN || new URL(req.url).searchParams.get("t") !== env.BULLETIN_TOKEN) return new Response("no", { status: 403 });
-      const b = await req.json(); const key = "bul:" + (b.date || new Date().toISOString().slice(0, 10));
+      const b = await req.json().catch(() => null); if (!b || typeof b !== "object") return Response.json({ ok: false, err: "bad json" }, { status: 400 }); const key = "bul:" + (b.date || new Date().toISOString().slice(0, 10));
       if (b.check) return Response.json({ dup: !!(await env.STATE.get(key)) });
       if (await env.STATE.get(key)) return Response.json({ dup: true, via: await env.STATE.get(key) });
       let via = "";
@@ -14281,7 +14281,8 @@ const GOALBOT = {
         const bp = await bufferPost(env, b.message, "", b.video);
         if (bp === true) via = "buffer"; // any chain provider published (Buffer/Zernio/WoopSocial/ShapelessAI/Hermoso); exact one in "provider"
         else if (bp) via = String(bp); // guard_block / quota_skip: nothing went out, not recorded as posted, no Make fallback
-        else { const r = await fetch(env.MAKE_VIDEO, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ video: b.video, title: b.title, message: b.message }) }); via = r.ok ? "make" : "fail:" + r.status; }
+        else if (!env.MAKE_VIDEO) via = "fail:no-make-video"; // misconfigured webhook: report, never throw (the bulletin stays retryable: nothing recorded)
+        else { try { const r = await fetch(env.MAKE_VIDEO, { method: "POST", signal: AbortSignal.timeout(30000), headers: { "content-type": "application/json" }, body: JSON.stringify({ video: b.video, title: b.title, message: b.message }) }); via = r.ok ? "make" : "fail:" + r.status; } catch (e) { via = "fail:" + String(e && e.name === "TimeoutError" ? "timeout" : e).slice(0, 60); } }
         if (via === "buffer" || via === "make") await env.STATE.put(key, via, { expirationTtl: 864000 });
       } else via = "dry";
       return Response.json({ via, provider: via === "buffer" ? LAST_VIA : via, berr: JSON.parse((await env.STATE.get("berr")) || "null") });
@@ -14344,14 +14345,16 @@ const GOALBOT = {
         if (!env.QUOTA_KEY || req.headers.get("x-kahwa-key") !== env.QUOTA_KEY.trim()) return new Response("no", { status: 403 });
         if (pt === "read") return Response.json(await pubHealth(env));
         if (pt === "album") { // ShapelessAI multi-image check: upload 2 images, schedule a 2027 post, read back, cancel (nothing public)
-          const out = {}, T = (ms) => AbortSignal.timeout(ms), A = { authorization: "Bearer " + env.SHAPELESS_KEY.trim() };
-          try { const keys = [];
-            for (const u of ["https://res.cloudinary.com/rilfrzt6/image/upload/v1793137639/kahwa_br/cch87v4pphilcvgj4fly.jpg", "https://res.cloudinary.com/rilfrzt6/image/upload/v1793137641/kahwa_br/ailqxoph34oxdpqf2asf.jpg"]) {
-              const m = await fetch(u); const up = await fetch(`https://shapelessai.com/api/studio/attachments/albumtest-${Date.now().toString(36)}-${keys.length}.jpg`, { method: "PUT", headers: { ...A, "content-type": "image/jpeg" }, body: await m.arrayBuffer(), signal: T(60000) });
-              const j = await up.json().catch(() => ({})); keys.push(j?.attachment?.mediaKey); out["upload" + keys.length] = up.status; }
-            const r = await fetch("https://shapelessai.com/api/posts", { method: "POST", headers: { ...A, "content-type": "application/json" }, signal: T(30000), body: JSON.stringify({ connectionId: env.SHAPELESS_CONN || "156f60a5-0199-483a-9dba-3d399b14c51d", postText: "اختبار ألبوم غير منشور (2027) يلغى فورا", mediaKeys: keys, scheduledAt: new Date(Date.UTC(2027, 5, 1, 10)).toISOString() }) });
+          const out = {}, T = (ms) => AbortSignal.timeout(ms);
+          try { const A = { authorization: "Bearer " + env.SHAPELESS_KEY.trim() }; const keys = []; let n = 0; // auth inside try: a missing key reports {err} instead of 500ing
+            for (const u of ["https://res.cloudinary.com/rilfrzt6/image/upload/v1793137639/kahwa_br/cch87v4pphilcvgj4fly.jpg", "https://res.cloudinary.com/rilfrzt6/image/upload/v1793137641/kahwa_br/ailqxoph34oxdpqf2asf.jpg"]) { n++;
+              const m = await fetch(u); if (!m.ok) { out["fetch" + n] = m.status; continue; } // a failed image fetch is never uploaded as a "JPEG"
+              const up = await fetch(`https://shapelessai.com/api/studio/attachments/albumtest-${Date.now().toString(36)}-${keys.length}.jpg`, { method: "PUT", headers: { ...A, "content-type": "image/jpeg" }, body: await m.arrayBuffer(), signal: T(60000) });
+              const j = await up.json().catch(() => ({})); const mk = j?.attachment?.mediaKey; out["upload" + n] = mk ? up.status : "no-mediaKey:" + up.status; if (mk) keys.push(mk); }
+            if (!keys.length) out.create = "skipped:no-media"; // no valid upload: never create a post with null media keys
+            else { const r = await fetch("https://shapelessai.com/api/posts", { method: "POST", headers: { ...A, "content-type": "application/json" }, signal: T(30000), body: JSON.stringify({ connectionId: env.SHAPELESS_CONN || "156f60a5-0199-483a-9dba-3d399b14c51d", postText: "اختبار ألبوم غير منشور (2027) يلغى فورا", mediaKeys: keys, scheduledAt: new Date(Date.UTC(2027, 5, 1, 10)).toISOString() }) });
             const d = await r.json().catch(() => ({})); out.create = r.status; out.status = d.status; out.media = (d.mediaKeys || d.media || d.attachments || []).length; out.raw = JSON.stringify(d).slice(0, 400);
-            if (d.id) { const x = await fetch("https://shapelessai.com/api/posts/" + d.id, { method: "DELETE", headers: A, signal: T(15000) }); out.cancel = x.status; }
+            if (d.id) { const x = await fetch("https://shapelessai.com/api/posts/" + d.id, { method: "DELETE", headers: A, signal: T(15000) }); out.cancel = x.status; } }
           } catch (e) { out.err = String(e).slice(0, 200); }
           return Response.json(out);
         }
