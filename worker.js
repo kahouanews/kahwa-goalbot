@@ -2408,7 +2408,10 @@ async function fixtureTruth(env, opts) { // {state, fmId, score, clock, source, 
           // the override moved here from the detector (PR #3) — the forensic
           // line moves with it, so every consumer sees the override, not
           // just the kickoff path (the A2 pin in test-yanga-mca-truth-hold).
-          try { await guardLog(env, "ko_truth_override", `${sc.home} vs ${sc.away} — ${sc.league} :: ESPN live 8+ min beats FotMob ${d.state} (${d.why || "?"})`, ["espn", "fm" + (mid || "?")]); } catch {}
+          // 2026-12-01 (g25 F01): the forensic line is throttled to once per fixture/override episode — the bare guardLog fired on EVERY fixtureTruth call while the snapshot stayed stale (once per tick per fixture per consumer), and a burst of identical lines evicted unrelated guard evidence via the 50-line GUARD_BUF cap. Same pattern as lineupKoWatch's alert:lineup_no_ko (6 h claim, fail-open toward visibility: a dead store must not silence the alert). The override VERDICT below is unchanged — only the log is throttled.
+          let ovrFirst = true;
+          try { ovrFirst = await claimOnce(env, "alert:ko_truth_override:" + (fday || ymd(new Date())) + ":fm" + (mid || teamKey(sc.home).k + "-" + teamKey(sc.away).k), 6 * 3600, "watch"); } catch { ovrFirst = true; }
+          if (ovrFirst) { try { await guardLog(env, "ko_truth_override", `${sc.home} vs ${sc.away} — ${sc.league} :: ESPN live 8+ min beats FotMob ${d.state} (${d.why || "?"})`, ["espn", "fm" + (mid || "?")]); } catch {} }
           return { ...d, state: "live", fmId: mid, source: "espn-live", day: fday, why: "ko_truth_override" };
         }
       } catch {}
