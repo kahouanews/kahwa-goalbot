@@ -7321,7 +7321,7 @@ function evClaimTtl(kind) { // 2026-11-25 (duplicate Sabah-Barcelona HT, 41 min 
   if (kind === "goal") return 48 * 3600; // 2026-11-29 (audit Pass A, E2 — GPT-6.2, trio divergence pick): the successful goal seal lives 48h, not 6h — a goal re-fire a day later (Gomes: first post 19:10 CET, re-fire 01:01 CET) must still collide. The Bellingham try/catch still releases the claim on any publish failure, so the orphan window only grows for a tick killed between claim and publish (Worker hard timeout); that is the accepted trade-off, flagged in the PR body. ht/ft/red/var/pen stay 6h.
   return (kind === "ht" || kind === "ft" || kind === "red" || kind === "var" || kind === "pen") ? 6 * 3600 : 30 * 60; // 2026-11-27 (P2-28): var/pen join the 6h set — same single-instance-per-match rationale as reds (same-tick publish + Bellingham try/catch release)
 }
-// 2026-11-27 (P2-32 (1), goalbot deep audit): the KV-fallback path below is read-then-write (get, then put) — two isolates can both read "absent" and both claim the same key. ACCEPTED as the price of fail-open: the DO claim is tried first whenever the quota level allows it, and a blocking DO call on the fail-open path would turn a DO outage into a publishing stop, which Momo's order forbids. The window is one KV round-trip and the consequence is bounded (a duplicate post, never a lost post).
+// 2026-11-27 (P2-32 (1), goalbot deep audit): the KV-fallback path below is read-then-write (get, then put) — two isolates can both read "absent" and both claim the same key. ACCEPTED as the price of fail-open: the DO claim is tried first unconditionally (2026-12-01 g68 F01: the old level-2 skip let a DO-held claim through this KV check and duplicate-posted), and a blocking DO call on the fail-open path would turn a DO outage into a publishing stop, which Momo's order forbids. The window is one KV round-trip and the consequence is bounded (a duplicate post, never a lost post).
 const TICK_LOCK_TTL_MS = 90000; // 2026-11-28 (PR 4 tick watchdog): tick:lock TTL, shared with PR 1's 600 s -> 90 s cut. Single-sourced here so ttlLeft stays consistent when PR 1 lands; this PR does not depend on PR 1 being merged (ttlLeft is only meaningful once the TTL is 90 s).
 function tickLockInfo(value, now = Date.now()) { // parse a tick:lock token ("tick-<base36 claim ms>-<rand>") -> {holder, claimedAt, ageMs}; unknown/unparseable -> holder "unknown", ageMs null. The token already embeds the claim time, so holder + claimedAt are recoverable from the stored value.
   const s = typeof value === "string" ? value : "";
@@ -7346,7 +7346,8 @@ async function tickLockRead(env) { // read the live tick:lock holder. The DO cla
 }
 async function claimOnce(env, key, ttl = 43200, v = "1") {
   // DO RADICAL (2026-11-19): claims are the publish gate — they must NEVER be
-  // the reason a post dies. Order: DO (atomic, unless shedding at >=90%) ->
+  // the reason a post dies. Order: DO (atomic — always attempted: the DO-side
+  // shed exempts kc_claim(s), so a >=90% level never skips it) ->
   // raw KV (durable, budget-capped) -> isolate memory (fail-open). When DO+KV
   // are BOTH down, the claim returns TRUE for every event:
   // a missed goal is lost forever, a duplicate is only an extra post, and
@@ -7371,9 +7372,8 @@ async function claimOnce(env, key, ttl = 43200, v = "1") {
       return false;
     } catch (e) { await d1NoteFallback(env, "claim", key, ttl, v); }
   }
-  if (doLvl() < 2) { // level 2 (>=90% of the DO quota): skip the DO claim attempt entirely — the DO is nearly exhausted and a claim must not burn it; KV-first
-    try { const r = await quotaDO(env, { op: "kc_claim", k: key, ttl, v: String(v) }); if (r && typeof r.ok === "boolean") return r.ok; } catch {}
-  }
+  // 2026-12-01 (g68 F01): the DO kc_claim is ALWAYS attempted, even at level 2 (>=90% of the DO quota). The old `if (doLvl() < 2)` gate skipped it and fell through to the KV check, which cannot see a DO-held claim — a re-fire in a fresh isolate returned true for an already-claimed event (duplicate post). The gate bought nothing: the DO-side shed exempts kc_claim(s) ("only kc_stats and kc_claim(s) reach the DO") and quotaDO routes kc_* straight to kcHandle with no server-side quota gate; a genuine DO refusal throws and the catch falls through to KV/fail-open as before.
+  try { const r = await quotaDO(env, { op: "kc_claim", k: key, ttl, v: String(v) }); if (r && typeof r.ok === "boolean") return r.ok; } catch {}
   const mem = CLAIM_MEM.get(key); if (mem && mem > Date.now()) return false; // claimed by this isolate while the DO was down
   const raw = (env.STATE && env.STATE.raw) || env.STATE;
   try { if (await raw.get(key)) return false; if (env.KV_BUDGET !== "false" && !(await kvbAllow(env, "ev:"))) throw new Error("kv budget"); await raw.put(key, String(v), { expirationTtl: Math.max(60, ttl) }); CLAIM_MEM.set(key, exp); return true; } catch {}
