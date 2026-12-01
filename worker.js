@@ -7026,7 +7026,8 @@ async function kcHandle(st, b) {
   }
   if (b.op === "kc_incr") { // 2026-11-27 (chunk03 P2-18): atomic daily-counter increment — the worker-side read-modify-write undercounted concurrent ticks and let the bot keep sending past Zernio's real 100/day cap. The DO is single-threaded, so the read+write here is atomic.
     const e = await st.get(K(b.k));
-    const cur = e && !e.tomb && e.v != null ? parseInt(e.v) || 0 : 0;
+    const live = e && !e.tomb && (!e.e || e.e > now); // 2026-12-01 (g65 F01): kc_incr honours expiry like kc_mget/kc_claim/kc_claims/kc_renew — an expired row not yet swept by kcPrune resets instead of resuming from its stale value.
+    const cur = live && e.v != null ? parseInt(e.v) || 0 : 0;
     const nv = cur + (b.by || 1);
     await st.put(K(b.k), { v: String(nv), e: now + (b.ttl || 172800) * 1000 });
     return { ok: true, v: nv };
