@@ -13119,7 +13119,13 @@ async function t2Publish(env, C, T, kind, dry, out, why, sim = false, now = Date
   FP_SUB = kind + ":" + C.lg; let t2Res; try { t2Res = await send2(env, "table2", msg, dry, out, R.card); } finally { FP_SUB = ""; } // Buffer -> Zernio -> WoopSocial -> Make (send2 applies tagify, BANNED, day cap, ENABLED2, name guard)
   if (!send2Ok(t2Res)) { out.push({ lg: C.lg, kind, skip: t2Res && t2Res.why && t2Res.why !== "refused" ? "send2 refused (" + t2Res.why + ")" : "send2 refused (banned word or daily cap)" }); return false; } // 2026-11-27 (N-P0-4): judge by send2's delivery outcome — a budget/Make failure must not write history/snapshot
   Object.assign(out[out.length - 1], { lg: C.lg, t2kind: kind, why, story: R.story, round: T.n, layers: R.layers, steps: R.steps });
-  if (!dry && !pubOff(env) && env.TABLE_V2_STORY !== "false") { try { await postStory(env, { kind: "table2" }, msg.split("\n")[0], "", R.story); } catch {} } // story plan (prio 4) -> quota gate (30/24h), never Make. 2026-11-30 (B1 follow-up F3): pubOff, not ENABLED2 — this is a SECOND publisher, reached after send2 returns, so the send2 gate alone would not have silenced it during the 30 Nov stop.
+  let storyOk = false, storyWhy = "skipped"; // wg38-F03: record the table-story outcome on the out entry instead of swallowing it — a quota-refused story used to leave the entry advertising story: <url> as if posted.
+  if (!dry && !pubOff(env) && env.TABLE_V2_STORY !== "false") {
+    try { const sr = await postStory(env, { kind: "table2" }, msg.split("\n")[0], "", R.story);
+      storyOk = !!(sr && sr.ok); storyWhy = storyOk ? "" : String((sr && (sr.why || sr.skip)) || "failed").slice(0, 80);
+    } catch (e) { storyWhy = String((e && e.message) || e).slice(0, 80); }
+  } // story plan (prio 4) -> quota gate (30/24h), never Make. 2026-11-30 (B1 follow-up F3): pubOff, not ENABLED2 — this is a SECOND publisher, reached after send2 returns, so the send2 gate alone would not have silenced it during the 30 Nov stop.
+  Object.assign(out[out.length - 1], { storyOk, storyWhy });
   if (!dry || sim) {
     const hist = JSON.parse((await env.STATE.get(`t2hist:${C.lg}`)) || "[]"); hist.unshift({ t: now, sig: T.sig, psig: T.psig, n: T.n, kind });
     await env.STATE.put(`t2hist:${C.lg}`, JSON.stringify(hist.slice(0, 12)), { expirationTtl: 86400 * 300 });
