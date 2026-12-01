@@ -2942,8 +2942,13 @@ async function isCupFinal(env, sc) { // 'final' | 'not-final' | 'unknown'; per-t
 }
 async function espnScorersFallback(env, sc, posted) {
   const lg = ESPN_FALLBACK_LG(sc.league); if (!lg) return fotmobScorersByTeams(env, sc); // 2026-11-17: no ESPN league (friendlies etc.) -> FotMob by teams, not null
-  const evs = await espnEvents(env, lg, ymd(new Date()));
-  const e = (evs || []).find((x) => teamKey(x.home || "").k === teamKey(sc.home).k && teamKey(x.away || "").k === teamKey(sc.away).k) || (evs || []).find((x) => teamKey(x.home || "").k === teamKey(sc.away).k && teamKey(x.away || "").k === teamKey(sc.home).k);
+  // 2026-12-01 (fix-everything g29-F02): a match kicking off ~23:30 and finishing after midnight is listed by ESPN under the previous day — query today then yesterday, like espnFinalCheck/espnLiveCheck (and fotmobScorersByTeams), so the ESPN scorer-names path is not silently skipped for late fixtures.
+  let e = null;
+  for (const d of [ymd(new Date()), ymdShift(ymd(new Date()), -1)]) {
+    const evs = await espnEvents(env, lg, d);
+    e = (evs || []).find((x) => teamKey(x.home || "").k === teamKey(sc.home).k && teamKey(x.away || "").k === teamKey(sc.away).k) || (evs || []).find((x) => teamKey(x.home || "").k === teamKey(sc.away).k && teamKey(x.away || "").k === teamKey(sc.home).k);
+    if (e) break;
+  }
   if (!e) return fotmobScorersByTeams(env, sc); // 2026-11-17: ESPN has no such event -> FotMob by teams, not null
   if (String(e.id).startsWith("fm")) { const det = await fmDetails(env, String(e.id).slice(2)); const fb = det ? fmScorersFrom(det, sc, posted) : null; return fb || fotmobScorersByTeams(env, sc); } // FotMob id IS the FotMob match id: goals + names from matchDetails
   let j;
