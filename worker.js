@@ -2587,6 +2587,7 @@ async function phantomAudit(env) {
     let rows = [];
     try { const r = await d1All(env, "SELECT fm_id, day, kind, post_id, score, home, away, league, actor, via, created_at FROM posted_fixtures WHERE created_at > ? ORDER BY created_at DESC LIMIT 500", [since]); rows = (r && r.results) || []; } catch { return { checked: 0, flagged: 0, guard_log_rows: guardRows }; }
     let flagged = 0;
+    let rowErrors = 0; // 2026-12-01 (fix-everything g27-F04): per-row throws were swallowed silently — count them and log once below so a systematically broken audit is visible
     const trustDecced = new Set(); // P1-24: one trust decrement per (actor, fmId) per run — a fixture with two flagged rows (e.g. goal + ft) is ONE incident, not two.
     for (const row of rows) {
       try {
@@ -2657,8 +2658,9 @@ async function phantomAudit(env) {
         try { await guardLog(env, "phantom_flagged", (row.post_id ? "post " + row.post_id + " :: " : "") + home + " vs " + away + " (" + (row.kind || "?") + ") :: " + reason + " :: truth=" + truth.state + (truth.score ? " " + truth.score.hs + "-" + truth.score.as : ""), [row.actor || "", reason, row.post_id || ""]); } catch {}
         try { await truthBlockWrite(env, { fmId: fmId || null, home, away, day: row.day || ymd(new Date()), reason, actor: row.actor || "audit" }); } catch {}
         if (row.actor) { const dk = row.actor + "|" + (fmId || row.fm_id || ""); if (!trustDecced.has(dk)) { trustDecced.add(dk); try { await trustDec(env, row.actor, TRUTH_TRUST_DEC_TRUTH, reason); } catch {} } }
-      } catch {}
+      } catch { rowErrors++; }
     }
+    if (rowErrors > 0) { try { await guardLog(env, "phantom_audit_row_errors", rowErrors + " posted_fixtures row(s) threw during the audit (per-row errors are swallowed — this line is the only signal)", ["audit"]); } catch {} }
     // Coverage assertion: every FINISHED match in the day bundle for a covered league
     // must have an FT post row (by fmId) or an ft_skipped_<reason> guard line, else ft_missing.
     try {
@@ -2696,10 +2698,10 @@ async function phantomAudit(env) {
           }
         }
       }
-    } catch {}
+    } catch (e) { try { await guardLog(env, "ft_missing_error", "ft_missing coverage assertion failed: " + String((e && e.message) || e).slice(0, 120), ["audit"]); } catch {} } // 2026-12-01 (fix-everything g27-F04): the old empty catch made a crashed coverage assertion indistinguishable from a clean one
     try { await guardLog(env, "guard_log_rows", "guard_log rows=" + guardRows + " (30-day retention, newest " + GUARD_LOG_KEEP_ROWS + " cap)", ["audit"]); } catch {} // P1-23: one line per run so the retention horizon is in the log itself, not only in the return object
     return { checked: rows.length, flagged, guard_log_rows: guardRows };
-  } catch { return { checked: 0, flagged: 0 }; }
+  } catch (e) { try { await guardLog(env, "phantom_audit_error", "phantomAudit failed: " + String((e && e.message) || e).slice(0, 120), ["audit"]); } catch {} return { checked: 0, flagged: 0 }; } // 2026-12-01 (fix-everything g27-F04): the old empty catch returned a clean-looking zero result for a crashed audit
 }
 // ===== API-Football second verifier (2026-11-21, Momo "اربطو") =====
 // EGY_BIG3 goals get a second opinion from API-Football (Egypt PL league 233,
