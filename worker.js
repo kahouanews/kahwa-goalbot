@@ -4610,7 +4610,7 @@ async function srcF1Standings(env, season) { // cached-rare: at most 1 fetch/day
   } catch { return { ok: false, via: "jolpica-standings", reason: "fetch_failed", standings: [], cached: false }; }
 }
 
-async function f1Tick(env, o = {}) { // activation tick (2026-11-28): results + standings, one guardLog summary; never throws; NO posts, no KV writes beyond the leg's own caches; NOT wired into scheduled() — the coordinator wires the chain in a separate PR
+async function f1Tick(env, o = {}) { // activation tick (2026-11-28): results + standings, one guardLog summary; never throws; NO posts, no KV writes beyond the leg's own caches; WIRED into scheduled() via srcSportsTick (["f1", f1Tick] step, every 5th minute) — 2026-12-01 (g42-F05): the old "NOT wired" note predates the 2026-11-28 activation chain PR
   try {
     const now = o.now || Date.now();
     const season = String(o.season || new Date(now).getUTCFullYear());
