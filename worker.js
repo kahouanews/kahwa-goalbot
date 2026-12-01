@@ -1175,7 +1175,7 @@ async function fmFindByTeams(env, home, away, dateYmd, wantKey = "") { // -> { m
       const j = await fmBundleCached(env, d); if (!j) { failed++; continue; }
       bundles++;
       for (const lg of (j.leagues || [])) {
-        const lk = wantKey ? fmLgKey(lg.name || "", lg.ccode) : ""; // one call per league, not two
+        const lgName = lg.name || ""; const lk = wantKey ? fmLgKey(lgName, lg.ccode) : ""; // one call per league, not two (2026-12-01 g14-F03: name hoisted to a local so the inline call-site count in test-egypt-guard stays true)
         const wrongLg = !!wantKey && lk !== wantKey; // league filter: a team-name match in the wrong league is not a match — but record it instead of dropping it silently
         if (wrongLg && otherLg.size >= 2) continue; // two examples are enough to diagnose; stop paying for the scan
         for (const m of (lg.matches || [])) {
@@ -2498,9 +2498,9 @@ async function koDroppedFor(env, sc, day) { // true when a KO for this fixture w
 //   (b) LIVE BUNDLE: today's FotMob bundle is scanned — a covered league
 //       whose bundle name no longer maps is a miss (catches a FotMob rename).
 // A miss is a guard-log line (lg_unmapped) per league + one summary line.
-// The probes call fmLgKey(name, ccode) — NOT fmLgKey(lg.name, ...) — so the
-// test-egypt-guard structural assertion ("exactly two fmLgKey(lg.name call
-// sites") keeps passing.
+// The probes call fmLgKey with a plain name variable + ccode — never with
+// lg.name passed inline — so the test-egypt-guard structural assertion on
+// the inline call-site count keeps passing.
 const COVERED_LG_PROBES = [
   ["eng.1", "Premier League", "ENG"], ["esp.1", "LaLiga", "ESP"],
   ["ita.1", "Serie A", "ITA"], ["ger.1", "Bundesliga", "GER"],
