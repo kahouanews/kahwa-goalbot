@@ -7621,7 +7621,7 @@ async function shapelessPost(env, text, image = "", video = "", fbType = "post")
       }
     }
   } catch (e) { const emsg = String(e).slice(0, 300); // (perfile p72, 2026-11-30) test the EXCEPTION, not the stale why — same P1-7 rule as hermosoPost below: why may already hold a post-response string
-    why = why || emsg;
+    why = emsg; // g72 F05 (2026-12-01): the exception is the recorded cause — the old `why || emsg` kept a stale post-response string (e.g. "402 …") when the sskip KV put threw, hiding the real error from serr; no publish decision reads why in the catch and every why-setting branch that can still throw sets counted = false first, so the counted-gated timeout lookup below cannot fire on a stale value
     if (isPreSendErr(emsg)) { counted = false; sBudget = true; } // 2026-11-22: subrequest budget — the create call never left the Worker; do not burn a free-plan slot on an attempt that never happened. sBudget returns the "budget" sentinel (below) so the chain stops and the caller holds the high-water mark, like every sibling leg
     if (counted && /timeout|abort/i.test(why)) { // the create call itself timed out: look for it before handing over (avoid a duplicate)
       try { const L = await (await fetch(`${base}/posts?limit=5`, { headers: A, signal: AbortSignal.timeout(10000) })).json(); const hit = (L?.posts || []).find((p) => (p.postText || p.text || "").slice(0, 60) === text.slice(0, 60) && Date.now() - Date.parse(p.createdAt || p.publishedAt || 0) < 600e3); if (hit && hit.status !== "failed") { ok = true; pid = hit.id; why = "found after timeout " + hit.status; } } catch {}
