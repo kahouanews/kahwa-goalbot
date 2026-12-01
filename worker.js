@@ -13795,7 +13795,7 @@ async function cxFinalPost(env, C, b, fin, dry, out, qk, crests = {}) {
   const h = b.win === "h", W = h ? b.t1 : b.t2, L = h ? b.t2 : b.t1;
   if (isBanned(W + " " + L, uaeFor(env, C)) || (C.noSaudi && (CX_SAUDI.test(W) || CX_SAUDI.test(L)))) { if (!dry) await env.STATE.put(qk, "rule", { expirationTtl: 200 * 86400 }); return false; } // 2026-11-27 (N-P2-4): the final-post ban check threads the per-competition policy instead of the module global
   const nm = (await resolveCheap(`${tr(b.t1)}\n${tr(b.t2)}`, env)).split("\n"); if (nm.length < 2 || nm.some((x) => /[A-Za-z]|\{\{/.test(x))) { out.push({ id: C.id, skip: "names" }); return false; }
-  const c1 = crests.h ?? await cxFmCrest(env, b.t1), c2 = crests.a ?? await cxFmCrest(env, b.t2);
+  const c1 = crests.h || await cxFmCrest(env, b.t1), c2 = crests.a || await cxFmCrest(env, b.t2); // wg44-F02: "" is a missing badge, not a known-no-badge — fall through to the FotMob name search, like the || chain in cxCupJob__0
   const pens = b.p1 != null && b.p2 != null ? `بركلات الترجيح ${Math.max(b.p1, b.p2)} مقابل ${Math.min(b.p1, b.p2)}` : "";
   const Wa = h ? nm[0] : nm[1], La = h ? nm[1] : nm[0];
   const o = { kind: fin ? "champ" : "qual", comp: C.ar, logo: C.logo, round: C.round || (fin ? "النهائي" : ""), W: { ar: Wa, crest: h ? c1 : c2 }, sub: `على حساب ${La}`,
