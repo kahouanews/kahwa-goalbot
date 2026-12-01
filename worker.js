@@ -2213,9 +2213,9 @@ function fmSquadHas(det, player) { // true/false/null (null = no lineup data to 
 function verifyRedDecide(det, sc, min, player, team) { // PURE: FotMob must carry a red-card event at minute ±1 for the named player/team. FotMob shapes verified live 27 Nov 2026 (Barcelona–Villarreal 5868133): {type:"Card", card:"Red"} for a straight red, card:"YellowRed" for a second yellow.
   if (!det) return { v: "unknown", why: "U1-fotmob-down" };
   const minN = goalMin(min);
-  const teamKk = teamKey(team).k;
+  const teamKk = team ? teamKey(team).k : null; // 2026-12-01 (fix-everything g24-F01): mirror verifyPenDecide — teamKey(null).k is "" and fmSideK2 never returns "", so an unnamed team could never confirm; the guard makes it match either side, like its siblings
   const reds = (det?.content?.matchFacts?.events?.events || []).filter((x) => x && x.type === "Card" && (x.card === "Red" || x.card === "YellowRed"));
-  const hit = reds.find((r) => Math.abs(fmEvMin(r) - minN) <= 1 && fmSideK2(det, sc, r.isHome) === teamKk && (!player || fmPlayerMatch(r.player?.name || "", player)));
+  const hit = reds.find((r) => Math.abs(fmEvMin(r) - minN) <= 1 && (!teamKk || fmSideK2(det, sc, r.isHome) === teamKk) && (!player || fmPlayerMatch(r.player?.name || "", player)));
   if (hit) return { v: "confirmed", why: "C6-red-card" };
   if (!!det?.header?.status?.finished) return { v: "unknown", why: "U6-red-unlisted" }; // 2026-11-27 (F-wave P0-F): finished does NOT prove the list complete — FotMob's finished snapshot can predate the second half (ftAllNotLanded exists for exactly this lag), so an unlisted red HOLDS for re-check instead of dropping a real card + trust -10
   const clock = fmClock(det);
