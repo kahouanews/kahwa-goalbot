@@ -139,9 +139,11 @@ check('French Ligue 1 goal still posts (regression)', fra !== null && fra.starts
 // ---------- F. Source-level: the call site passes ccode ----------
 const src = readFileSync("./worker.js", "utf8");
 check('fmLiveRecs passes lg.ccode to fmLgKey', src.includes('fmLgKey(lg.name || "", lg.ccode)'));
-// WIRING (2026-11-21): a SECOND fmLgKey call site exists now — fmFinishedRecs (the
-// finished-match source for FTs). Both call sites must pass ccode (the guard's rule).
-check('worker.js has exactly two fmLgKey call sites (fmLiveRecs + fmFinishedRecs)', (src.match(/fmLgKey\(lg\.name/g) || []).length === 2);
+// WIRING (2026-11-21, updated 2026-12-01 g14-F03): six inline fmLgKey(lg.name
+// call sites exist now — fmFindMatch x2, phantomAudit, afLeagueForFm,
+// fmLiveRecs, fmFinishedRecs. Every call site must pass ccode (the guard's
+// rule); fmFindByTeams hoists the name to a local so it is not counted.
+check('worker.js has exactly six fmLgKey(lg.name call sites (fmFindMatch x2 + phantomAudit + afLeagueForFm + fmLiveRecs + fmFinishedRecs)', (src.match(/fmLgKey\(lg\.name/g) || []).length === 6);
 
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
