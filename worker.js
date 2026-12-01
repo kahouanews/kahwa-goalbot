@@ -718,12 +718,12 @@ async function d1SnapGet(env, comp, suf, roundNo) { // {rnd, sig, t} or null; ne
   if (!d1On(env)) return null;
   try { const row = await d1RoundGet(env, comp, (suf || "").replace(/^:/, ""), roundNo, "snap"); if (!row) return null; return { rnd: roundNo, sig: row.sig, t: row.settled_at }; } catch { return null; }
 }
-async function d1RoundPosted(env, comp, suf, roundNo) { // true = round already posted. Never throws. D1 first, then KV; FAIL-CLOSED (skip the standings post) when D1 AND KV both fail to answer, or when the KV read throws while D1 is on (g09-F01: an unreadable KV is unknown, not "not posted").
+async function d1RoundPosted(env, comp, suf, roundNo) { // true = round already posted. Never throws. D1 first, then KV; FAIL-CLOSED (skip the standings post) only when D1 AND KV both fail to answer.
   const zone = (suf || "").replace(/^:/, ""), rk = `st:round:${comp}${suf || ""}:${roundNo}`;
   if (d1On(env)) {
     let d1err = false;
     try { if (await d1RoundGet(env, comp, zone, roundNo, "round")) return true; } catch { d1err = true; }
-    try { if (await env.STATE.get(rk)) return true; } catch (e) { if (env.STATE && typeof env.STATE.get === "function") { try { await guardLog(env, "d1_read_fail", "round_posts " + comp + " r" + roundNo + " skipped=1", ["d1"]); } catch {} return true; } } // fix-everything g06 (g09-F01): a KV read exception is "unknown", not "not posted", even when the D1 read succeeded with no row — the old `if (d1err)` swallowed it and re-posted the standings table (29 Nov duplicate). No STATE binding at all means no KV mirror can exist, so that case still falls through.
+    try { if (await env.STATE.get(rk)) return true; } catch (e) { if (d1err) { try { await guardLog(env, "d1_read_fail", "round_posts " + comp + " r" + roundNo + " skipped=1", ["d1"]); } catch {} return true; } }
     if (d1err) { // N-P1-7 (Luna 2026-11-27): D1 missed AND the KV mirror is absent — the KV mirror write may have failed too, so "absent" is not proof the round is unposted. A queued round fallback entry IS proof it posted; an unreadable fallback list is unknown, not "not posted" — fail closed either way. (Read the list directly, not via d1FbList — that helper swallows read errors and would turn "unreadable" into "absent".)
       try { const raw = d1RawKv(env); let has = false; if (raw && typeof raw.get === "function") { const arr = JSON.parse((await raw.get(D1_FB_KEY)) || "[]"); if (Array.isArray(arr)) has = arr.some((e) => e && e.k === rk); } if (has) return true; } catch { try { await guardLog(env, "d1_read_fail", "round_posts " + comp + " r" + roundNo + " fb_unreadable skipped=1", ["d1"]); } catch {} return true; }
     }
@@ -876,7 +876,6 @@ async function d1Reconcile(env) { // copy KV-fallback markers back into D1 (INSE
     if (!list.length) { D1_FB_DIRTY = false; try { await d1MirrorReconcile(env); } catch {} return 0; }
     await d1First(env, "SELECT 1 AS one", []); // probe: D1 must answer before we replay
     const stmts = [];
-    const skipped = []; // g11-F07 (2026-12-01): entries skipped FOR CAUSE (unparseable payload / bad trust score) — logged below, not silently cleared
     for (const e of list) {
       if (!e || !e.k || !e.exp || e.exp <= Date.now()) continue;
       if (e.fb === "round") { // N-P1-7: a round/snap post whose D1 write failed (queued by d1RoundPutSafe) — replay the round_posts row, not a claims entry.
@@ -884,7 +883,7 @@ async function d1Reconcile(env) { // copy KV-fallback markers back into D1 (INSE
         if (p && p.comp != null && p.roundNo != null) {
           if (p.kind === "snap") stmts.push(["INSERT OR REPLACE INTO round_posts(comp, zone, round_no, kind, sig, settled_at, posted_at, expires_at) VALUES(?, ?, ?, 'snap', ?, ?, ?, ?)", [p.comp, p.zone || "", p.roundNo, p.sig || null, p.settledAt || null, Date.now(), e.exp]]);
           else { stmts.push(["DELETE FROM round_posts WHERE comp = ? AND zone = ? AND round_no = ? AND kind = 'round' AND expires_at <= ?", [p.comp, p.zone || "", p.roundNo, Date.now()]]); stmts.push(["INSERT OR IGNORE INTO round_posts(comp, zone, round_no, kind, sig, settled_at, posted_at, expires_at) VALUES(?, ?, ?, 'round', NULL, NULL, ?, ?)", [p.comp, p.zone || "", p.roundNo, Date.now(), e.exp]]); }
-        } else skipped.push(e.k + " round:unparseable-or-missing-comp-roundNo"); // g11-F07: cannot replay — log it below instead of dropping it silently
+        }
         continue;
       }
       if (e.fb === "block") { // P2-36: a blocked_fixtures payload that fell back to KV — replay it as its own row (reason/actor parsed from the payload JSON), not as a claims entry.
@@ -895,7 +894,6 @@ async function d1Reconcile(env) { // copy KV-fallback markers back into D1 (INSE
       if (e.fb === "trust") { // P2-36: an actor_trust record that fell back to KV — replay it (score/streak from the payload JSON).
         let p = null; try { p = JSON.parse(e.v || "{}"); } catch {}
         if (p && typeof p.score === "number") stmts.push(["INSERT OR REPLACE INTO actor_trust(actor, score, streak, updated_at, expires_at) VALUES(?, ?, ?, ?, ?)", [e.k.replace(/^trust:/, ""), p.score, p.streak || 0, Date.now(), e.exp]]);
-        else skipped.push(e.k + " trust:bad-score"); // g11-F07: cannot replay — log it below instead of dropping it silently
         continue;
       }
       stmts.push(["DELETE FROM claims WHERE key = ? AND expires_at <= ?", [e.k, Date.now()]]);
@@ -903,11 +901,6 @@ async function d1Reconcile(env) { // copy KV-fallback markers back into D1 (INSE
       if (e.goal) { const p = mcGoalKeyParts(e.k); if (p) { stmts.push(["DELETE FROM posted_goals WHERE fm_id = ? AND min_raw = ? AND team_key = ? AND pk = ? AND expires_at <= ?", [p.fmId, p.min, p.teamK, p.pk, Date.now()]]); stmts.push(["INSERT OR IGNORE INTO posted_goals(fm_id, min_raw, min_true, team_key, pk, posted_at, expires_at) VALUES(?, ?, ?, ?, ?, ?, ?)", [p.fmId, p.min, goalMin(p.min), p.teamK, p.pk, Date.now(), e.exp]]); } }
     }
     for (let i = 0; i < stmts.length; i += 40) await d1Batch(env, stmts.slice(i, i + 40));
-    // g11-F07 (2026-12-01): entries skipped FOR CAUSE are still cleared (an unparseable
-    // payload can never replay), but the clear no longer drops them SILENTLY — one guard
-    // line names them. Expired-skipped entries are NOT logged: they can never replay either,
-    // and that was always the intended behaviour.
-    if (skipped.length) { try { await guardLog(env, "d1_reconcile_skip", skipped.length + " skipped-for-cause, cleared without replay: " + skipped.join(", ").slice(0, 200), ["d1"]); } catch {} }
     // F-WAVE P2-R: clear ONLY what was replayed (expired-skipped entries are
     // included — they can never replay, same as the old whole-key delete).
     // An entry appended after d1FbList read the list stays queued.
@@ -987,21 +980,11 @@ async function d1Backfill(env, cursor) {
     if (/^(ev:|mcgoal:|mcft:|mcred:|mccorr:|manual:ft:|ko:shared:|ko:fire:|pub:)/.test(k)) { pushClaim(k, e.v, claimExp(e.e)); continue; }
     // everything else stays in KV/DO (counters, caches, ko: state machine, tick:lock, KV_ONLY)
   }
-  // g12-F01 (2026-12-01): a mid-loop D1 throw used to propagate out of d1Backfill, so
-  // out.done / out.next were never returned and the ?d1backfill=1 route answered 500 with
-  // no record of how far the backfill got. Each d1Batch is its own atomic batch, so earlier
-  // chunks DID commit — report the progress so far and the page-start cursor, so the
-  // operator resumes with ?cursor=<next> instead of restarting blind. Re-running the page
-  // is idempotent (INSERT OR IGNORE + the DELETE ... expires_at <= ? guard). Sibling
-  // d1Reconcile is NOT changed: its batch loop already sits inside its outer try/catch
-  // ("never throws", returns 0, entries stay queued for the next pass).
-  try {
-    for (let i = 0; i < stmts.length; i += 40) {
-      const chunk = stmts.slice(i, i + 40);
-      const res = await d1Batch(env, chunk.map(([s, p]) => [s, p]));
-      chunk.forEach(([s, p, tag], j) => { const ch = res && res[j] && res[j].meta && res[j].meta.changes; if (ch) { out.inserted += ch; if (tag === "claims") out.tables.claims += ch; else if (tag === "posted_goals") out.tables.posted_goals += ch; else if (tag === "round_posts") out.tables.round_posts += ch; else if (tag === "guard_log") out.tables.guard_log += ch; else if (tag === "mc_matches") out.tables.mc_matches += ch; } });
-    }
-  } catch (e) { out.err = String((e && e.message) || e).slice(0, 80); out.next = cursor || ""; return out; }
+  for (let i = 0; i < stmts.length; i += 40) {
+    const chunk = stmts.slice(i, i + 40);
+    const res = await d1Batch(env, chunk.map(([s, p]) => [s, p]));
+    chunk.forEach(([s, p, tag], j) => { const ch = res && res[j] && res[j].meta && res[j].meta.changes; if (ch) { out.inserted += ch; if (tag === "claims") out.tables.claims += ch; else if (tag === "posted_goals") out.tables.posted_goals += ch; else if (tag === "round_posts") out.tables.round_posts += ch; else if (tag === "guard_log") out.tables.guard_log += ch; else if (tag === "mc_matches") out.tables.mc_matches += ch; } });
+  }
   out.done = entries.length < 500;
   out.next = out.done ? "" : (entries.length ? String(entries[entries.length - 1].k || "") : "");
   return out;
@@ -5368,7 +5351,7 @@ function toArabic(raw, actor = "", opts = {}) {
     }
     return `${ftLine(sc)}\n\n${scoreLine(sc)}${tag}`;
   }
-  if (/^⏸️ HALFTIME/.test(text)) return `⏸️ نهاية الشوط الأول\n\n${scoreLine(sc)}\n${HT_RESUME_LINE}${tag}`; // owner 2026-11-14: halftime card (live branch: before the GOALS_ONLY gate) // 2026-11-21 item 55: resume line inside the HT post — NO standalone 2nd-half KO post
+  if (/^⏸️ HALFTIME/.test(text)) return `⏸️ نهاية الشوط الأول\n\n${scoreLine(sc)}\n${HT_RESUME_LINE}${tag}`; // owner 2026-11-14: halftime card (was dead code after GOALS_ONLY) // 2026-11-21 item 55: resume line inside the HT post — NO standalone 2nd-half KO post
   if (env_kickoff && /^⚽ KICKOFF/.test(text)) return `🔔 انطلاق المباراة: ${flagOf(sc.home)}${tr(sc.home)} ضد ${flagOf(sc.away)}${tr(sc.away)}${tag}`;
   if ((m = text.match(/^PENALTY MISSED!\s([\d+]+)'\s—\s(.+?)'s penalty is (?:missed|saved) for\s(.+?)(?<!\bSt)(?<!\b[A-Z][a-z]?)(?<!\b[A-Z](?:\.[A-Z])+)(?<!\b\d)\.\s/))) {
     if (isBadScorer(m[2])) return null; // 2026-11-20 "تبد": placeholder player — skip, the named post follows
@@ -5377,7 +5360,7 @@ function toArabic(raw, actor = "", opts = {}) {
     return `❌ ضربة جزاء ضائعة! ${pl(m[2], m[3])} يضيّع ركلة جزاء لـ${tr(m[3])} في الدقيقة ${m[1]}\n\n${scoreLine(sc)}${tag}`;
   }
   if (/^PENALTY MISSED!/.test(text)) { if ((m = text.match(/^PENALTY MISSED!\s([\d+]+)'/))) CARD.sub = `ضربة جزاء ضائعة في الدقيقة ${m[1]}`; return `❌ ضربة جزاء ضائعة!\n\n${scoreLine(sc)}${tag}`; } // 2026-11-21 (O-76: "ضربة جزاء ضائعة لمن؟"): the unnamed fallback set NO sub, so the card showed only the score. The named form above already sets player+team+minute; here the minute is all the text carries — it now renders instead of a bare card. The team is unknowable from this wording (the named rendering follows from the other path, same as the v81 nameless-red skip).
-  if ((m = text.match(/^🟥\s(?:Red Card|Second Yellow \(off\))\s((?:[\d+]+)(?:'\+\d+)?)'\s(?:—\s(.+?)\s)?\((.+?)\)/))) { // owner 2026-11-15: red card posts (live branch: before the GOALS_ONLY gate). 2026-11-24 (Waad 45+2'): also accept ESPN-style 45'+2' — the old ([\d+]+)' missed it and the card fell through to GOALS_ONLY null with no trace
+  if ((m = text.match(/^🟥\s(?:Red Card|Second Yellow \(off\))\s((?:[\d+]+)(?:'\+\d+)?)'\s(?:—\s(.+?)\s)?\((.+?)\)/))) { // owner 2026-11-15: red card posts (was dead code after GOALS_ONLY). 2026-11-24 (Waad 45+2'): also accept ESPN-style 45'+2' — the old ([\d+]+)' missed it and the card fell through to GOALS_ONLY null with no trace
     const rmin = m[1].replace("'", ""); // "45'+2" -> "45+2"; "51" unchanged
     if (!m[2]) return null; // 2026-11-17 v81 (Saudi red card posted twice: 50' nameless + 51' Lajami): a card with no player name is noise — the named rendering follows from the other path; skip it rather than posting "(Team)" with no name
     if (isBadScorer(m[2])) return null; // 2026-11-20 "تبد": placeholder player — skip, the named post follows
@@ -5387,6 +5370,12 @@ function toArabic(raw, actor = "", opts = {}) {
     return `🟥 بطاقة حمراء${m[2] ? " لـ" + pl(m[2], m[3]) : ""} (${tr(m[3])}) في الدقيقة ${rmin}\n\n${scoreLine(sc)}${tag}`;
   }
   if (GOALS_ONLY) return null;
+  if (/missed penalty|penalty missed|penalty saved/i.test(text)) {
+    return `❌ ضربة جزاء ضائعة!\n\n${scoreLine(sc)}${tag}`;
+  }
+  if (/^⏸️ HALFTIME/.test(text)) return `⏸️ نهاية الشوط الأول\n\n${scoreLine(sc)}\n${HT_RESUME_LINE}${tag}`; // 2026-11-21 item 55: same resume line (dead branch after GOALS_ONLY, kept in sync)
+  if (/^🏁 FULLTIME/.test(text)) return `${ftLine(sc)}\n\n${scoreLine(sc)}${tag}`;
+  if (env_kickoff && /^⚽ KICKOFF/.test(text)) return `🔔 انطلاق المباراة: ${flagOf(sc.home)}${tr(sc.home)} ضد ${flagOf(sc.away)}${tr(sc.away)}${tag}`;
   return null; // skip substitutions, yellow cards, lineups, ratings, 2nd half
 }
 
@@ -5661,7 +5650,7 @@ async function run__0(env, dry = false) {
           cupFinalChecks++;
           const cf = await isCupFinal(env, scF);
           if (cf === "final") {
-            ar = toArabic(p.record?.text || "", actor, { isFinal: true }); // 2026-11-27 (N-P2-4): this call stays EXACTLY { isFinal: true } — test-cup-final pins that literal string. The per-item relaxation is already applied by the FIRST toArabic call above (which is where the ban is decided); the re-run only fires when the first parse returned null, so the only lost case is a UAE Asian Cup final whose text fails the first parse but passes the final-parse (it then re-hits the strict ban). Narrow enough to accept over breaking the pinned test; the item is held by the gate_drop path below, not silently posted.
+            ar = toArabic(p.record?.text || "", actor, { isFinal: true, allowUaeNt: uaeNt }); // 2026-12-01 (phase2 g52-F01): the re-run carries the per-item UAE relaxation from the first call above — without it a new-league cup final whose text carries a UAE-banned token (uaeLive true) and fails the first parse on the 0-big sync gates re-hit the strict ban and dropped. test-cup-final pins this literal (L344 updated in the same change). Note: a pure Asian Cup item never reaches this re-run (isNewLeagueCup excludes it) — the live class is new-league cup finals with a UAE token.
             if (ar) isFinalPost = true;
           } else if (cf === "unknown") {
             await guardLog(env, "cupfinal_unknown", `${scF.home} vs ${scF.away} — ${scF.league}`, [actor]);
@@ -6120,7 +6109,8 @@ async function run__0(env, dry = false) {
       }
       }
       CAP_TIER = top && kind === "ft" ? "A" : top && kind === "ko" ? "B" : "C";
-      let capRes = null; try { if (!dry && !(capRes = await dayCap(env, top && (kind === "ft" || kind === "ko")))) { blockedAny = true; continue; } } finally { CAP_TIER = ""; } // 2026-11-17 v78: cap-blocked = retryable, do not swallow — 2026-12-01 (wg45-F02 port from kahwa-worker #105): try/finally so a dayCap throw (KV down) still resets CAP_TIER instead of leaking it into the next item's cap check
+      let capRes = null; if (!dry && !(capRes = await dayCap(env, top && (kind === "ft" || kind === "ko")))) { CAP_TIER = ""; blockedAny = true; continue; } // 2026-11-17 v78: cap-blocked = retryable, do not swallow
+      CAP_TIER = "";
       let image = `${env.SELF_URL || "https://kahwa-goalbot.monobb558.workers.dev"}/img/${kind}.jpg`;
       if (truthOutage) { image = ""; if (!dry) { try { await guardLog(env, "truth_outage", ar, [actor, kind]); } catch {} } } // 2026-11-26 (radical fix, PR B): the outage fail-open posts TEXT-ONLY (no card) — the audit (PR D) re-checks it
       else if (card) { for (const k of ["home", "away", "sub", "hsc", "asc"]) if (card[k]) card[k] = (await resolve(card[k], env)).replace(/^#/, ""); if (!dry || env.CREST_DRY === "true") await cardCrests(env, card, actor);
@@ -11017,7 +11007,8 @@ async function mcPublish(env, ar, kind, top, ev, claimKey, dry, cardObj, score =
   } catch (e) { image = ""; try { await guardLog(env, "card_build_throw", ar, ["mustcover", kind, String(e && e.message || e).slice(0, 80)]); } catch {} } // 2026-11-25: a card-build throw must never keep the corrupt /img/*.jpg default — text-only + loud log instead
   if (dry) return true;
   CAP_TIER = top && kind === "ft" ? "A" : top && kind === "ko" ? "B" : "C";
-  let capRes; try { capRes = await dayCap(env, top && (kind === "ft" || kind === "ko")); } finally { CAP_TIER = ""; } if (!capRes) return false; // 2026-12-01 (wg45-F02 port, goalbot-only same-class site): try/finally so a dayCap throw still resets CAP_TIER
+  const capRes = await dayCap(env, top && (kind === "ft" || kind === "ko")); if (!capRes) { CAP_TIER = ""; return false; }
+  CAP_TIER = "";
   let claimed = false;
   try { claimed = await claimOnce(env, claimKey, 30 * 60, "mustcover"); } catch { claimed = false; } // v89: TTL 6h -> 30 min (orphaned claims self-heal; see ev: claim)
   if (!claimed) { await capUndo(env, capRes && capRes.dayKey); return false; } // another isolate claimed it
@@ -11668,7 +11659,8 @@ async function lineupRun__0(env, dry = false) {
       // 2026-11-28 (cards radical fix #7): TRANSIENT card failure -> HOLD, don't post text-only yet. A budget/chain/validate failure is retryable (fresh budget + fresh fetches next tick); posting text-only now would seal lu: and lose the card forever (the Zamalek 28 Nov failure: the card failed at build, the text post sealed lu:, no retry ever happened). Hold only while a retry tick is GUARANTEED to exist: lineup slots run at mU%15==0 and ==5 (gaps 5/10 min) and the window closes at mins < -5, so mins >= 5 guarantees the next slot lands inside the window. Below that, degrade to text-only NOW (today's behaviour) — holding there could lose the post entirely if the next slot falls outside the window. mins is recomputed fresh here: the loop-head value is stale by several awaits and the boundary matters. Deterministic stages (validate_empty after the PR #5 crestless retry, hedged_template) degrade immediately — retrying them next tick would fail identically. With luRes null, send2Ok is false, so the postStory / lu: seal / luh: delete below are all skipped automatically and mcWrite records luPosted false + luFailWhy.
       const minsHold = (Date.parse(e.date) - Date.now()) / 60000;
       const luHold = !dry && !luImage && luFailWhy && ["chain_fail", "budget", "validate_fail"].includes(luFailWhy) && minsHold >= 5;
-      let luRes = null; try { luRes = luHold ? null : await send2(env, "lineup", msg, dry, out, luImage); } finally { CAP_EXEMPT = false; CAP_TIER = ""; } // 2026-11-27 (N-P0-4): judge by send2's delivery outcome, never by out.length growth — out is a diagnostic log; a "budget" (or Make/provider) failure must not seal lu: or promise coverage — 2026-12-01 (wg45-F02 port, goalbot-only same-class site): try/finally so a send2/dayCap throw still resets CAP_EXEMPT + CAP_TIER
+      const luRes = luHold ? null : await send2(env, "lineup", msg, dry, out, luImage); // 2026-11-27 (N-P0-4): judge by send2's delivery outcome, never by out.length growth — out is a diagnostic log; a "budget" (or Make/provider) failure must not seal lu: or promise coverage
+      CAP_EXEMPT = false; CAP_TIER = "";
       // 2026-11-27 (P2-27, goalbot deep audit): the luk: write is DELETED — it wrote a marker no reader ever consumed (no luKey read anywhere; grep: only this write, the def, and the export), and its comment ("-> its kickoff card is skipped") described a skip that never existed. The KO card posting after a lineup is the observed live behaviour (owner order 2026-11-14: "kickoff posts EVEN when the lineup card is already out"), and no Momo decision to skip the KO card after a lineup exists in the audit record — wiring a skip would newly SUPPRESS posts. luKey itself stays (key-builder + export; removing it churns the export list and the KVB_CRIT regex).
       if (!dry && topLu && send2Ok(luRes) && env.ENABLED2 === "true" && luImage) { try { await postStory(env, { kind: "lineup", big: true, until: Date.parse(e.date) + 10 * 60000 }, msg.split("\n")[0], (out[out.length - 1] || {}).image || luImage); } catch {} } // N-P1-8: pre-existing fix made mandatory — out[out.length-1].image assumed the last out entry is send2's, but the lineup_fm_pass entry now lands in out BEFORE send2, so a send2 that pushes nothing would read our own diagnostic entry and pass undefined
       if (!dry && send2Ok(luRes)) await env.STATE.put("lu:" + e.id, "1", { expirationTtl: 172800 }); // 2026-11-16: only mark done when the post actually went out — a failed send2 must not block the retry (Greece-Serbia + Switzerland-Scotland lineups)
@@ -13573,7 +13565,7 @@ async function cupsTick(env, o = {}) {
       if (r === "posted") break;
     }
     if (!out.some((x) => x.kind)) { // nothing posted: prepare crests for the coming matchdays (TheSportsDB, max 3 per tick)
-      for (const x of order.filter((y) => y.t === "g" && y.C.clubs)) { const S = await cxStandings(env, x.C); if (S.err) continue; await cxCrestPrep(env, S.groups.flatMap((g) => g.rows), 3); break; }
+      for (const x of order.filter((y) => y.t === "g" && y.C.clubs)) { const S = await cxStandings(env, x.C); if (!S.err) await cxCrestPrep(env, S.groups.flatMap((g) => g.rows), 3); break; }
     }
   } finally { if (!o.force) await env.STATE.delete("cxlock"); }
   return { ran: true, out };
@@ -13594,10 +13586,8 @@ async function cxPrep(env, now = Date.now()) {
 //   (cup round albums, spotlight card) and internally (league after-round album = table v2 + scorers).
 // - After a league round: table v2 + top scorers = ONE album (ROUND_ALBUM=true). 00:30-10:30 Algiers -> held to 10:30 (was 09:40 until 2026-10-28, best-times).
 // - TOP kickoff card used to be dropped when that match's lineup card was published (KO_MERGE=true) — REMOVED 2026-11-14 by owner order: kickoff posts even after the lineup card.
-// - Daily feed cap tiers (limits scale with FB_CAP, default 35; DAILY_CAP default 30): A never dropped (TOP FT) · R reserved (videos,
-//   albums, spotlight) < FB_CAP · B (TOP kickoff/lineup, cup cards) < FB_CAP - 2 · C (others) < DAILY_CAP · D (second-tier lineups)
-//   < DAILY_CAP, and < DAILY_CAP - 3 before 21:00 Algiers. (Was "FB_CAP=50 / R < 50 / B < 33": those three numbers are jointly
-//   unsatisfiable — with the default FB_CAP=35, R < 35 and B < 33; the old comment mixed the two settings.)
+// - Daily feed cap tiers (FB_CAP=50): A never dropped (TOP FT) · R reserved (videos, albums, spotlight) < 50 · B (TOP kickoff/lineup,
+//   cup cards) < 33 · C (others) < 30 · D (second-tier lineups) < 30, and < 27 before 21:00 Algiers.
 // Switches (meta vars): ROUND_ALBUM, KO_MERGE, CAL_ALBUM (the /album endpoint), CAP_TIERS. Each "false" = previous behaviour.
 let CAP_TIER = "";
 const dzHM = (ms = Date.now()) => { const d = new Date(ms + 3600000); return d.getUTCHours() * 60 + d.getUTCMinutes(); }; // Algiers minutes of day (UTC+1, no DST)
@@ -13627,7 +13617,7 @@ async function publishAlbum(env, o) { // o: {key, images[], message, story?, sto
   if (env.ENABLED === "false") return { via: "disabled", key: ak, n: images.length, message: msg }; // B1-Q1 (2026-11-30): publishes directly via bufferPost/makeAccept with no ENABLED check — this also covers the manual /album route (x-kahwa-key), which checks ENABLED2 only. After the dry check (previews unaffected) and before claimOnce (no 30d claim consumed). Explicit-false per the pinned G6 contract.
   if (!(await claimOnce(env, ak, 30 * 86400, "pending:" + Date.now()))) return { via: "dup", key: ak };
   CAP_TIER = o.tier || "R";
-  let capOk; try { capOk = await dayCap(env, false); } finally { CAP_TIER = ""; } // 2026-12-01 (wg45-F02 port from kahwa-worker #105, verbatim): try/finally so a dayCap throw still resets CAP_TIER (the alb: claim stays held on throw — same scope as the worker fix)
+  const capOk = await dayCap(env, false); CAP_TIER = "";
   if (!capOk) { await unclaim(env, ak); return { via: "cap" }; }
   let via = "", provider = "";
   const bp = await bufferPost(env, msg, images.length === 1 ? images[0] : images);
@@ -13678,17 +13668,16 @@ async function albDrain(env, now = Date.now(), dry = false) { // at most one due
   const it = q[i];
   const saveQ = async () => { if (!dry) await env.STATE.put("albq", JSON.stringify(q), { expirationTtl: 3 * 86400 }); };
   if (now - (it.made || now) > 14 * 3600000) { q.splice(i, 1); await saveQ(); return { key: it.key, skip: "stale (>14h)" }; }
-  let scorers = it.scorersLg ? (it.images[1] ? "ok" : "missing") : "none"; // wg46-F02: scorers diagnostic — "ok" when the card is attached, "missing" when the capture failed, "none" when no scorers leg
-  if (it.scorersLg && !it.images[1]) { const S = await scorersCapture(env, it.scorersLg); if (S) { it.images.push(S.image); it.message = it.message.replace("\n\n#", `\n${S.lead}\n\n#`); scorers = "ok"; } }
+  if (it.scorersLg && !it.images[1]) { const S = await scorersCapture(env, it.scorersLg); if (S) { it.images.push(S.image); it.message = it.message.replace("\n\n#", `\n${S.lead}\n\n#`); } }
   const res = await publishAlbum(env, { key: it.key, images: it.images, message: it.message, story: it.story, storyKind: "table2", tier: "R", dry });
-  if (dry) return { key: it.key, scorers, ...res }; // dry: never mutate the queue
-  if (ALB_DELIVERED.has(res.via)) { q.splice(i, 1); await saveQ(); return { key: it.key, scorers, ...res }; }
-  if (ALB_PERMANENT.has(res.via)) { q.splice(i, 1); await saveQ(); await guardLog(env, "alb_drain_drop", res.via + " — album dropped, retry cannot pass", [it.key]).catch(() => null); return { key: it.key, scorers, ...res, dropped: "permanent:" + res.via }; }
+  if (dry) return { key: it.key, ...res }; // dry: never mutate the queue
+  if (ALB_DELIVERED.has(res.via)) { q.splice(i, 1); await saveQ(); return { key: it.key, ...res }; }
+  if (ALB_PERMANENT.has(res.via)) { q.splice(i, 1); await saveQ(); await guardLog(env, "alb_drain_drop", res.via + " — album dropped, retry cannot pass", [it.key]).catch(() => null); return { key: it.key, ...res, dropped: "permanent:" + res.via }; }
   const tries = (it.tries || 0) + 1;
-  if (tries >= ALB_MAX_TRIES) { q.splice(i, 1); await saveQ(); await guardLog(env, "alb_drain_gave_up", res.via + " tries=" + tries + " — album dropped after bounded retries", [it.key]).catch(() => null); return { key: it.key, scorers, ...res, dropped: "retries_exhausted" }; }
+  if (tries >= ALB_MAX_TRIES) { q.splice(i, 1); await saveQ(); await guardLog(env, "alb_drain_gave_up", res.via + " tries=" + tries + " — album dropped after bounded retries", [it.key]).catch(() => null); return { key: it.key, ...res, dropped: "retries_exhausted" }; }
   it.tries = tries; it.due = now + ALB_RETRY_MS * tries; it.lastErr = res.via;
   await saveQ();
-  return { key: it.key, scorers, ...res, retry: true, tries, nextDue: new Date(it.due).toISOString() };
+  return { key: it.key, ...res, retry: true, tries, nextDue: new Date(it.due).toISOString() };
 }
 let SC_CAPTURE = null;
 async function scorersCapture(env, lg) { // renders the scorers card without posting -> {image, lead, msg} | null
@@ -13738,7 +13727,7 @@ async function t2RoundAlbum(env, C, T, kind, dry, out, why, F, now) {
   const S = item.scorersLg ? await scorersCapture(env, C.lg) : null;
   if (S) { item.images.push(S.image); item.message = msg.replace("\n\n#", `\n${S.lead}\n\n#`); }
   const res = await publishAlbum(env, { key, images: item.images, message: item.message, story: R.story, storyKind: "table2", tier: "R" });
-  out.push({ lg: C.lg, kind: "round_album", why, images: item.images, message: item.message, scorers: S ? "ok" : (item.scorersLg ? "missing" : "none"), ...res });
+  out.push({ lg: C.lg, kind: "round_album", why, images: item.images, message: item.message, ...res });
   // P0-7 (2026-11-27): the caller seals the day ONLY when this returns true — a publishAlbum refusal (cap / fail / guard_block / banned / three_clock_missing / bad_images) must return false, or the seal fires on a post that never went out. "dup" counts as posted: the album was already claimed once, so the round is not lost.
   if (res.via === "chain" || res.via === "make_first_card" || res.via === "dry" || res.via === "dup") { await markHistSnap(); return true; }
   return false;

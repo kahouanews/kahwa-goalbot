@@ -158,6 +158,17 @@ check("kings-cup-caption-names-the-cup", (toArabic("GOAL! 50' — A. Player scor
 check("king-cup-one-big-blocked-no-flag", toArabic("GOAL! 50' — C. Ronaldo scores for Al Nassr. Al Nassr 2–0 Al Fateh. King Cup", MC) === null);
 // One-big WITH the flag posts — the flag IS the final declaration (a final with one big team).
 check("king-cup-one-big-final-posts", (toArabic("GOAL! 50' — C. Ronaldo scores for Al Nassr. Al Nassr 2–0 Al Fateh. King Cup", MC, F) || "").startsWith("⚽"));
+// 2026-12-01 (phase2 g52-F01): the cup-final re-run must carry the per-item
+// UAE relaxation. A new-league cup final whose text carries a UAE-banned
+// token (second line stands in for the uaeLive-true case) fails the FIRST
+// parse on the 0-big sync gates even with allowUaeNt, so only the re-run can
+// rescue it — and the old re-run literal { isFinal: true } re-applied the
+// strict ban and dropped it. (A pure Asian Cup item never reaches the re-run:
+// isNewLeagueCup excludes it, so the live class is new-league cup finals.)
+const kingUaeTxt = "GOAL! 50' — A. Player scores for Al Fayha. Al Fayha 1–0 Al Khaleej. King Cup\nUAE Asian Cup note";
+check("king-cup-final-uae-note-first-call-blocked", toArabic(kingUaeTxt, MC, { allowUaeNt: true }) === null);
+check("king-cup-final-uae-note-old-rerun-literal-drops", toArabic(kingUaeTxt, MC, { isFinal: true }) === null);
+check("king-cup-final-uae-note-rerun-carries-relaxation", (toArabic(kingUaeTxt, MC, { isFinal: true, allowUaeNt: true }) || "").startsWith("⚽"));
 // Both-big King Cup without the flag still posts (regression: the flag is not required for normal ties).
 check("king-cup-both-big-still-posts", (toArabic("GOAL! 50' — K. Benzema scores for Al-Ittihad FC. Al-Ittihad FC 1–0 Al Hilal. King Cup", MC) || "").startsWith("⚽"));
 // Copa do Brasil final (0-big, brasil actor) + Copa Argentina final (0-big, mustcover).
@@ -341,7 +352,7 @@ const src = readFileSync("./worker.js", "utf8");
 check("isCupFinal-defined", src.includes("async function isCupFinal(env, sc)"));
 check("cupFinalRound-defined", src.includes("function cupFinalRound(det)"));
 check("isNewLeagueCup-defined", src.includes("function isNewLeagueCup(league, actor)"));
-check("run-re-runs-toArabic-with-isFinal", src.includes("toArabic(p.record?.text || \"\", actor, { isFinal: true })"));
+check("run-re-runs-toArabic-with-isFinal-allowUaeNt", src.includes("toArabic(p.record?.text || \"\", actor, { isFinal: true, allowUaeNt: uaeNt })"));
 check("run-logs-cupfinal_unknown", src.includes('"cupfinal_unknown"'));
 check("run-holds-high-water-on-unknown", src.includes("blockedAny = true;") && src.includes("cupfinal_unknown"));
 check("kogatepass-has-isFinal-param", src.includes("function koGatePass(ev, leagueName, isFinal)"));
