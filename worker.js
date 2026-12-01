@@ -5556,6 +5556,15 @@ async function foEvaluate(env, dry = false) { // evaluate pending events vs the 
   }
   return out;
 }
+// 2026-12-01 (phase2 g51-F01): league map for the 7 actors CREST_LG does not
+// cover — actorStaleCheck used to iterate Object.keys(CREST_LG), so Algeria,
+// Saudi and all five national-team actors were never liveness-checked (the
+// guard was built after caf.goalbot.dev went silent for 7 days). Each entry is
+// grounded in a live mapping this file already has: FM_LG (fmMatchLeagues) or
+// fmLgKey (bundle-name scan). Gaps that stay uncovered — no lgKey exists for
+// them, so no check can be built without inventing one: UEFA Euro finals,
+// Copa America, Asian Cup qualifiers outside afc.asian.cup / fifa.worldq.
+const STALE_LG = { "algeria.goalbot.dev": ["alg"], "saudi-pro-league.goalbot.dev": ["sau.1"], "uefa.goalbot.dev": ["uefa.nations"], "conmebol.goalbot.dev": ["fifa.worldq"], "afc.goalbot.dev": ["afc.asian.cup", "fifa.worldq"], "concacaf.goalbot.dev": ["concacaf.nations", "concacaf.gold", "concacaf.champions"], "worldcup.goalbot.dev": ["fifa.world", "fifa.worldq", "fifa.worldq.caf"] };
 // 2026-11-27 (CRB KO-miss): actor-liveness guard — caf.goalbot.dev was silent for 7 days and nothing in the worker noticed. Runs once an hour at the end of run__0: if a league actor's newest post predates a match in its leagues that FotMob says started >30 min ago, one actor_stale guard line per actor per day. Fail-closed: a missing FotMob bundle logs nothing; never throws.
 async function actorStaleCheck(env, actorNewest) {
   try {
@@ -5567,7 +5576,7 @@ async function actorStaleCheck(env, actorNewest) {
     const bundle = await fmBundleCached(env, ymd(new Date()));
     if (!bundle) return; // FotMob down — fail closed, no lines
     const day = ymd(new Date());
-    for (const actor of Object.keys(CREST_LG)) {
+    for (const actor of ACTORS) {
       const newest = actorNewest[actor];
       if (!newest) continue; // no baseline (first run) — skip
       const newestMs = Date.parse(newest);
@@ -5575,9 +5584,13 @@ async function actorStaleCheck(env, actorNewest) {
       const latch = `actor:stale:${actor}:${day}`;
       if (await env.STATE.get(latch)) continue; // already logged today
       let fired = false;
-      for (const lg of CREST_LG[actor]) {
+      const lgs = CREST_LG[actor] || STALE_LG[actor] || [];
+      for (const lg of lgs) {
         if (fired) break;
-        for (const m of fmMatchLeagues(bundle, lg)) {
+        const ms = [...fmMatchLeagues(bundle, lg)]; // FM_LG arm (covers eng.1, sau.1, uefa.nations, afc.asian.cup, fifa.world, ...)
+        const seenLg = new Set(ms.map((m) => m.id));
+        for (const L of (bundle.leagues || [])) if (fmLgKey(L.name || "", L.ccode) === lg) for (const m of (L.matches || [])) if (!seenLg.has(m.id)) { seenLg.add(m.id); ms.push(m); } // fmLgKey arm (covers alg, fifa.worldq, concacaf.* — no FM_LG entry)
+        for (const m of ms) {
           const st = m.status || {};
           const ko = Date.parse(st.utcTime || "");
           if (!st.started || !ko || now - ko < 30 * 60 * 1000) continue; // actor had time to post
