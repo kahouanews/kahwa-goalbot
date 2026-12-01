@@ -845,16 +845,40 @@ async function d1FbClear(env, keys) { // F-WAVE P2-R: targeted clear — remove 
     } finally { if (locked) await d1FbUnlock(env); }
   } catch {}
 }
-async function d1FbRemove(env, key) { // N-P1-2 (Luna 2026-11-27): cancel one queued fallback marker (release tombstone) — read-modify-write of the one-key list; never throws. A reconcile running in the SAME tick may still replay a marker queued before the release (narrow race); a release followed by a later tick's reconcile can no longer resurrect the claim.
-  try { const raw = d1RawKv(env); if (!raw || typeof raw.get !== "function" || typeof raw.put !== "function") return; let arr = []; try { arr = JSON.parse((await raw.get(D1_FB_KEY)) || "[]"); if (!Array.isArray(arr)) arr = []; } catch {} const next = arr.filter((e) => !e || e.k !== key); if (next.length === arr.length) return; if (next.length) await raw.put(D1_FB_KEY, JSON.stringify(next), { expirationTtl: 86400 }); else if (typeof raw.delete === "function") await raw.delete(D1_FB_KEY); } catch {}
+async function d1FbRemove(env, key) { // N-P1-2 (Luna 2026-11-27): cancel one queued fallback marker (release tombstone) — read-modify-write of the one-key list; never throws. fix-everything g06 (g10-F01, Q-DELTA P1-4): serialised through d1fb:lock like the other d1:fb writers — the old unlocked RMW let a locked d1FbAdd write back a stale array after the release, resurrecting the marker so the next reconcile replayed a released claim (missed post).
+  try {
+    const raw = d1RawKv(env); if (!raw || typeof raw.get !== "function" || typeof raw.put !== "function") return;
+    const locked = await d1FbLock(env);
+    try {
+      let arr = []; try { arr = JSON.parse((await raw.get(D1_FB_KEY)) || "[]"); if (!Array.isArray(arr)) arr = []; } catch {}
+      const next = arr.filter((e) => !e || e.k !== key); if (next.length === arr.length) return;
+      if (next.length) await raw.put(D1_FB_KEY, JSON.stringify(next), { expirationTtl: 86400 }); else if (typeof raw.delete === "function") await raw.delete(D1_FB_KEY);
+    } finally { if (locked) await d1FbUnlock(env); }
+  } catch {}
 }
 const D1_MIRROR_KEY = "d1:mirror"; // N-P1-3 (Luna 2026-11-27): [{k, v, exp}] D1-winning claims whose DO mirror call THREW (only r2.ok === false vetoes today). Retried by d1MirrorReconcile until the DO accepts; cancelled on unclaim so a released claim is never re-mirrored. Same one-key raw-KV list shape as d1:fb.
-async function d1MirrorAdd(env, key, v, ttlSec) { // queue a failed D1→DO mirror for durable retry; never throws. Sets D1_FB_DIRTY so the next flush runs the reconciler promptly.
-  try { const raw = d1RawKv(env); if (!raw || typeof raw.get !== "function" || typeof raw.put !== "function") return; let arr = []; try { arr = JSON.parse((await raw.get(D1_MIRROR_KEY)) || "[]"); if (!Array.isArray(arr)) arr = []; } catch {} if (!arr.some((e) => e && e.k === key)) arr.push({ k: key, v: String(v ?? "1"), exp: Date.now() + Math.max(60, ttlSec || 43200) * 1000 }); await raw.put(D1_MIRROR_KEY, JSON.stringify(arr.slice(-200)), { expirationTtl: 86400 }); D1_FB_DIRTY = true; } catch {}
+async function d1MirrorAdd(env, key, v, ttlSec) { // queue a failed D1→DO mirror for durable retry; never throws. Sets D1_FB_DIRTY so the next flush runs the reconciler promptly. fix-everything g06 (g10-F01, Q-DELTA P1-4): serialised through d1fb:lock like the d1:fb writers — the same lock covers the d1:mirror key (d1MirrorAdd/d1MirrorRemove/d1MirrorReconcile), so a cancelled mirror retry cannot be restored by a stale write.
+  try {
+    const raw = d1RawKv(env); if (!raw || typeof raw.get !== "function" || typeof raw.put !== "function") return;
+    const locked = await d1FbLock(env);
+    try {
+      let arr = []; try { arr = JSON.parse((await raw.get(D1_MIRROR_KEY)) || "[]"); if (!Array.isArray(arr)) arr = []; } catch {}
+      if (!arr.some((e) => e && e.k === key)) arr.push({ k: key, v: String(v ?? "1"), exp: Date.now() + Math.max(60, ttlSec || 43200) * 1000 });
+      await raw.put(D1_MIRROR_KEY, JSON.stringify(arr.slice(-200)), { expirationTtl: 86400 }); D1_FB_DIRTY = true;
+    } finally { if (locked) await d1FbUnlock(env); }
+  } catch {}
 }
 async function d1MirrorList(env) { try { const raw = d1RawKv(env); if (!raw || typeof raw.get !== "function") return []; const arr = JSON.parse((await raw.get(D1_MIRROR_KEY)) || "[]"); return Array.isArray(arr) ? arr : []; } catch { return []; } }
-async function d1MirrorRemove(env, key) { // cancel a pending mirror retry (release tombstone); never throws.
-  try { const raw = d1RawKv(env); if (!raw || typeof raw.get !== "function" || typeof raw.put !== "function") return; let arr = []; try { arr = JSON.parse((await raw.get(D1_MIRROR_KEY)) || "[]"); if (!Array.isArray(arr)) arr = []; } catch {} const next = arr.filter((e) => !e || e.k !== key); if (next.length === arr.length) return; if (next.length) await raw.put(D1_MIRROR_KEY, JSON.stringify(next), { expirationTtl: 86400 }); else if (typeof raw.delete === "function") await raw.delete(D1_MIRROR_KEY); } catch {}
+async function d1MirrorRemove(env, key) { // cancel a pending mirror retry (release tombstone); never throws. fix-everything g06 (g10-F01, Q-DELTA P1-4): serialised through d1fb:lock — see d1MirrorAdd.
+  try {
+    const raw = d1RawKv(env); if (!raw || typeof raw.get !== "function" || typeof raw.put !== "function") return;
+    const locked = await d1FbLock(env);
+    try {
+      let arr = []; try { arr = JSON.parse((await raw.get(D1_MIRROR_KEY)) || "[]"); if (!Array.isArray(arr)) arr = []; } catch {}
+      const next = arr.filter((e) => !e || e.k !== key); if (next.length === arr.length) return;
+      if (next.length) await raw.put(D1_MIRROR_KEY, JSON.stringify(next), { expirationTtl: 86400 }); else if (typeof raw.delete === "function") await raw.delete(D1_MIRROR_KEY);
+    } finally { if (locked) await d1FbUnlock(env); }
+  } catch {}
 }
 async function d1MirrorReconcile(env) { // N-P1-3: retry failed D1→DO claim mirrors until the DO accepts (ok true) or already holds the claim (ok false — already mirrored). Never throws; returns #resolved. Expired entries are dropped, still-failing ones kept for the next attempt (≤10-min cadence via d1Reconcile's throttle).
   try {
