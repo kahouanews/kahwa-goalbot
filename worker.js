@@ -4385,7 +4385,8 @@ function srcF1Num(v) { const n = Number(v); return Number.isFinite(n) ? n : null
 function srcF1FmtLap(sec) { // seconds (float) -> "M:SS.mmm", e.g. 107.934 -> "1:47.934"; pure, never throws
   try {
     if (!Number.isFinite(sec) || sec < 0) return "";
-    const m = Math.floor(sec / 60), s = sec - m * 60;
+    const ms = Math.round(sec * 1000); // 2026-12-01 (g41-F04): round total ms BEFORE splitting — flooring minutes first then rounding seconds emitted "0:60.000" for 59.9999s
+    const m = Math.floor(ms / 60000), s = (ms - m * 60000) / 1000;
     return m + ":" + s.toFixed(3).padStart(6, "0");
   } catch { return ""; }
 }
