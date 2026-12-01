@@ -777,11 +777,13 @@ const d1RawKv = (env) => (env && env.STATE && env.STATE.raw) || (env && env.STAT
 // primitives claimOnce already uses; the lock key matches no backfill
 // pattern, so d1Backfill never imports it as a claim.
 const D1_FB_LOCK_KEY = "d1fb:lock";
-async function d1FbLock(env) { // true = lock held by this call (release it); false = proceed best-effort without it. Never throws.
+// fix-everything g06 (g10-F02, Q-DELTA P1-5, Opus minimal fix): the lock is an optimisation, not a correctness gate — a contended lock must not burn 6 attempts x up to 150 ms sleeps (up to 7 DO subrequests per queued marker) before the caller falls through to best-effort RMW. 2 attempts, 25 ms apart, no sleep after the last attempt.
+const D1_FB_LOCK_ATTEMPTS = 2;
+async function d1FbLock(env) { // true = lock held by this call (release it); false = proceed best-effort without it. Never throws. fix-everything g06 (g10-F02): capped at D1_FB_LOCK_ATTEMPTS attempts, 25 ms apart, no sleep after the last attempt — under contention the caller proceeds best-effort instead of burning DO subrequests.
   if (!env || !env.QUOTA) return false;
-  for (let i = 0; i < 6; i++) {
+  for (let i = 0; i < D1_FB_LOCK_ATTEMPTS; i++) {
     try { const r = await quotaDO(env, { op: "kc_claim", k: D1_FB_LOCK_KEY, ttl: 30, v: "1" }); if (r && r.ok) return true; } catch { return false; }
-    await new Promise((res) => setTimeout(res, 25 * (i + 1)));
+    if (i + 1 < D1_FB_LOCK_ATTEMPTS) await new Promise((res) => setTimeout(res, 25 * (i + 1)));
   }
   return false;
 }
