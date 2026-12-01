@@ -5757,7 +5757,7 @@ async function run__0(env, dry = false) {
     try { runCtx(env).subN++; r = await fetch(`https://public.api.bsky.app/xrpc/app.bsky.feed.getAuthorFeed?actor=${actor}&limit=20&filter=posts_no_replies`); }
     catch (e) { try { await guardLog(env, "feed_actor_err", actor + " :: " + String((e && e.message) || e).slice(0, 120), [actor]); } catch {} continue; } // a dead/rate-limited actor (or a budget throw) must not abort the remaining actors
     actorsOk++; // a response came back (ok or not — !r.ok below still continues, as before)
-    if (!r.ok) continue;
+    if (!r.ok) { try { await guardLog(env, "feed_actor_err", actor + " :: http " + r.status, [actor]); } catch {} continue; } // 2026-12-01 (phase2 g51-F05): an HTTP-error response (429/500/403) was skipped invisibly — the throw path logs feed_actor_err, this one must too, so a persistently failing actor leaves a trace. The all-actors-fail behaviour below is unchanged (actorsOk still counts the response).
     let feed;
     try { feed = (await r.json()).feed || []; }
     catch (e) { try { await guardLog(env, "feed_actor_err", actor + " :: bad json :: " + String((e && e.message) || e).slice(0, 120), [actor]); } catch {} continue; }
