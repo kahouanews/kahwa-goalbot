@@ -3710,7 +3710,7 @@ function cardUrl(type, c) {
   // 2026-11-21 item 9 (score band): team names sized with CARD_AR_F + geometric guard budgets — home digit right edge 646 (120px tabular digits centred at 612); no-crest name right edge 1010 → max width 1010-646-20 = 344 (budget 330); crest name right edge 912 → max 246 (budget 245). Away mirrors (digit left edge 434). Do NOT move the scores (±72) — that shifts the score box on every card.
   if (c.home) t(c.home, hcr ? csz(c.home, 245, 56, CARD_AR_F, 20) : csz(c.home, 330, 64, CARD_AR_F, 20), "FFFFFF", "east", hcr ? 168 : 70, 200); // 2026-12-01 (phase2 go05-F01): min 20 like the stats card below — a 20-char name at the old 28 floor rendered ~392px wide against the 330px budget and spilled past the score digit; at 23px it fits (~322px)
   if (c.away) t(c.away, acr ? csz(c.away, 245, 56, CARD_AR_F, 20) : csz(c.away, 330, 64, CARD_AR_F, 20), "FFFFFF", "west", acr ? 168 : 70, 200); // 2026-12-01 (phase2 go05-F01): min 20, same as home
-  if (type !== "ko") { t(String(c.hs), 120, "FFD400", "center", 72, 195); t(String(c.as), 120, "FFD400", "center", -72, 195); }
+  if (type !== "ko" && c.hs !== undefined && c.as !== undefined) { t(String(c.hs), 120, "FFD400", "center", 72, 195); t(String(c.as), 120, "FFD400", "center", -72, 195); } // 2026-12-01 (fix-everything g34-F02): scoreless kinds (POTW/TOTW carry no hs/as) used to render the literal text "undefined" as 120px gold digits.
   if (c.hsc || c.asc) {
     const n = Math.max((c.hsc || "").split("\n").length, (c.asc || "").split("\n").length);
     const longest = Math.max(...[c.hsc || "", c.asc || ""].join("\n").split("\n").map((x) => [...x].length)); // P2-21 (2026-11-27): one side undefined used to join the literal "undefined" into the text, inflating longest
