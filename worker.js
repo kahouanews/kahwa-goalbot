@@ -5542,9 +5542,11 @@ async function foPost(env, ev) { // ARMED MODE ONLY: post one dead-worker event 
   if (env.ENABLED !== "true") return "gated"; // master publishing switch (same gate as the normal live-goal path in run__0)
   const text = ev.full || ev.message || "";
   if (!text) return "blocked";
+  let ck = null, claimed = false; // 2026-12-01 (g50-F01): the claim must be releasable from the catch below
   try {
-    const ck = "fo:claim:" + (await sha16(ev.uri || text)); // failover-path dedupe: one event must never post twice, even if foEvaluate runs twice (tick + retry)
+    ck = "fo:claim:" + (await sha16(ev.uri || text)); // failover-path dedupe: one event must never post twice, even if foEvaluate runs twice (tick + retry)
     if (!(await claimOnce(env, ck, 43200, "fo"))) { await guardLog(env, "failover_dup_claim", ev.kind + " " + ev.actor + " " + ev.eventTime + " :: already claimed by an earlier failover pass", [ev.actor]); return "dup"; }
+    claimed = true;
     let r = false;
     try { r = await bufferPost(env, text, ev.image || ""); } catch { r = false; } // publish chain: buffer > zernio > woop > hermoso > shapeless; NO Make fallback (the chain's own pub: dedupe must stay the single guard against double-posting with a recovering live worker)
     if (r === true) { await guardLog(env, "failover_posted", ev.kind + " " + ev.actor + " " + ev.eventTime + " :: via " + (LAST_VIA || "?") + " " + String(ev.message || "").slice(0, 80), [ev.actor, LAST_VIA || ""]); return "posted"; }
@@ -5575,7 +5577,11 @@ async function foPost(env, ev) { // ARMED MODE ONLY: post one dead-worker event 
     await unclaim(env, ck); // nothing went out: release the fo claim so the next tick can retry inside MAX_AGE (bufferPost already released its pub: claim)
     await guardLog(env, "failover_post_failed", ev.kind + " " + ev.actor + " " + ev.eventTime + " :: chain failed (" + String(r) + "), retry next tick", [ev.actor]);
     return "failed";
-  } catch { return "failed"; }
+  } catch (e) { // 2026-12-01 (g50-F01): a throw after the claim was taken (KV error in the unguarded STATE reads/writes) used to return "failed" with the 12 h claim still held — the next tick hit "dup" and foEvaluate dropped the never-posted event. Release the claim so the next tick can retry inside MAX_AGE. Nothing here can have posted: bufferPost/makeAccept are wrapped, and every accepted path returns before any throwing STATE write.
+    if (claimed) { try { await unclaim(env, ck); } catch {} }
+    try { await guardLog(env, "failover_throw", ev.kind + " " + ev.actor + " " + ev.eventTime + " :: " + String((e && e.message) || e).slice(0, 120), [ev.actor]); } catch {}
+    return "failed";
+  }
 }
 let FO_SHADOW_SIG = ""; // DO RADICAL (2026-11-19): signature of the last persisted foEvaluate decision — the fo:shadow:last write is skipped when the decision has not changed (it is re-written identically every tick otherwise)
 async function foEvaluate(env, dry = false) { // evaluate pending events vs the live worker; returns the decision; never throws
