@@ -5495,6 +5495,7 @@ async function foPost(env, ev) { // ARMED MODE ONLY: post one dead-worker event 
         await env.STATE.put("aplast", JSON.stringify({ t: new Date().toISOString(), message: text.slice(0, 120) }), { expirationTtl: 604800 });
         let apRes = { accepted: false, postId: null }; try { apRes = await makeAccept(env, env.AP_WEBHOOK, { target_page: "Kahwa sports", text: text, image_url: ev.image || "" }); } catch { apRes = { accepted: false, postId: null }; }
         if (apRes.accepted) { await guardLog(env, "failover_ap_accepted", ev.kind + " " + ev.actor + " " + ev.eventTime + " :: via activepieces (unverified — webhook 2xx only" + (apRes.postId ? ", post id " + apRes.postId : "") + ") " + String(ev.message || "").slice(0, 80), [ev.actor, "activepieces"]); return "ap_accepted"; } // NOT "posted": webhook acceptance is not a verified Facebook publish
+        await env.STATE.put(apk, String(Math.max(0, parseInt((await env.STATE.get(apk)) || "0") - 1)), { expirationTtl: 3456000 }); // (perfile followup-f, 2026-11-30) refund the AP count on refusal — mirrors the Make refund below and PR #166's koPublish fix; the old code burned one of the 900 monthly AP slots per refused webhook, so a sustained AP outage exhausted the cap and forced premature Make fallback
         await guardLog(env, "ap_failed", ev.kind + " " + ev.actor + " " + ev.eventTime + " :: AP webhook failed, trying Make", [ev.actor]);
       }
       if (env.MAKE_WEBHOOK && n < parseInt(env.MONTHLY_CAP || "480")) {
