@@ -6857,12 +6857,13 @@ function wrapState(env) {
     if (guard && KV_CACHE_RE.test(k)) KVRC.set(k, { v, t: Date.now() }); // 2026-11-30 (g63 F2): cache only what landed — a throttled/budget-denied/failed write must not read back as written (KVRC phantom)
     return true;
   };
-  const kvDel = async (k) => {
+  const kvDel = async (k) => { // 2026-12-01 (g65 F02): returns whether the raw-KV delete actually landed, mirroring kvPut — a level-2 shed, a budget refuse, or a KV throw returns false instead of undefined.
     if (guard && KV_MIRROR_RE.test(k) && !doDown && doLvl() < 1) { try { await DO({ op: "kc_del", k: "kvm:" + k }); } catch { doDown = true; } } // DO RADICAL: mirror deletes shed at >=70% (see kvPut)
-    if ((await lvl()) >= 2) return;
-    if (kvb && !(await kvbAllow(env, k))) return;
-    KV_STATS.d++; try { await kv.delete(k); } catch (e) { kvErr(e); return; }
+    if ((await lvl()) >= 2) { try { await guardLog(env, "delete_shed", k, []); } catch {} return false; }
+    if (kvb && !(await kvbAllow(env, k))) return false;
+    KV_STATS.d++; try { await kv.delete(k); } catch (e) { kvErr(e); return false; }
     if (guard && KV_CACHE_RE.test(k)) KVRC.set(k, { v: null, t: Date.now() }); // 2026-11-30 (g63 F2): cache the deletion only after it landed
+    return true;
   };
   const parse = (v, t) => (v == null ? null : t === "json" || (t && t.type === "json") ? JSON.parse(v) : v);
   async function fill(keys) { // DO first, then legacy KV (+ copy into the DO)
@@ -6969,12 +6970,14 @@ function wrapState(env) {
         return true;
       } catch { return false; }
     },
-    async delete(k) {
+    async delete(k) { // 2026-12-01 (g65 F02): reports durability like put() (B1 F2) — true only when the DO tombstone or the raw-KV delete lands; false on a level-2 shed (guard-logged as delete_shed), a budget refuse, a KV throw, or a memory-only path. All 17 live callers are fire-and-forget, so the boolean is purely additive.
       memo.set(k, null); putBatch.delete(k); // a delete supersedes any queued batch for this key
       if (KV_ONLY.test(k)) return kvDel(k);
-      if (!doDown) { try { await DO({ op: "kc_del", k }); return; } catch { doDown = true; } }
-      if (kvb) { if (NO_FALLBACK.test(k) || KVB_MEM.test(k)) { DMEM.delete(k); return; } dmemSet(k, null, 3600); if (!(await kvbAllow(env, k))) return; }
-      if ((await lvl()) < 2) { KV_STATS.d++; try { await kv.delete(k); } catch (e) { kvErr(e); } }
+      if (!doDown) { try { await DO({ op: "kc_del", k }); return true; } catch { doDown = true; } }
+      if (kvb) { if (NO_FALLBACK.test(k) || KVB_MEM.test(k)) { DMEM.delete(k); return false; } dmemSet(k, null, 3600); if (!(await kvbAllow(env, k))) return false; }
+      if ((await lvl()) < 2) { KV_STATS.d++; try { await kv.delete(k); } catch (e) { kvErr(e); return false; } return true; }
+      try { await guardLog(env, "delete_shed", k, []); } catch {}
+      return false;
     },
     async list(o) { // never needed by goalbot code; guarded so a future caller can't burn the 1k/day list cap
       if (guard && (await lvl()) >= 1) return { keys: [], list_complete: true };
