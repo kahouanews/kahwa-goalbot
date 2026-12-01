@@ -4203,9 +4203,10 @@ const FIFA_RANK_WIKI_API = "https://en.wikipedia.org/w/api.php?action=query&prop
 const FIFA_MONTHS_EN = { January: 1, February: 2, March: 3, April: 4, May: 5, June: 6, July: 7, August: 8, September: 9, October: 10, November: 11, December: 12 };
 const FIFA_MONTHS_AR = ["", "يناير", "فبراير", "مارس", "أبريل", "مايو", "يونيو", "يوليو", "أغسطس", "سبتمبر", "أكتوبر", "نوفمبر", "ديسمبر"];
 const FIFA_ARAB_TEAMS = ["Morocco", "Egypt", "Tunisia", "Algeria", "Saudi Arabia", "Qatar", "Iraq", "Jordan", "Oman", "Bahrain", "Kuwait", "Lebanon", "Syria", "Palestine", "Libya"]; // P0-2 (2026-11-27): NO "United Arab Emirates" — the owner rule never mentions the UAE on the page, and tr() renders it as "الإمارات", which BANNED matches: the grouped Arab block put it in EVERY ranking caption and isBanned killed the whole post, silently, forever. The list feeds ONLY the ranking card/caption (card pill row, first-Arab line, grouped Arab block) — nothing else reads it.
-function fifaDateStr(d) { // {day, month, year} -> {iso:"2026-10-07", ar:"7 أكتوبر 2026"}
+function fifaDateStr(d) { // {day, month, year} -> {iso:"2026-10-07", ar:"7 أكتوبر 2026"} | null (unknown month — never emit YYYY-00-DD)
   const m = FIFA_MONTHS_EN[d.month] || 0;
-  return { iso: `${d.year}-${String(m).padStart(2, "0")}-${String(d.day).padStart(2, "0")}`, ar: `${d.day} ${FIFA_MONTHS_AR[m] || d.month} ${d.year}` };
+  if (!m) return null; // 2026-12-01 (fix-everything g39-F01): an unrecognised month spelling (abbreviation, typo, numeric) used to emit an invalid ISO month "00", which sorts before every real edition date and corrupts the ranking gate silently.
+  return { iso: `${d.year}-${String(m).padStart(2, "0")}-${String(d.day).padStart(2, "0")}`, ar: `${d.day} ${FIFA_MONTHS_AR[m]} ${d.year}` };
 }
 const FIFA_RANK_PAGE = "https://inside.fifa.com/fifa-rankings/world-ranking/men";
 const FIFA_RANK_SCHED_API = "https://api.fifa.com/api/v3/fifarankings/rankings/rankingsbyschedule";
@@ -4256,7 +4257,9 @@ async function fifaRankingFetchWiki(env) { // -> {updated, next, rows:[{team,ran
     if (!up) return { err: "wiki no updated date" };
     const rows = [...content.matchAll(/\{\s*"([^"]+)",\s*(-?\d+),\s*(-?\d+),\s*([\d.]+)/g)].map((m) => ({ team: m[1], rank: +m[2], move: +m[3], pts: +m[4] }));
     if (rows.length < 20) return { err: "wiki only " + rows.length + " rows" };
-    return { updated: fifaDateStr({ day: +up[1], month: up[2], year: +up[3] }), next: nx ? fifaDateStr({ day: +nx[1], month: nx[2], year: +nx[3] }) : null, rows, alg: rows.find((x) => x.team === "Algeria") || null };
+    const updated = fifaDateStr({ day: +up[1], month: up[2], year: +up[3] }); if (!updated) return { err: "wiki bad month " + up[2] }; // 2026-12-01 (fix-everything g39-F01): fail loudly like every other wiki parse failure — a bad month must not reach the ranking date gate as YYYY-00-DD.
+    const next = nx ? fifaDateStr({ day: +nx[1], month: nx[2], year: +nx[3] }) : null; if (nx && !next) return { err: "wiki bad next month " + nx[2] };
+    return { updated, next, rows, alg: rows.find((x) => x.team === "Algeria") || null };
   } catch (e) { return { err: "wiki fetch " + String(e).slice(0, 80) }; }
 }
 async function fifaRankingFetch(env) { // -> {updated, next, rows, alg, via:"fifa"|"wiki"} | {err}; FIFA first, Wikipedia fallback
