@@ -3979,7 +3979,7 @@ function emeraldLineupLayers(d) { // PURE: d = {lg, home:{en,ar,formation,coach,
   emT(L, d.lg, 27, EM_PAL.SUB, 540, 190, H, 970, CARD_COMP_F);
   for (const [s, x1, x2] of [[d.home, 55, 526], [d.away, 554, 1025]]) {
     emCrest(L, s.hcr, x1 + 37, 434, 37, H, s.en);
-    emTR(L, s.ar, 31, EM_PAL.AC, x2 - 18, 433, H, x2 - x1 - (s.hcr ? 96 : 40));
+    emTR(L, s.ar, 31, EM_PAL.AC, x2 - 18, 433, H, x2 - x1 - 96); // 2026-12-01 (fix-everything g37-F01): reserve the graphic slot always — with no crest emCrest still draws the two-letter monogram in the slot, and the wide budget let a long name run over it (Opus pass-8 P2-8).
     if (s.formation) emTR(L, s.formation, 28, EM_PAL.WH, x2 - 18, 477, H, 300, EM_LAT_F);
     const xi = [...(s.xi || [])].sort((a, b) => (POSRANK[a.pos] ?? 9) - (POSRANK[b.pos] ?? 9)); // STABLE (ES2019): within a group the input (source/tactical) order is kept — the kit never re-sorts by jersey (trial defence: 14,23,42,6)
     let r = 0, prevGi = -1; // y(r) = 522 + 37r + 12*gi(r); label on each group's first player
