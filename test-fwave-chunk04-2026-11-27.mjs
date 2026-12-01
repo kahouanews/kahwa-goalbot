@@ -251,8 +251,8 @@ console.log("== P0-1 suspended/abandoned ==");
 // ================= P0-3 — Number(null) === 0 =================
 console.log("== P0-3 null pre-goal score ==");
 {
-  ok("P0-3 mcGoalScore null scores: counts the array, no fabrication", JSON.stringify(mcGoalScore({ homeScore: null, awayScore: null, isHome: true }, [{ isGoal: true, isHome: false }], 0)) === JSON.stringify([0, 1]), JSON.stringify(mcGoalScore({ homeScore: null, awayScore: null, isHome: true }, [{ isGoal: true, isHome: false }], 0)));
-  ok("P0-3 mcGoalScore empty-string scores: counts the array", JSON.stringify(mcGoalScore({ homeScore: "", awayScore: "", isHome: false }, [{ isGoal: true, isHome: true }], 0)) === JSON.stringify([1, 0]), JSON.stringify(mcGoalScore({ homeScore: "", awayScore: "", isHome: false }, [{ isGoal: true, isHome: true }], 0)));
+  ok("P0-3 mcGoalScore null scores: counts the array, no fabrication", JSON.stringify(mcGoalScore({ homeScore: null, awayScore: null, isHome: true }, [{ type: "Goal", isHome: false }], 0)) === JSON.stringify([0, 1]), JSON.stringify(mcGoalScore({ homeScore: null, awayScore: null, isHome: true }, [{ type: "Goal", isHome: false }], 0)));
+  ok("P0-3 mcGoalScore empty-string scores: counts the array", JSON.stringify(mcGoalScore({ homeScore: "", awayScore: "", isHome: false }, [{ type: "Goal", isHome: true }], 0)) === JSON.stringify([1, 0]), JSON.stringify(mcGoalScore({ homeScore: "", awayScore: "", isHome: false }, [{ type: "Goal", isHome: true }], 0)));
   ok("P0-3 mcGoalScore real scores: pre-goal + 1 (guard)", JSON.stringify(mcGoalScore({ homeScore: 1, awayScore: 0, isHome: true }, [], 0)) === JSON.stringify([2, 0]), JSON.stringify(mcGoalScore({ homeScore: 1, awayScore: 0, isHome: true }, [], 0)));
   const kNull = mcGoalKey("123", { timeStr: "45'", isHome: true, player: { name: "" }, homeScore: null, awayScore: null }, "Real Madrid", "FC Barcelona", 3);
   ok("P0-3 mcGoalKey null scores: unnamed falls to u<idx>, never u0-0", kNull.endsWith(":u3"), kNull);
@@ -275,13 +275,18 @@ console.log("== P0-4 feedGoalMark atomic marker ==");
 }
 
 // ================= P0-2 (DROPPED — already fixed by the P1-19 deep-audit fix) =================
-// GUARD (passes both): the kickoffTick publish tail releases all four KO claims
+// GUARD (passes both): the kickoffTick publish tail releases all KO claims
 // on EVERY failure via (guard_block / make_failed / publish_fail / budget / !res),
 // not only on budget. Pinned here so a later refactor cannot silently re-open it.
+// 2026-12-01 (#190 rebase): the pinned release shape changed — the detector
+// claim model replaced the koSharedKey unclaim (evDet/skDet/fireDet +
+// koFmKey(detFm) + koClaimRelease, plus capUndo). The old pin failed on
+// pristine main (76/77, same P0-2 line), NOT on #190's change. Intent
+// unchanged: every failure via still releases every held KO claim.
 {
   const i = SRC.indexOf('res.via === "guard_block"');
   const seg = i >= 0 ? SRC.slice(i, i + 900) : "";
-  ok("P0-2 GUARD: publish tail releases on guard_block/make_failed/publish_fail", seg.includes("make_failed") && seg.includes("publish_fail") && seg.includes("await unclaim(env, koSharedKey"), seg.slice(0, 200));
+  ok("P0-2 GUARD: publish tail releases on guard_block/make_failed/publish_fail", seg.includes("make_failed") && seg.includes("publish_fail") && seg.includes("await unclaim(env, evDet") && seg.includes("await unclaim(env, fireDet") && seg.includes("await koClaimRelease("), seg.slice(0, 200));
 }
 
 // ================= P1-6 — bufferPost published flag vs quotaRelease =================
