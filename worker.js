@@ -5838,7 +5838,7 @@ async function run__0(env, dry = false) {
       const tF = await fixtureTruth(env, { home: sc0.home, away: sc0.away, league: sc0.league, actor });
       if (TRUTH_DROP_STATES.includes(tF.state)) {
         await guardLog(env, "truth_" + tF.state, ar, [actor, tF.why]);
-        if (!dry) { await truthBlockWrite(env, { fmId: tF.fmId, home: sc0.home, away: sc0.away, day: ymd(new Date(p.indexedAt)), reason: tF.state, actor }); await trustDec(env, actor, TRUTH_TRUST_DEC_TRUTH, "truth_" + tF.state); }
+        if (!dry) { await truthBlockWrite(env, { fmId: tF.fmId, home: sc0.home, away: sc0.away, day: tF.day || ymd(new Date(p.indexedAt)), reason: tF.state, actor }); await trustDec(env, actor, TRUTH_TRUST_DEC_TRUTH, "truth_" + tF.state); }
         continue;
       }
       if (tF.state === "live") { await guardLog(env, "truth_not_finished_yet", ar, [actor, tF.why]); blockedAny = true; continue; }
