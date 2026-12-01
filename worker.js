@@ -10476,7 +10476,12 @@ async function mustCoverTick(env, dry = false, token = null) { // 2026-11-28 (ti
       const hs = String(teams[0].score ?? 0), as = String(teams[1].score ?? 0);
       const lgEn = LG_EN[rec.lg] || rec.lg || "";
       // STEP 6 (radical fix, design §8 step 6): one state machine — the FT/HT/live reads below go through fixtureTruthDecide (the same decide function the feed path uses), not three ad-hoc status reads. A drop state (postponed/cancelled) is a proven phantom: blocklist + skip on every path. A suspended/abandoned fixture is HELD (re-sweep next tick — it may resume). No trust decrement here — mustCover is a system recovery path, not a feed actor. An INFERRED postponed-late is NOT a phantom: hold visibly (guard log + out entry) and skip — the record is re-swept on the next tick, when FotMob's snapshot may be fresh. Never block it.
-      let truth = fixtureTruthDecide(det, { home, away, league: lgEn }, Date.now());
+      let truth;
+      try { truth = fixtureTruthDecide(det, { home, away, league: lgEn }, Date.now()); } catch (e) { // (per-file g99, 2026-11-30): the decide is pure but its live branch reads the clock via fmClock, whose event fallback iterates det.content.matchFacts.events.events — a truncated/corrupt FotMob payload (fmDetails returns raw r.json(), no shape check) can carry a non-iterable events value and throw TypeError. Unguarded, that throw rejects the whole mustCoverTick and loses every remaining record's coverage this tick (the scheduled chain only catches at tick level). Hold this record visibly and move on; the next tick re-sweeps it.
+        try { await guardLog(env, "truth_undecidable", `${home} vs ${away} — ${lgEn} :: mustCover record held, fixture truth undecidable (${String(e && e.message || e).slice(0, 60)})`, ["mustcover", "fm" + rec.fmId]); } catch {}
+        out.push({ fmId: rec.fmId, home, away, lg: lgEn, kind: "gate", skip: "truth_undecidable" });
+        continue;
+      }
       if (TRUTH_DROP_STATES.includes(truth.state)) {
         if (!dry) { try { await truthBlockWrite(env, { fmId: rec.fmId, home, away, day, reason: truth.state, actor: "mustcover" }); } catch {} }
         try { await guardLog(env, "truth_" + truth.state, `${home} vs ${away} — ${lgEn} :: mustCover record refused, fixture ${truth.state}`, ["mustcover", "fm" + rec.fmId]); } catch {}
