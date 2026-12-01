@@ -2603,7 +2603,18 @@ async function phantomAudit(env) {
     if (!d1On(env)) return { checked: 0, flagged: 0, guard_log_rows: guardRows };
     const since = Date.now() - 86400000;
     let rows = [];
-    try { const r = await d1All(env, "SELECT fm_id, day, kind, post_id, score, home, away, league, actor, via, created_at FROM posted_fixtures WHERE created_at > ? ORDER BY created_at DESC LIMIT 500", [since]); rows = (r && r.results) || []; } catch { return { checked: 0, flagged: 0, guard_log_rows: guardRows }; }
+    try { // 2026-12-01 (fix-everything g26-F01 + g27-F02): the old single LIMIT 500 silently dropped the oldest rows in the 24h window (no pagination, no count, no log) — page until a short page, dedupe (a store that ignores OFFSET, or rows shifting between pages, must not loop or double-count), and log loudly if the 5000-row safety cap is hit
+      const seenRows = new Set();
+      for (let off = 0; ; off += 500) {
+        const r = await d1All(env, "SELECT fm_id, day, kind, post_id, score, home, away, league, actor, via, created_at FROM posted_fixtures WHERE created_at > ? ORDER BY created_at DESC LIMIT 500 OFFSET ?", [since, off]);
+        const page = (r && r.results) || [];
+        let added = 0;
+        for (const row of page) { const k = (row.fm_id || "") + "|" + (row.day || "") + "|" + (row.kind || "") + "|" + (row.post_id || ""); if (!seenRows.has(k)) { seenRows.add(k); rows.push(row); added++; } }
+        if (page.length < 500) break;
+        if (added === 0) break; // store ignored OFFSET: further pages repeat the same rows
+        if (rows.length >= 5000) { try { await guardLog(env, "phantom_audit_truncated", "posted_fixtures rows>" + rows.length + " in 24h; audit capped at 5000 (oldest rows unchecked)", ["audit"]); } catch {} break; }
+      }
+    } catch { return { checked: 0, flagged: 0, guard_log_rows: guardRows }; }
     let flagged = 0;
     const trustDecced = new Set(); // P1-24: one trust decrement per (actor, fmId) per run — a fixture with two flagged rows (e.g. goal + ft) is ONE incident, not two.
     for (const row of rows) {
