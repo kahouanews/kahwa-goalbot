@@ -3448,9 +3448,9 @@ const FM_BADGE_ALIAS = {
   "colombe": 822400, // ESPN bare "Colombe" (FotMob "Colombe Sportiv Du Dja Et Lobo")
 };
 const NAT_ISO = Object.fromEntries(("algeria:dz,morocco:ma,tunisia:tn,egypt:eg,libya:ly,sudan:sd,mauritania:mr,senegal:sn,mali:ml,ivory coast:ci,cote d ivoire:ci,ghana:gh,nigeria:ng,cameroon:cm,"
-  + "south africa:za,dr congo:cd,congo dr:cd,congo:cg,burkina faso:bf,guinea:gn,gabon:ga,togo:tg,benin:bj,niger:ne,zambia:zm,angola:ao,kenya:ke,uganda:ug,tanzania:tz,ethiopia:et,cape verde:cv,cabo verde:cv,"
+  + "south africa:za,dr congo:cd,congo dr:cd,democratic republic of congo:cd,republic of congo:cg,congo:cg,burkina faso:bf,guinea:gn,gabon:ga,togo:tg,benin:bj,niger:ne,zambia:zm,angola:ao,kenya:ke,uganda:ug,tanzania:tz,ethiopia:et,cape verde:cv,cabo verde:cv,"
   + "equatorial guinea:gq,mozambique:mz,madagascar:mg,comoros:km,gambia:gm,the gambia:gm,sierra leone:sl,liberia:lr,zimbabwe:zw,namibia:na,botswana:bw,rwanda:rw,burundi:bi,malawi:mw,guinea bissau:gw,"
-  + "central african republic:cf,chad:td,djibouti:dj,somalia:so,eritrea:er,south sudan:ss,lesotho:ls,eswatini:sz,mauritius:mu,seychelles:sc,sao tome and principe:st,"
+  + "central african republic:cf,chad:td,djibouti:dj,somalia:so,eritrea:er,south sudan:ss,lesotho:ls,eswatini:sz,swaziland:sz,mauritius:mu,seychelles:sc,sao tome and principe:st,"
   + "saudi arabia:sa,qatar:qa,iraq:iq,jordan:jo,syria:sy,lebanon:lb,palestine:ps,oman:om,bahrain:bh,kuwait:kw,yemen:ye,united arab emirates:ae,uae:ae,iran:ir,japan:jp,south korea:kr,korea republic:kr,"
   + "north korea:kp,china:cn,china pr:cn,australia:au,uzbekistan:uz,india:in,thailand:th,vietnam:vn,indonesia:id,malaysia:my,kyrgyzstan:kg,tajikistan:tj,"
   + "france:fr,spain:es,germany:de,italy:it,england:gb-eng,scotland:gb-sct,wales:gb-wls,northern ireland:gb-nir,republic of ireland:ie,ireland:ie,portugal:pt,netherlands:nl,belgium:be,croatia:hr,"
