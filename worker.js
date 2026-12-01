@@ -4046,7 +4046,13 @@ function endroundZonesFromNotes(rows, uefa) { // endpoint zones from ESPN note.d
   const N = rows.length, runs = [];
   const collect = (from, to) => { for (let i = from; i <= to;) { const z = zid[i]; if (!z) { i++; continue; } let j = i; while (j + 1 <= to && zid[j + 1] && zid[j + 1][1] === z[1]) j++; runs.push({ start: i + 1, end: j + 1, color: "#" + z[3], label: z[2] }); i = j + 1; } };
   if (uefa) collect(0, N - 1);
-  else { let top = 0; while (top < N && zid[top] && !/^r/.test(zid[top][1])) top++; let bot = N - 1; while (bot >= 0 && zid[bot] && /^r(el|po)/.test(zid[bot][1])) bot--; collect(0, top - 1); collect(bot + 1, N - 1); }
+  else { // wg37-F02: same run rule as t2Layers (first non-relegation run + later runs >= 2 + bottom relegation run) — the old anchored scan wiped every zone below a missing leader note here too.
+    const kr = []; let i = 0;
+    while (i < N && !zid[i]) i++;
+    const s0 = i; while (i < N && zid[i] && !/^r/.test(zid[i][1])) i++; if (i > s0) kr.push([s0, i - 1]);
+    while (i < N) { while (i < N && !(zid[i] && !/^r/.test(zid[i][1]))) i++; const s = i; while (i < N && zid[i] && !/^r/.test(zid[i][1])) i++; if (i - s >= 2) kr.push([s, i - 1]); }
+    let bot = N - 1; while (bot >= 0 && zid[bot] && /^r(el|po)/.test(zid[bot][1])) bot--; if (bot + 1 < N) kr.push([bot + 1, N - 1]);
+    for (const [a, b] of kr) collect(a, b); }
   return runs;
 }
 async function emeraldEndroundCard(env, o) { // o = {lgAr, zone (Arabic letter or ""), rnd, payload:{league, round, rows, zones}} -> Cloudinary URL; THROWS on any failure (endpoint, PNG, upload) — the caller loud-fails, never falls back
@@ -13007,9 +13013,20 @@ function t2Layers(C, T, kind) { // -> Cloudinary layer list for base kahwa_br/t2
   // zones
   const zid = rows.map((r) => T2_ZONES.find((z) => z[0].test(r.note || "")) || null);
   if (!C.uefa) { // domestic: zones only as contiguous runs from the top (Europe) and from the bottom (relegation); isolated ESPN notes are ignored
-    let top = 0; while (top < N && zid[top] && !/^r/.test(zid[top][1])) top++;
+    // wg37-F02: a missing note on the leader (or a gap row) used to wipe every zone below it (the top-scan stopped at the first un-noted row). Keep the FIRST contiguous run of non-relegation notes (any length, from the first noted row) AND any later contiguous run of length >= 2; keep the bottom relegation run as before; null out the rest (isolated singletons below the first run stay ignored, as the comment requires).
+    const keep = new Set();
+    let ri = 0;
+    while (ri < N && !zid[ri]) ri++;
+    while (ri < N && zid[ri] && !/^r/.test(zid[ri][1])) { keep.add(ri); ri++; }
+    while (ri < N) {
+      while (ri < N && !(zid[ri] && !/^r/.test(zid[ri][1]))) ri++;
+      const s = ri;
+      while (ri < N && zid[ri] && !/^r/.test(zid[ri][1])) ri++;
+      if (ri - s >= 2) for (let k = s; k < ri; k++) keep.add(k);
+    }
     let bot = N - 1; while (bot >= 0 && zid[bot] && /^r(el|po)/.test(zid[bot][1])) bot--;
-    for (let i = top; i <= bot; i++) zid[i] = null;
+    for (let k = bot + 1; k < N; k++) keep.add(k);
+    for (let k = 0; k < N; k++) if (!keep.has(k)) zid[k] = null;
   }
   const zones = []; zid.forEach((z, i) => { const k = z ? z[1] : ""; if (zones.length && zones[zones.length - 1].k === k) zones[zones.length - 1].to = i; else zones.push({ k, z, from: i, to: i }); });
   const legend = [];
