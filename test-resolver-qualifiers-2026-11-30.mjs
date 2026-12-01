@@ -49,7 +49,9 @@ console.log("phonOK Foo Saint-Bar vs فو سانت بار (0.65):", phonOK("Foo 
   };
   const r = await resolveNames(["TKilmarnock U21"], envWith(kv), 6);
   ok("F1a fresh enwiki U21 carries تحت 21 سنة", r.got["TKilmarnock U21"] === "كيلمارنوك تحت 21 سنة", JSON.stringify(r.got));
-  ok("F1a cache stores bare name", kv.m.get("t3:kilmarnock") === "كيلمارنوك", JSON.stringify([...kv.m.entries()]));
+  // 2026-12-01 (#155 rebase): cache keys are t4:/p4: since B3-Q1 — the t3: lookup
+  // below pinned the pre-B3 scheme; the property under test (bare cached name) is unchanged.
+  ok("F1a cache stores bare name", kv.m.get("t4:kilmarnock") === "كيلمارنوك", JSON.stringify([...kv.m.entries()]));
   // F1b: second call (cache hit) must return the SAME name as the first call
   scenario = {};
   const r2 = await resolveNames(["TKilmarnock U21"], envWith(kv), 6);
@@ -84,7 +86,7 @@ console.log("phonOK Foo Saint-Bar vs فو سانت بار (0.65):", phonOK("Foo 
   const r = await resolveNames(["TKilmarnock"], envWith(kv), 6);
   ok("F2 wrong wikidata label NOT served", r.got["TKilmarnock"] !== "مدريد", JSON.stringify(r.got));
   ok("F2 falls through to translit كيلمارنوك", r.got["TKilmarnock"] === "كيلمارنوك" && r.how["TKilmarnock"] === "translit", JSON.stringify(r));
-  ok("F2 wrong label NOT cached", kv.m.get("t3:kilmarnock") !== "مدريد", JSON.stringify([...kv.m.entries()]));
+  ok("F2 wrong label NOT cached", kv.m.get("t4:kilmarnock") !== "مدريد", JSON.stringify([...kv.m.entries()]));
 }
 
 // ---------- F3: missing wdLabels entry must not abort wikidata-search ----------
