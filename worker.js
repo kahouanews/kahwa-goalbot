@@ -259,7 +259,7 @@ async function resolveNames(names, env, budget = 6) {
       if (phonOK(lat, cc, tn[0] === "T" ? 0.4 : 0.5)) { got[tn] = tn[0] === "T" ? cc + (t.youth ? ` تحت ${t.youth} سنة` : "") + (t.women ? " للسيدات" : "") : cc; how[tn] = "cache"; continue; } } // 2026-11-16: clean on read too — a bad name cached before this fix ("منتخب لوكسمبورغ", "اتحاد ليختنشتاين لكرة القدم") is repaired without waiting for the cache to expire
     miss.push(tn);
   }
-  const save = (tn, a, h) => { if (tn[0] === "T") a = cleanTeamAr(a); got[tn] = a; how[tn] = h; if (env) env.STATE.put(ck(tn), a.replace(/ (?:للسيدات|تحت \d+ سنة)$/, "")); }; // 2026-11-16: clean on save so a resolved name is cached clean (no "منتخب"/"اتحاد ... لكرة القدم" ever stored)
+  const save = (tn, a, h) => { if (tn[0] === "T") a = cleanTeamAr(a); got[tn] = a; how[tn] = h; if (env) env.STATE.put(ck(tn), a.replace(/(?: تحت \d+ سنة| للسيدات)+$/, "")); }; // 2026-11-16: clean on save so a resolved name is cached clean (no "منتخب"/"اتحاد ... لكرة القدم" ever stored)
   // 1) English Wikipedia (redirects) -> Arabic langlink / Wikidata label, one batched request
   const wq = miss.slice(0, 48).map((tn) => {
     const n = nmOf(tn).replace(/^(?:[A-Z][a-z]?\.\s*)+/, ""), t = teamKey(n);
