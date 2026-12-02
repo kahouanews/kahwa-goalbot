@@ -1,4 +1,4 @@
-# GENERATED FROM LIVE — kahwa-goalbot — 2026-11-19T09:06:54Z
+# GENERATED FROM LIVE — kahwa-goalbot — 2026-12-01T21:50:49Z
 # Source: Cloudflare API settings GET + schedules GET (fresh reads).
 # DO NOT hand-edit [vars] values: re-run gen_toml.py after any live change.
 # Secrets are NEVER in this file (names only, in the comment at the end).
@@ -23,25 +23,34 @@ name = "QUOTA"
 class_name = "QuotaDO"
 
 [[services]]
+binding = "FEED_SELF"
+service = "kahwa-goalbot"
+
+[[services]]
 binding = "VOICE"
 service = "kahwa-voice"
 
-[[services]]
-binding = "FEED_SELF"
-service = "kahwa-goalbot"
+# D1 binding (PR d1-primary-2026-11-26) — LIVE since go-live 26 Nov 2026:
+# database created + schema applied + bound via settings PATCH
+# ({"type":"d1","name":"DB","id":"ea31a991-fb9f-4f88-bb3f-829b8488d0fe"}).
+[[d1_databases]]
+binding = "DB"
+database_name = "kahwa-goalbot-db"
+database_id = "ea31a991-fb9f-4f88-bb3f-829b8488d0fe"
 
 [vars]
 AP_OVERFLOW = "true"
 AP_WEBHOOK = "https://cloud.activepieces.com/api/v1/webhooks/7oxZN8zM9XynmeiL3A9ux"
 ASIAN_CUP = "true"
 ASIAN_CUP_UAE = "true"
-BUFFER_CHANNEL = "6adf24302f1f5ed648d6e3a0"
+BUFFER_CHANNEL = "6b083dab8541f09ecbb01000"
 BUFFER_DAILY = "95"
 BUFFER_ON = "true"
 CAL_ALBUM = "true"
 CAP_TIERS = "true"
 CUPS_X = "true"
 CX_OFF = ""
+D1_PRIMARY = "true"
 DAILY_CAP = "200"
 ENABLED = "false"
 ENABLED2 = "true"
@@ -75,16 +84,11 @@ ZERNIO_ACCOUNT = "6adfe7ed36dd6c3b8548414a"
 ZERNIO_DAILY = "95"
 ZERNIO_ON = "true"
 
-# D1 as primary state store (PR d1-primary-2026-11-26): D1 paths in worker.js are
-# active ONLY when the DB binding below exists AND this flip is "true". Safe
-# default "false": the PR deploys with the KV/DO path unchanged. Go-live flips
-# this to "true" (settings PATCH or a deploy) AFTER the DB is created + bound.
-D1_PRIMARY = "true"
-
 # Secrets (live secret_text bindings — set via `wrangler secret put <NAME>`, NEVER here):
 #   API_FOOTBALL_KEY
 #   BUFFER_KEY
 #   BULLETIN_TOKEN
+#   ENDROUND_RENDER_KEY
 #   HERMOSO_KEY
 #   QUOTA_KEY
 #   SHAPELESS_KEY
@@ -93,13 +97,4 @@ D1_PRIMARY = "true"
 #   WOOP_KEY
 #   ZERNIO_KEY
 
-# Live bindings at generation: 56 total (43 plain, 10 secret, 1 KV, 1 DO, 1 service, 0 D1, 0 queue, 0 AI); crons: ['* * * * *'].
-# (Updated 2026-11-21: +API_FOOTBALL_KEY secret, #153 AF verifier; [vars] values untouched.)
-
-# D1 binding (PR d1-primary-2026-11-26) — LIVE since go-live 26 Nov 2026:
-# database created + schema applied + bound via settings PATCH
-# ({"type":"d1","name":"DB","id":"ea31a991-fb9f-4f88-bb3f-829b8488d0fe"}).
-[[d1_databases]]
-binding = "DB"
-database_name = "kahwa-goalbot-db"
-database_id = "ea31a991-fb9f-4f88-bb3f-829b8488d0fe"
+# Live bindings at generation: 60 total (44 plain, 11 secret, 1 KV, 1 DO, 2 service, 1 D1, 0 queue, 0 AI); crons: ['* * * * *'].
