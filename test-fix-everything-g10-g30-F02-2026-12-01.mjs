@@ -28,18 +28,22 @@ globalThis.fetch = async (url) => {
 };
 
 const sc = { league: "Premier League", home: "Real Madrid", away: "Barcelona" };
-const env = { STATE: { get: async () => null, put: async () => {}, delete: async () => {} } };
+// 2026-11-29 (Auxerre fix): espnLiveCheck single-flights the scoreboard per
+// (league, day) on env.__espnLiveSb — per-tick in production (fresh wrapState
+// env per invocation), so each check here needs a FRESH env or the first
+// check's cached board ("Delayed - Rain") answers every later check.
+const freshEnv = () => ({ STATE: { get: async () => null, put: async () => {}, delete: async () => {} } });
 
 currentDetail = "Delayed - Rain";
-check("'Delayed - Rain' -> false", (await espnLiveCheck(env, sc, today)) === false, "got true");
+check("'Delayed - Rain' -> false", (await espnLiveCheck(freshEnv(), sc, today)) === false, "got true");
 currentDetail = "Interrupted";
-check("'Interrupted' -> false", (await espnLiveCheck(env, sc, today)) === false, "got true");
+check("'Interrupted' -> false", (await espnLiveCheck(freshEnv(), sc, today)) === false, "got true");
 currentDetail = "Match Halted - Floodlights";
-check("'Match Halted' -> false", (await espnLiveCheck(env, sc, today)) === false, "got true");
+check("'Match Halted' -> false", (await espnLiveCheck(freshEnv(), sc, today)) === false, "got true");
 currentDetail = "Postponed - Weather";
-check("'Postponed' still -> false", (await espnLiveCheck(env, sc, today)) === false, "got true");
+check("'Postponed' still -> false", (await espnLiveCheck(freshEnv(), sc, today)) === false, "got true");
 currentDetail = "2nd Half - 67'";
-check("genuinely live '2nd Half' -> true", (await espnLiveCheck(env, sc, today)) === true, "got false");
+check("genuinely live '2nd Half' -> true", (await espnLiveCheck(freshEnv(), sc, today)) === true, "got false");
 
 globalThis.fetch = realFetch;
 console.log(`\n${pass} passed, ${fail} failed`);

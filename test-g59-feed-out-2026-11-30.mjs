@@ -15,8 +15,23 @@
 // DO, Buffer + Cloudinary stubs, Bluesky feed stub). No live network.
 // Each scenario FAILS on main eb7ff1bd and PASSES with the fix (verified by
 // stash round-trip). Run: node test-g59-feed-out-2026-11-30.mjs
-import { run as runFeed, guardFlush, wrapState } from "./worker.js";
+import { run as runFeed, guardFlush, wrapState, koSharedKey, koFmKey } from "./worker.js";
 import { readFileSync } from "node:fs";
+
+// 2026-11-29 (Auxerre KO-order fix): seed the KO directly in raw KV — the
+// production precondition (the detector posted the KO at kickoff). Written
+// DIRECTLY to env.STATE (not via claimOnce): with D1 off, claimOnce writes
+// the mock DO while claimHeld (the gate's probe) reads ONLY raw KV — a
+// claimOnce seed is invisible to the gate in this harness. Day = the feed
+// item day (today) + the day before it.
+const ymdOf = (ms) => new Date(ms).toISOString().slice(0, 10).replace(/-/g, "");
+const seedKo = async (env, home, away, fmId) => {
+  const today = ymdOf(Date.now()), prev = ymdOf(Date.now() - 86400000);
+  for (const d of [today, prev]) {
+    await env.STATE.put(koSharedKey(home, away, d), "1", { expirationTtl: 6 * 3600 });
+    if (fmId) await env.STATE.put(koFmKey(d, fmId), "1", { expirationTtl: 6 * 3600 });
+  }
+};
 
 let pass = 0, fail = 0;
 const check = (name, cond, extra = "") => { console.log((cond ? "PASS" : "FAIL") + " — " + name + (cond ? "" : " " + String(extra).slice(0, 400))); cond ? pass++ : fail++; };
@@ -135,6 +150,7 @@ console.log("== F1a make_failed: refused post leaves out ==");
   const env = makeEnv(BASE_ENV); env.QUOTA = makeDo(spCalls).QUOTA;
   const seededLast = iso(10);
   await env.STATE.put("last:algeria.goalbot.dev", seededLast);
+  await seedKo(env, "MC Alger", "JS Kabylie", 5989900);
   const out = await runFeed(env, false);
   const g = await readGuardLog();
   check("F1a refused post is NOT in out (posted count stays honest)", out.length === 0, JSON.stringify(out).slice(0, 200));
@@ -152,6 +168,7 @@ console.log("== F1b make_cap: capped post leaves out ==");
   const seededLast = iso(10);
   await env.STATE.put("last:algeria.goalbot.dev", seededLast);
   await env.STATE.put("count:" + monthKey(), "480");
+  await seedKo(env, "MC Alger", "JS Kabylie", 5989900);
   const out = await runFeed(env, false);
   const g = await readGuardLog();
   check("F1b capped post is NOT in out", out.length === 0, JSON.stringify(out).slice(0, 200));
@@ -168,6 +185,7 @@ console.log("== F2 ap_accepted: story queued (sp_check) ==");
   env.QUOTA = makeDo(spCalls).QUOTA;
   await env.STATE.put("last:laliga.goalbot.dev", iso(10));
   await env.STATE.put("count:" + monthKey(), "480"); // monthly cap spent -> AP overflow fires
+  await seedKo(env, "Real Madrid", "Barcelona", 7000001);
   const out = await runFeed(env, false);
   const g = await readGuardLog();
   check("F2 AP-accepted post IS in out (consumed, like Make)", out.length === 1, JSON.stringify(out).slice(0, 200));
@@ -186,6 +204,7 @@ console.log("== Control: Buffer leg unchanged ==");
   feedByActor = { "laliga.goalbot.dev": [{ uri: "g59d", at: iso(5), text: GOAL60_CLASICO, actor: "laliga.goalbot.dev" }] };
   const env = makeEnv(BASE_ENV); env.QUOTA = makeDo(spCalls).QUOTA;
   await env.STATE.put("last:laliga.goalbot.dev", iso(10));
+  await seedKo(env, "Real Madrid", "Barcelona", 7000001);
   const out = await runFeed(env, false);
   check("CTRL Buffer-accepted goal IS in out", out.length === 1, JSON.stringify(out).slice(0, 200));
   check("CTRL main post reached Buffer", posted.length === 1 && posted[0].startsWith("⚽"), JSON.stringify(posted.map((t) => t.slice(0, 40))));

@@ -252,7 +252,12 @@ console.log("== A. kickoffTick truth-first (step 5) ==");
   // ko_truth_override refs). A2 already claimed Arsenal–Chelsea's shared KO key
   // in-process, so A3 uses DIFFERENT teams (Tottenham–Newcastle, fm 6000005).
   bundleMode = "eng"; detailsMode = "notstarted";
-  const koMs = Date.now() - 5 * 60000;
+  // 2026-12-02 rebase: KO 9 min ago (was 5) — main's soft-hold override
+  // (Batch F Q2, trio 3/3) requires ESPN "in" for 8+ min past FotMob's lag;
+  // a 5-min KO holds under main's rule (ko_truth_hold), so the override pin
+  // needs the KO past the 8-min line. Intent unchanged: ESPN in beats a
+  // FotMob not-started soft hold via ko_truth_override.
+  const koMs = Date.now() - 9 * 60000;
   espnEngEvents = [{ id: "7000003", home: "Tottenham Hotspur", away: "Newcastle United", koMs, st: "in" }];
   const env = makeEnv(BASE_ENV);
   await env.STATE.put(koStateKey("7000003", koMs), "pre");

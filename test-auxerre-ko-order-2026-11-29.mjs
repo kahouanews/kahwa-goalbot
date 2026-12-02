@@ -10,11 +10,13 @@
 // a stale FotMob snapshot (started=false, KO >15 min old) and the 8-min
 // ESPN override waited out the lag — the KO card lost to the first goal.
 //
-// FIX (worker.js): (1) postponed-late is gone — a stale absence of
-// started=true is "unknown", never a postponement; only an explicit
-// postponed/cancelled status suppresses kickoff. (2) ESPN live (with a
-// running clock) promotes to LIVE immediately, no 8-min wait; one targeted
-// fresh fmDetails reconciliation fetch per incident, never a gate on LIVE.
+// FIX (worker.js): (1) postponed-late is KEPT (main Dec-1, Batch F Q2 +
+// mustCover) — a stale absence of started=true is the INFERRED state
+// "postponed-late" (P5), which HOLDS, never drops, never blocks; only an
+// explicit postponed/cancelled status suppresses kickoff. (2) ESPN live
+// (with a running clock) promotes to LIVE once the 8-min FotMob-lag wait
+// passes; one targeted fresh fmDetails reconciliation fetch per incident,
+// never a gate on LIVE.
 // (3) Ordering invariant: no in-match post (goal/red/HT/FT) before the KO
 // card is posted/sealed (koSealedFor), or the event holds ~1 tick. Exactly
 // one KO card via the existing KO seal. (4) mustCover unknown re-sweep:
@@ -32,7 +34,7 @@
 // Run: node test-auxerre-ko-order-2026-11-29.mjs (exit 1 on any FAIL)
 import {
   kickoffTick, mustCoverTick, fixtureTruth, koSealedFor, tickCommitOk,
-  subBudgetOk, subReset, subCount, SUB_NONCRITICAL_STOP, claimOnce,
+  subBudgetOk, subReset, subCount, runCtx, SUB_NONCRITICAL_STOP, claimOnce,
   koFmKey, koSharedKey, koKey, srcSportsTick, storyDrain, guardFlush,
   ESPN_FALLBACK_LG, LG_EN,
 } from "./worker.js";
@@ -187,16 +189,16 @@ const sealKo = async (env, f) => {
 
 // ---------- 1. INCIDENT REPLAY (Auxerre) ----------
 {
-  // 1a. The KO tick, 1 min after kickoff: stale FotMob + ESPN in with a
-  // running clock -> the KO fires on the FIRST tick (no hold, no 8-min wait).
-  // In the incident the KO card landed at 15:12:40, ~10.5 min late; the fix
-  // posts it inside ~1 min of kickoff (KO <= 15:03:30 on the incident clock).
+  // 1a. The KO tick, 9 min after kickoff: stale FotMob + ESPN in with a
+  // running clock -> the KO fires once the 8-min FotMob-lag wait passes
+  // (why=flip). Main Dec-1 keeps the 8-min wait (a 1-min-old KO still holds);
+  // the incident's ~10.5-min lateness is the lag + processing, not a hold.
   resetCats(); subReset(0); await drainGuard(); resetFixtures();
-  const koMs1a = setFixture(AUX, { koMinAgo: 1, started: false, bundleStarted: false });
+  const koMs1a = setFixture(AUX, { koMinAgo: 9, started: false, bundleStarted: false });
   const env = fakeEnv({ [koStateKey(AUX.espnId, koMs1a)]: "pre" });
   const out = await kickoffTick(env, true);
   const row = out.find((x) => String(x.id) === AUX.espnId);
-  ok("1a KO fires on the first tick after kickoff (why=flip, stale FotMob + ESPN in)", !!row && row.why === "flip" && !row.skip && !!row.message, JSON.stringify(row));
+  ok("1a KO fires once the 8-min lag passes (why=flip, stale FotMob + ESPN in)", !!row && row.why === "flip" && !row.skip && !!row.message, JSON.stringify(row));
   const lines = await guardLines(env);
   ok("1a no ko_truth_hold line on the KO tick", !lines.some((l) => l.what === "ko_truth_hold"), JSON.stringify(lines.map((l) => l.what)));
   ok("1a subrequests within budget on the KO tick", subCount() <= 45, `subreq=${subCount()}/45 cats=${JSON.stringify(fetchCats)}`);
@@ -221,8 +223,9 @@ const sealKo = async (env, f) => {
   ok("1b no ko_order_hold line on the goal tick", !(await guardLines(env2)).some((l) => l.what === "ko_order_hold"), JSON.stringify((await guardLines(env2)).map((l) => l.what)));
 
   // 1c. The 15:26 CET slice (KO 24 min ago): stale snapshot + ESPN down ->
-  // truth is UNKNOWN, never postponed-late; no postponed-late / ko_status_fail
-  // rows anywhere. (Verification (c): the fetch-category table for this
+  // truth is postponed-late (main Dec-1: the inferred state, HOLDS — never a
+  // drop, never a block); no ko_status_fail rows anywhere. (Verification (c):
+  // the fetch-category table for this
   // slice is printed for the PR report — the pristine c77a58f7 comparison
   // shows whether postponed-late re-sweeps burned the 47/45.)
   resetCats(); subReset(0); await drainGuard(); resetFixtures();
@@ -233,9 +236,9 @@ const sealKo = async (env, f) => {
   const out3 = await mustCoverTick(env3, true);
   espnOk = true;
   const skips3 = out3.map((x) => x && x.skip).filter(Boolean);
-  ok("1c stale + ESPN down -> truth_unknown hold (never postponed-late)", skips3.includes("truth_unknown") && !skips3.some((s) => String(s).includes("postponed-late")), JSON.stringify(skips3));
+  ok("1c stale + ESPN down -> truth_postponed-late hold (main Dec-1: inferred state, holds)", skips3.includes("truth_postponed-late"), JSON.stringify(skips3));
   const lines3 = await guardLines(env3);
-  ok("1c no truth_postponed-late / ko_status_fail rows at 15:26", !lines3.some((l) => l.what === "truth_postponed-late" || l.what === "ko_status_fail"), JSON.stringify(lines3.map((l) => l.what)));
+  ok("1c no ko_status_fail rows at 15:26 (the hold is a skip, not a drop)", !lines3.some((l) => l.what === "ko_status_fail"), JSON.stringify(lines3.map((l) => l.what)));
   ok("1c subrequests within budget on the 15:26 tick", subCount() <= 45, `subreq=${subCount()}/45 cats=${JSON.stringify(fetchCats)}`);
   console.log("  (c) fetch categories, 15:26 slice (fixed clone):", JSON.stringify(fetchCats));
 }
@@ -281,12 +284,12 @@ const sealKo = async (env, f) => {
     const before = fetchCats.details;
     // Non-dry: the mcunk counter increment AND the cap log are !dry-gated
     // (dry mode never spends durable state). No publish path is reachable
-    // here — every tick holds at truth_unknown / the cap, before any post.
+    // here — every tick holds at truth_postponed-late / the cap, before any post.
     const out = await mustCoverTick(env, false);
     const dDet = fetchCats.details - before;
     if (tick <= 3) detFetches += dDet;
     const skips = out.map((x) => x && x.skip).filter(Boolean);
-    if (tick <= 3) ok(`3 tick ${tick}: unknown-hold (truth_unknown), details fetch spent`, skips.includes("truth_unknown") && dDet >= 1, JSON.stringify({ skips, dDet }));
+    if (tick <= 3) ok(`3 tick ${tick}: postponed-late hold (truth_postponed-late), details fetch spent`, skips.includes("truth_postponed-late") && dDet >= 1, JSON.stringify({ skips, dDet }));
     else {
       ok("3 tick 4: re-sweep capped (mc_resweep_cap), NO details fetch", skips.includes("mc_resweep_cap") && dDet === 0, JSON.stringify({ skips, dDet }));
       ok("3 tick 4: cap logged once (mc_resweep_cap line)", (await guardLines(env)).some((l) => l.what === "mc_resweep_cap"), JSON.stringify((await guardLines(env)).map((l) => l.what)));
@@ -298,15 +301,15 @@ const sealKo = async (env, f) => {
   ok("3 re-sweep counter stopped at the N=3 cap", unkN === 3, `mcunk=${unkN} detailsFetchesTicks1-3=${detFetches}`);
 }
 
-// ---------- 4. STALE FOTMOB FOREVER + ESPN IN -> IMMEDIATE KO, <=1 REFRESH ----------
+// ---------- 4. STALE FOTMOB FOREVER + ESPN IN -> KO ONCE THE 8-MIN LAG PASSES, <=1 REFRESH ----------
 {
   resetCats(); subReset(0); await drainGuard(); resetFixtures();
-  // (a) The detector fires immediately — no 8-min wait, no hold.
-  const koMs4a = setFixture(AUX, { koMinAgo: 5, started: false, bundleStarted: false });
+  // (a) The detector fires once the 8-min FotMob-lag wait passes — no hold.
+  const koMs4a = setFixture(AUX, { koMinAgo: 9, started: false, bundleStarted: false });
   const env = fakeEnv({ [koStateKey(AUX.espnId, koMs4a)]: "pre" });
   const out = await kickoffTick(env, true);
   const row = out.find((x) => String(x.id) === AUX.espnId);
-  ok("4a stale FotMob + ESPN in (5 min in) -> KO fires immediately (why=flip)", !!row && row.why === "flip" && !row.skip && !!row.message, JSON.stringify(row));
+  ok("4a stale FotMob + ESPN in (9 min in) -> KO fires once the 8-min lag passes (why=flip)", !!row && row.why === "flip" && !row.skip && !!row.message, JSON.stringify(row));
   // (b) fixtureTruth called twice on the SAME env: exactly one reconciliation
   // fetch (1 initial + 1 refresh), the second call adds none; both live.
   // The league is passed as the LG_EN display name ("French Ligue 1") — the
@@ -314,7 +317,7 @@ const sealKo = async (env, f) => {
   // the 29 Nov ESPN_FALLBACK_LG fix (before it, this returned not-started).
   resetCats();
   const env2 = fakeEnv();
-  const koMs = setFixture(AUX, { koMinAgo: 5, started: false, bundleStarted: false });
+  const koMs = setFixture(AUX, { koMinAgo: 9, started: false, bundleStarted: false });
   const t1 = await fixtureTruth(env2, { home: AUX.home, away: AUX.away, league: "French Ligue 1", lgKey: AUX.lgKey, fmId: AUX.fmId, koMs });
   const after1 = fetchCats.details;
   const t2 = await fixtureTruth(env2, { home: AUX.home, away: AUX.away, league: "French Ligue 1", lgKey: AUX.lgKey, fmId: AUX.fmId, koMs });
@@ -375,6 +378,7 @@ const sealKo = async (env, f) => {
   // budget counter; here we assert the gates fire, not the sports content.)
   subReset(35);
   const env = fakeEnv();
+  runCtx(env).subN = 35; // srcSportsTick reads the per-env counter, not RUN_DEFAULT
   env.__tickAdmitMs = Date.now() + 60000;
   const out = await srcSportsTick(env, { force: true });
   ok("6g srcSportsTick defers non-critical work at 35 (budget_reserve)", !!out && out.skipped === true && out.reason === "budget_reserve", JSON.stringify(out));
@@ -434,15 +438,15 @@ const sealKo = async (env, f) => {
 
 // ---------- 8. BRIGHTON ORDER + SASSUOLO TIMING REGRESSION ----------
 {
-  // 8a. Brighton: KO fires on the first tick after kickoff (ESPN in, stale
-  // FotMob), then the Barnes goal proceeds once the KO is sealed — correct
-  // order, as in the incident (KO 14:11:48Z, goal 14:16:55Z).
+  // 8a. Brighton: KO fires once the 8-min FotMob-lag wait passes (ESPN in,
+  // stale FotMob), then the Barnes goal proceeds once the KO is sealed —
+  // correct order, as in the incident (KO 14:11:48Z, goal 14:16:55Z).
   resetCats(); subReset(0); await drainGuard(); resetFixtures();
-  const koMs8a = setFixture(BRI, { koMinAgo: 1, started: false, bundleStarted: false });
+  const koMs8a = setFixture(BRI, { koMinAgo: 9, started: false, bundleStarted: false });
   const env = fakeEnv({ [koStateKey(BRI.espnId, koMs8a)]: "pre" });
   const out = await kickoffTick(env, true);
   const row = out.find((x) => String(x.id) === BRI.espnId);
-  ok("8a Brighton KO fires on the first tick (why=flip)", !!row && row.why === "flip" && !row.skip && !!row.message, JSON.stringify(row));
+  ok("8a Brighton KO fires once the 8-min lag passes (why=flip)", !!row && row.why === "flip" && !row.skip && !!row.message, JSON.stringify(row));
   setFixture(BRI, { koMinAgo: 5, started: true, bundleStarted: true, goals: [{ time: 5, isHome: true, player: { name: "Barnes" }, homeScore: 1, awayScore: 0 }], hs: 1 });
   const env2 = fakeEnv();
   seedMcday(env2._store, [mcRec(BRI)]);

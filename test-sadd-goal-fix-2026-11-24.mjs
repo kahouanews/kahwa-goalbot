@@ -22,7 +22,7 @@
 //     later-goal proof, or scoreboard+event-list agreement) gets a VARX
 //     correction post — never a silent delete.
 // Run: node test-sadd-goal-fix-2026-11-24.mjs
-import { mustCoverTick, run as runFeed, verifyGoalDecide, parseScore, toArabic, guardFlush, wrapState } from "./worker.js";
+import { mustCoverTick, run as runFeed, verifyGoalDecide, parseScore, toArabic, guardFlush, wrapState, koFmKey, koSharedKey } from "./worker.js";
 import { readFileSync } from "node:fs";
 
 let pass = 0, fail = 0;
@@ -284,6 +284,17 @@ console.log("== E. feed fast path: C1-confirmed goal posts immediately ==");
   const env = makeEnv(BASE_ENV);
   const lastVal = iso(10);
   await env.STATE.put("last:" + SA, lastVal);
+  // 2026-11-29 (Auxerre KO-order fix): seed the KO seal directly in raw KV
+  // before the feed tick — in production the detector posted the KO at
+  // kickoff, so the seal exists; this test never runs the detector. A
+  // claimOnce seed would be invisible to the gate's claimHeld probe when
+  // D1 is off (claimOnce writes the mock DO, claimHeld reads raw KV only).
+  // Fixture: Al Hilal vs Al Ittihad, fmId 6050200; day = the feed item's
+  // indexed day (today) + the day before (koSealedFor checks both).
+  for (const d of [ymdOf(new Date()), ymdOf(new Date(Date.now() - 86400000))]) {
+    await env.STATE.put(koFmKey(d, 6050200), "1", { expirationTtl: 6 * 3600 });
+    await env.STATE.put(koSharedKey("Al Hilal", "Al Ittihad", d), "1", { expirationTtl: 6 * 3600 });
+  }
   detHilal = detFor([DAW30], "31'", 1, 0, "Al Hilal", "Al Ittihad");
   const mark0 = posted.length;
   const outE = await runFeed(env, false);

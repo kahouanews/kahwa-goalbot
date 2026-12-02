@@ -15,7 +15,7 @@
 import GOALBOT, { run as runFeed, mcPublish, bufferPost, zernioPost, woopPost,
   hermosoPost, bufferPost0, shapelessPost, lineupRun, claimOnce, claimHeld,
   unclaim, wrapState, kcHandle, kvFlush, guardFlush, getGuardBuf, sha16,
-  goalEvKey, setDoQPct, getDoQPct, __foTest } from "../worker.js";
+  goalEvKey, setDoQPct, getDoQPct, __foTest, koSharedKey, koFmKey } from "../worker.js";
 
 const _rst = globalThis.setTimeout;
 globalThis.setTimeout = (fn, ms, ...a) => _rst(fn, (ms ?? 0) >= 6000 ? 0 : ms, ...a);
@@ -314,6 +314,12 @@ console.log("== C-PUB-05 ==");
   const env = makeEnv(BASE_ENV);
   const lastSeed = iso(10);
   await env.STATE.put("last:laliga.goalbot.dev", lastSeed);
+  // 2026-11-29 (Auxerre KO-order fix): seed the KO (detector posted it at
+  // kickoff, the production precondition) so the feed KO gate passes the
+  // goal to the Buffer step; direct STATE.put, not claimOnce (D1 off: the
+  // claimOnce seed writes the mock DO, invisible to claimHeld's KV read).
+  await env.STATE.put(koSharedKey("Real Madrid", "Barcelona", ymdOf(new Date())), "1", { expirationTtl: 6 * 3600 });
+  await env.STATE.put(koFmKey(ymdOf(new Date()), 9100051), "1", { expirationTtl: 6 * 3600 });
   const m0 = posted.length, mk0 = makeCalls;
   await runFeed(env, false);
   check("C-PUB-05 feed tick 1 (Buffer budget): 0 posts", posted.length - m0 === 0);
@@ -467,7 +473,15 @@ console.log("== C-PUB-10 ==");
   await env.STATE.put("last:laliga.goalbot.dev", lastSeed);
   const m0 = posted.length, mk0 = makeCalls;
   const gb0 = getGuardBuf().length;
+  // 2026-11-29 (Auxerre KO-order fix): seed the KO (see C-PUB-05) so the
+  // goal reaches the Bellingham try/catch instead of holding at the KO gate.
+  await env.STATE.put(koSharedKey("Real Madrid", "Barcelona", ymdOf(new Date())), "1", { expirationTtl: 6 * 3600 });
+  await env.STATE.put(koFmKey(ymdOf(new Date()), 9100010), "1", { expirationTtl: 6 * 3600 });
   const out = await runFeed(env, false);
+  // Remove the seed again: the "no ko: keys left held" check below pins the
+  // TICK's own cleanup, and the seed models a PRIOR tick's KO claim.
+  await env.STATE.delete(koSharedKey("Real Madrid", "Barcelona", ymdOf(new Date())));
+  await env.STATE.delete(koFmKey(ymdOf(new Date()), 9100010));
   const lines = getGuardBuf().slice(gb0);
   check("C-PUB-10 the throw releases the item (0 posts)", posted.length - m0 === 0, String(posted.length - m0));
   check("C-PUB-10 Make never runs (throw is before makeAccept)", makeCalls - mk0 === 0, String(makeCalls - mk0));
@@ -619,6 +633,11 @@ console.log("== C-GATE-10 ==");
   const env = makeEnv({ ...BASE_ENV, API_FOOTBALL_KEY: "test", QUOTA_KEY: "q" });
   await env.STATE.put("last:caf.goalbot.dev", iso(10));
   await env.STATE.put("last:laliga.goalbot.dev", iso(10));
+  // 2026-11-29 (Auxerre KO-order fix): seed both KOs (see C-PUB-05).
+  await env.STATE.put(koSharedKey("Real Madrid", "Barcelona", ymdOf(new Date())), "1", { expirationTtl: 6 * 3600 });
+  await env.STATE.put(koFmKey(ymdOf(new Date()), 9100071), "1", { expirationTtl: 6 * 3600 });
+  await env.STATE.put(koSharedKey("Al Ahly", "Zamalek", ymdOf(new Date())), "1", { expirationTtl: 6 * 3600 });
+  await env.STATE.put(koFmKey(ymdOf(new Date()), 9100072), "1", { expirationTtl: 6 * 3600 });
   const m0 = posted.length;
   relayCalls = [];
   await runFeed(env, false);
@@ -637,6 +656,9 @@ console.log("== C-GATE-10 ==");
   details = new Map([[9100073, detGoal(9100073, "Al Ahly", "Zamalek", 1, 0, [G(45, true, "Emam Ashour", 0, 0)], "50'")]]);
   const env = makeEnv(BASE_ENV); // no API_FOOTBALL_KEY
   await env.STATE.put("last:caf.goalbot.dev", iso(10));
+  // 2026-11-29 (Auxerre KO-order fix): seed the KO (see C-PUB-05).
+  await env.STATE.put(koSharedKey("Al Ahly", "Zamalek", ymdOf(new Date())), "1", { expirationTtl: 6 * 3600 });
+  await env.STATE.put(koFmKey(ymdOf(new Date()), 9100073), "1", { expirationTtl: 6 * 3600 });
   const m0 = posted.length;
   relayCalls = [];
   await runFeed(env, false);
@@ -716,7 +738,7 @@ console.log("== C-INV-04 ==");
   stubRunFetch();
   bufferMode = "ok";
   bsky = new Map([
-    ["laliga.goalbot.dev", [{ uri: "g-i4a", at: iso(5), text: GOAL_BEL }]],
+    ["laliga.goalbot.dev", [{ uri: "g-i4a", at: iso(4), text: GOAL_BEL }]], // 2026-12-02 rebase: iso(4) not iso(5) — iso(5) sits exactly on the pollat ageMin > 5 boundary (millisecond race: the put fires 2/3 runs); 4 min is deterministically under it
     [LIGUE1, [{ uri: "g-i4b", at: iso(5), text: HT_NICE }]],
     ["algeria.goalbot.dev", [{ uri: "g-i4c", at: iso(5), text: KO_CRB10 }]],
   ]);

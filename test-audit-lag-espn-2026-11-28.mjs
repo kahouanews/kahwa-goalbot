@@ -48,7 +48,7 @@
 //       bundle-finished + stale det (final score in header, started=false)
 //       + ESPN post + matching score -> the FT POSTS (Ittihad–Neom 1-0,
 //       Fluminense–Cruzeiro 0-1, Boca–River 2-1), with the guard line
-//       truth_unknown-espn, mcft: marker set, exactly 1 post, and
+//       truth_postponed-late-espn, mcft: marker set, exactly 1 post, and
 //       the fetch log proving the worker requested ksa.1/bra.1/arg.1
 //       (never sau.1). The 45 s scorer-retry sleep still fires once
 //       (<3 FTs queued) — no scorer-quality trade.
@@ -320,7 +320,7 @@ console.log("== C. mustCoverTick end-to-end (27 Nov: Ittihad–Neom FT lands via
   checkBool("C4 mcft: marker set (no re-post next tick)", (await env.STATE.get("mcft:6113001")) === "1");
   checkBool("C5 NO block written for the fixture", !(await isBlocked(env, { fmId: 6113001, home: "Al Ittihad", away: "Neom SC", day: TODAY })));
   const g = await readGuardLog();
-  checkBool("C6 guard log records truth_unknown-espn (the override is visible)", g.filter((x) => x.what === "truth_unknown-espn").length === 1, JSON.stringify(g.map((x) => x.what)));
+  checkBool("C6 guard log records truth_postponed-late-espn (the override is visible)", g.filter((x) => x.what === "truth_postponed-late-espn").length === 1, JSON.stringify(g.map((x) => x.what)));
   checkBool("C7 no truth_postponed-late hold logged", !g.some((x) => x.what === "truth_postponed-late"), JSON.stringify(g.map((x) => x.what)));
   checkBool("C8 worker fetched the ksa.1 scoreboard (never sau.1)", (espnFetchesBySlug["ksa.1"] || 0) >= 1 && (espnFetchesBySlug["sau.1"] || 0) === 0, JSON.stringify(espnFetchesBySlug));
   checkBool("C9 1 FT queued (<3): the 45 s scorer-retry sleep still fires once", sleepDelays.filter((d) => d === 45000).length === 1, JSON.stringify(sleepDelays));
@@ -341,7 +341,7 @@ console.log("== D. mustCoverTick end-to-end (Fluminense–Cruzeiro FT lands via 
   checkBool("D3 mcft: marker set", (await env.STATE.get("mcft:5103724")) === "1");
   checkBool("D4 NO block written", !(await isBlocked(env, { fmId: 5103724, home: "Fluminense", away: "Cruzeiro", day: TODAY })));
   const g = await readGuardLog();
-  checkBool("D5 guard log records truth_unknown-espn", g.filter((x) => x.what === "truth_unknown-espn").length === 1, JSON.stringify(g.map((x) => x.what)));
+  checkBool("D5 guard log records truth_postponed-late-espn", g.filter((x) => x.what === "truth_postponed-late-espn").length === 1, JSON.stringify(g.map((x) => x.what)));
   checkBool("D6 worker fetched the bra.1 scoreboard", (espnFetchesBySlug["bra.1"] || 0) >= 1, JSON.stringify(espnFetchesBySlug));
 }
 
@@ -360,7 +360,7 @@ console.log("== E. mustCoverTick end-to-end (Boca–River FT lands via arg.1) ==
   checkBool("E3 mcft: marker set", (await env.STATE.get("mcft:6113002")) === "1");
   checkBool("E4 NO block written", !(await isBlocked(env, { fmId: 6113002, home: "Boca Juniors", away: "River Plate", day: TODAY })));
   const g = await readGuardLog();
-  checkBool("E5 guard log records truth_unknown-espn", g.filter((x) => x.what === "truth_unknown-espn").length === 1, JSON.stringify(g.map((x) => x.what)));
+  checkBool("E5 guard log records truth_postponed-late-espn", g.filter((x) => x.what === "truth_postponed-late-espn").length === 1, JSON.stringify(g.map((x) => x.what)));
   checkBool("E6 worker fetched the arg.1 scoreboard", (espnFetchesBySlug["arg.1"] || 0) >= 1, JSON.stringify(espnFetchesBySlug));
 }
 
@@ -374,7 +374,7 @@ console.log("== F. Saudi ESPN score mismatch -> hold ==");
   const mark0 = posted.length;
   const out = await mustCoverTick(env, false);
   checkBool("F1 mismatch (ESPN 2-0 vs det 1-0): NOTHING posted", posted.length === mark0, JSON.stringify(out.map((o) => [o.fmId, o.kind, o.skip || o.posted])));
-  checkBool("F2 record holds with skip truth_unknown", out.some((o) => String(o.fmId) === "6113001" && o.skip === "truth_unknown"), JSON.stringify(out.map((o) => [o.fmId, o.kind, o.skip || o.posted])));
+  checkBool("F2 record holds with skip truth_postponed-late", out.some((o) => String(o.fmId) === "6113001" && o.skip === "truth_postponed-late"), JSON.stringify(out.map((o) => [o.fmId, o.kind, o.skip || o.posted])));
   checkBool("F3 NO block written", !(await isBlocked(env, { fmId: 6113001, home: "Al Ittihad", away: "Neom SC", day: TODAY })));
 }
 
@@ -388,7 +388,7 @@ console.log("== G. Egypt end-to-end: still holds, no ESPN fetch (documented gap)
   const mark0 = posted.length;
   const out = await mustCoverTick(env, false);
   checkBool("G1 Egypt (Al Ahly–Zamalek): NOTHING posted", posted.length === mark0, JSON.stringify(out.map((o) => [o.fmId, o.kind, o.skip || o.posted])));
-  checkBool("G2 record holds with skip truth_unknown", out.some((o) => String(o.fmId) === "6113003" && o.skip === "truth_unknown"), JSON.stringify(out.map((o) => [o.fmId, o.kind, o.skip || o.posted])));
+  checkBool("G2 record holds with skip truth_postponed-late", out.some((o) => String(o.fmId) === "6113003" && o.skip === "truth_postponed-late"), JSON.stringify(out.map((o) => [o.fmId, o.kind, o.skip || o.posted])));
   checkBool("G3 ZERO ESPN scoreboard fetches (no mapping for Egypt)", espnScoreboardFetches === 0, "fetches=" + espnScoreboardFetches);
   checkBool("G4 NO block written", !(await isBlocked(env, { fmId: 6113003, home: "Al Ahly", away: "Zamalek", day: TODAY })));
 }

@@ -143,7 +143,7 @@ check('fmLiveRecs passes lg.ccode to fmLgKey', src.includes('fmLgKey(lg.name || 
 // call sites exist now — fmFindMatch x2, phantomAudit, afLeagueForFm,
 // fmLiveRecs, fmFinishedRecs. Every call site must pass ccode (the guard's
 // rule); fmFindByTeams hoists the name to a local so it is not counted.
-check('worker.js has exactly six fmLgKey(lg.name call sites (fmFindMatch x2 + phantomAudit + afLeagueForFm + fmLiveRecs + fmFinishedRecs)', (src.match(/fmLgKey\(lg\.name/g) || []).length === 6);
+check('worker.js has exactly seven fmLgKey(lg.name call sites (fmFindMatch x2 + phantomAudit + afLeagueForFm + fmLiveRecs + fmFinishedRecs + liveTruthFor)', (src.match(/fmLgKey\(lg\.name/g) || []).length === 7); // 2026-11-29 (Auxerre fix): liveTruthFor filters leagues by key — the 7th site
 
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

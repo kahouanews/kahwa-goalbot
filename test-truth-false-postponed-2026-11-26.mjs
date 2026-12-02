@@ -1,14 +1,14 @@
 // test-truth-false-postponed-2026-11-26.mjs — the fixtureTruth FALSE-"postponed" bug (26 Nov 2026).
 //
-// REWRITTEN 2026-11-29 (Auxerre KO-order fix, trio Q6: GPT-6.2's rewrite,
-// Fable's invert, Opus's delete rejected — the regression guard stays).
-// The old design is GONE: a stale pre-KO snapshot (started=false, KO passed)
-// is NEVER "postponed-late" — it is "unknown" (U5-stale-snapshot), which
-// HOLDS everywhere, never DROPs, and can never write a block. Only FotMob's
-// OWN reason field may mark a fixture postponed. The new design asserts:
-//   (1) never truth_postponed-late anywhere (pure + feed + mustCover);
-//   (2) truth_unknown-espn — a stale snapshot overridden by ESPN final;
-//   (3) re-sweep cap N=3 (mcunk) — a record holding on unknown stops
+// REWRITTEN 2026-11-29 (Auxerre KO-order fix) + RE-PINNED 2026-12-02 (merge
+// onto main 215312b1): main's Dec-1 decision KEEPS the inferred
+// "postponed-late" state (Batch F Q2 + mustCover): a stale pre-KO snapshot
+// (started=false, KO passed >15 min) is "postponed-late" (P5), which HOLDS
+// everywhere, never DROPs, and can never write a block. Only FotMob's OWN
+// reason field may mark a fixture postponed. The merged design asserts:
+//   (1) truth_postponed-late (pure + feed + mustCover) — the hold names;
+//   (2) truth_postponed-late-espn — a stale snapshot overridden by ESPN final;
+//   (3) re-sweep cap N=3 (mcunk) — a record holding on truth stops
 //       spending fetches after 3 holds.
 // The CRB phantom protection is intact: a reason-postponed goal still drops
 // + blocklists + trust -25, exactly as before.
@@ -16,19 +16,19 @@
 // PROOFS in this file:
 //   (A) pure: a live match with a stale started=false snapshot is NEVER
 //       marked postponed; reason-based postponed still drops; koVerdict maps
-//       unknown to U1-fotmob-down; truthBlockWrite refuses an inferred verdict.
+//       postponed-late to unknown; truthBlockWrite refuses it.
 //   (B) feed end-to-end (run__0): the CRB phantom protection still drops a
 //       reason-postponed goal (+ block + trust -25); a stale-snapshot goal
-//       HOLDS (truth_unknown, no block, trust untouched, mark does NOT
+//       HOLDS (truth_postponed-late, no block, trust untouched, mark does NOT
 //       advance); the Cambiaso/Ekhator three-tick scenario posts via the
 //       feed path once the KO card lands (tick 2 carries the KO, which posts
 //       while the goals hold newest-first; tick 3 posts both goals via the
 //       KO claim); a stale FT and a stale KO hold the same way.
-//   (C) mustCoverTick: an unknown record holds visibly (guard log + out
+//   (C) mustCoverTick: a postponed-late record holds visibly (guard log + out
 //       entry), never blocks; a reason-postponed record still blocks.
 //   (D) /unblock admin route (unchanged).
 //   (E) new design: (E1) a stale snapshot with bundle-finished + ESPN final
-//       logs truth_unknown-espn and the FT posts; (E2) an unknown record
+//       logs truth_postponed-late-espn and the FT posts; (E2) a stale-snapshot record
 //       re-sweeps at most 3 times, then caps (mc_resweep_cap, mcunk == 3).
 //
 // Same harness as test-truth-feed-gate-2026-11-26.mjs (Map KV, mock DO,
@@ -221,16 +221,16 @@ const GOAL_EKHATOR = "GOAL! 43' — Ekhator scores for Juventus. Juventus 2–1 
 
 // ---------- (A) pure: the verdict itself ----------
 console.log("== A. fixtureTruthDecide / koVerdict (pure) ==");
-checkEq("A1 stale snapshot (Juventus, KO 37 min ago, started=false) -> unknown, NEVER postponed", fixtureTruthDecide(STALE_JUVE_DET, SC_JUVE).state, "unknown");
-checkEq("A1b stale snapshot why is U5-stale-snapshot", fixtureTruthDecide(STALE_JUVE_DET, SC_JUVE).why, "U5-stale-snapshot");
-checkEq("A2 stale snapshot (Torreense–Celtic, KO 35 min ago) -> unknown", fixtureTruthDecide(STALE_CELTIC_DET, SC_CELTIC).state, "unknown");
+checkEq("A1 stale snapshot (Juventus, KO 37 min ago, started=false) -> postponed-late, NEVER postponed", fixtureTruthDecide(STALE_JUVE_DET, SC_JUVE).state, "postponed-late");
+checkEq("A1b stale snapshot why stays P5-postponed-late", fixtureTruthDecide(STALE_JUVE_DET, SC_JUVE).why, "P5-postponed-late");
+checkEq("A2 stale snapshot (Torreense–Celtic, KO 35 min ago) -> postponed-late", fixtureTruthDecide(STALE_CELTIC_DET, SC_CELTIC).state, "postponed-late");
 checkEq("A3 reason-based postponed (CRB phantom) STILL -> postponed", fixtureTruthDecide(PHANTOM_DET, SC_CRB).state, "postponed");
 checkEq("A3b reason-based postponed why stays P5-postponed", fixtureTruthDecide(PHANTOM_DET, SC_CRB).why, "P5-postponed");
-checkEq("A4 postponed-late exists in NEITHER hold nor drop states (the state is gone)", !TRUTH_HOLD_STATES.includes("postponed-late") && !TRUTH_DROP_STATES.includes("postponed-late"), true);
+checkEq("A4 postponed-late is a HOLD state, never a DROP state", TRUTH_HOLD_STATES.includes("postponed-late") && !TRUTH_DROP_STATES.includes("postponed-late"), true);
 checkEq("A4b unknown IS a HOLD state, never a DROP state", TRUTH_HOLD_STATES.includes("unknown") && !TRUTH_DROP_STATES.includes("unknown"), true);
-checkEq("A5 koVerdict(unknown) -> unknown U1-fotmob-down (unverifiable, never contradicted)", koVerdict("unknown"), { v: "unknown", why: "U1-fotmob-down" });
+checkEq("A5 koVerdict(postponed-late) -> unknown U5-postponed-late (unverifiable, never contradicted)", koVerdict("postponed-late"), { v: "unknown", why: "U5-postponed-late" });
 checkEq("A6 koVerdict(postponed) STILL -> contradicted P5-postponed", koVerdict("postponed"), { v: "contradicted", why: "P5-postponed" });
-checkEq("A7 verifyKoDecide(stale) -> unknown U1-fotmob-down (the KO holds, never drops)", verifyKoDecide(STALE_JUVE_DET, SC_JUVE), { v: "unknown", why: "U1-fotmob-down" });
+checkEq("A7 verifyKoDecide(stale) -> unknown U5-postponed-late (the KO holds, never drops)", verifyKoDecide(STALE_JUVE_DET, SC_JUVE), { v: "unknown", why: "U5-postponed-late" });
 checkEq("A8 verifyKoDecide(phantom) STILL -> contradicted P5-postponed (the CRB KO still drops)", verifyKoDecide(PHANTOM_DET, SC_CRB), { v: "contradicted", why: "P5-postponed" });
 {
   // A9: the write layer itself refuses an inferred verdict, at any call site.
@@ -261,7 +261,7 @@ console.log("== B. run__0 end-to-end (feed path) ==");
 }
 {
   // B2: a goal for a STALE snapshot (CRB, KO 30 min ago, started=false) HOLDS:
-  // truth_unknown, NO block, trust untouched, mark does NOT advance.
+  // truth_postponed-late, NO block, trust untouched, mark does NOT advance.
   detailsMode = "staleCrb";
   feedPosts = [{ uri: "b2g", at: iso(5), text: GOAL10 }];
   const env = makeEnv(BASE_ENV);
@@ -271,7 +271,7 @@ console.log("== B. run__0 end-to-end (feed path) ==");
   await runFeed(env, false);
   checkBool("B2 stale-snapshot goal: NOT posted (held for the next tick)", posted.length === mark0, JSON.stringify(posted.slice(mark0).map((t) => t.slice(0, 60))));
   const g = await readGuardLog();
-  checkBool("B2b guard log records truth_unknown (not truth_postponed)", g.some((x) => x.what === "truth_unknown") && !g.some((x) => x.what === "truth_postponed"), JSON.stringify(g.map((x) => x.what).slice(-6)));
+  checkBool("B2b guard log records truth_postponed-late (not truth_postponed)", g.some((x) => x.what === "truth_postponed-late") && !g.some((x) => x.what === "truth_postponed"), JSON.stringify(g.map((x) => x.what).slice(-6)));
   checkBool("B2c NO block written (fmId key)", !(await isBlocked(env, { fmId: 5989893 })));
   checkBool("B2d NO block written (pair key)", !(await isBlocked(env, { home: "CR Belouizdad", away: "CS Constantine", day: TODAY })));
   checkBool("B2e trust untouched (still 100)", (await trustGet(env, "algeria.goalbot.dev")).score === 100, JSON.stringify(await trustGet(env, "algeria.goalbot.dev")));
@@ -296,7 +296,7 @@ console.log("== B. run__0 end-to-end (feed path) ==");
   await runFeed(env, false);
   checkBool("B3 tick 1 (stale): NOTHING posted", posted.length === mark0, JSON.stringify(posted.slice(mark0).map((t) => t.slice(0, 60))));
   const g1 = await readGuardLog();
-  checkBool("B3b tick 1 guard log records truth_unknown", g1.some((x) => x.what === "truth_unknown"), JSON.stringify(g1.map((x) => x.what).slice(-6)));
+  checkBool("B3b tick 1 guard log records truth_postponed-late", g1.some((x) => x.what === "truth_postponed-late"), JSON.stringify(g1.map((x) => x.what).slice(-6)));
   checkBool("B3c tick 1 NO block written for Juventus–Omonia", !(await isBlocked(env, { fmId: 6112252, home: "Juventus", away: "Omonia Nicosia", day: TODAY })));
   checkBool("B3d tick 1 mark did NOT advance", (await env.STATE.get("last:algeria.goalbot.dev")) === seededLast, "mark=" + JSON.stringify(await env.STATE.get("last:algeria.goalbot.dev")));
   // Tick 2: FotMob's snapshot is fresh now AND the KO card is in the feed —
@@ -325,7 +325,7 @@ console.log("== B. run__0 end-to-end (feed path) ==");
   checkBool("B3h tick 3 mark advanced (all items consumed)", (await env3.STATE.get("last:algeria.goalbot.dev")) !== seededLast, "mark=" + JSON.stringify(await env3.STATE.get("last:algeria.goalbot.dev")));
 }
 {
-  // B4: an FT for a stale snapshot HOLDS the same way (truth_unknown, no block).
+  // B4: an FT for a stale snapshot HOLDS the same way (truth_postponed-late, no block).
   detailsMode = "staleCrb";
   feedPosts = [{ uri: "b4f", at: iso(5), text: FT11 }];
   const env = makeEnv(BASE_ENV);
@@ -334,11 +334,11 @@ console.log("== B. run__0 end-to-end (feed path) ==");
   await runFeed(env, false);
   checkBool("B4 stale-snapshot FT: NOT posted (held)", posted.length === mark0, JSON.stringify(posted.slice(mark0).map((t) => t.slice(0, 60))));
   const g = await readGuardLog();
-  checkBool("B4b guard log records truth_unknown", g.some((x) => x.what === "truth_unknown"), JSON.stringify(g.map((x) => x.what).slice(-6)));
+  checkBool("B4b guard log records truth_postponed-late", g.some((x) => x.what === "truth_postponed-late"), JSON.stringify(g.map((x) => x.what).slice(-6)));
   checkBool("B4c NO block written", !(await isBlocked(env, { fmId: 5989893, home: "CR Belouizdad", away: "CS Constantine", day: TODAY })));
 }
 {
-  // B5: a KO for a stale snapshot HOLDS (ko_status_fail, U5-stale-snapshot) —
+  // B5: a KO for a stale snapshot HOLDS (ko_status_fail, U5-postponed-late) —
   // never ko_status_drop, never a koDropMark, never a block.
   detailsMode = "staleCrb";
   feedPosts = [{ uri: "b5k", at: iso(5), text: KO00 }];
@@ -349,7 +349,7 @@ console.log("== B. run__0 end-to-end (feed path) ==");
   await runFeed(env, false);
   checkBool("B5 stale-snapshot KO: NOT posted (held)", posted.length === mark0, JSON.stringify(posted.slice(mark0).map((t) => t.slice(0, 60))));
   const g = await readGuardLog();
-  checkBool("B5b guard log records ko_status_fail with U5-stale-snapshot (not ko_status_drop)", g.some((x) => x.what === "ko_status_fail" && String(x.issues || []).includes("U5-stale-snapshot")) && !g.some((x) => x.what === "ko_status_drop"), JSON.stringify(g.map((x) => [x.what, x.issues]).slice(-6)));
+  checkBool("B5b guard log records ko_status_fail with U5-postponed-late (not ko_status_drop)", g.some((x) => x.what === "ko_status_fail" && String(x.issues || []).includes("U5-postponed-late")) && !g.some((x) => x.what === "ko_status_drop"), JSON.stringify(g.map((x) => [x.what, x.issues]).slice(-6)));
   checkBool("B5c NO block written", !(await isBlocked(env, { fmId: 5989893, home: "CR Belouizdad", away: "CS Constantine", day: TODAY })));
   checkBool("B5d high-water mark did NOT advance", (await env.STATE.get("last:algeria.goalbot.dev")) === seededLast, "mark=" + JSON.stringify(await env.STATE.get("last:algeria.goalbot.dev")));
 }
@@ -357,18 +357,18 @@ console.log("== B. run__0 end-to-end (feed path) ==");
 // ---------- (C) mustCoverTick ----------
 console.log("== C. mustCoverTick (step 6) ==");
 {
-  // C1: an unknown mustCover record holds VISIBLY (guard log + out entry),
+  // C1: a postponed-late mustCover record holds VISIBLY (guard log + out entry),
   // posts nothing, and writes no block. The record is re-swept next tick.
   detailsMode = "staleCrb";
   const env = makeEnv(BASE_ENV);
   await seedMcDay(env, 5989893, "alg");
   const mark0 = posted.length;
   const out = await mustCoverTick(env, false);
-  checkBool("C1 unknown mustCover record: NOTHING posted", posted.length === mark0, JSON.stringify(out.map((o) => [o.kind, o.skip || o.posted])));
-  checkBool("C1b out entry carries skip truth_unknown", out.some((o) => o.skip === "truth_unknown"), JSON.stringify(out.map((o) => [o.kind, o.skip || o.posted])));
+  checkBool("C1 postponed-late mustCover record: NOTHING posted", posted.length === mark0, JSON.stringify(out.map((o) => [o.kind, o.skip || o.posted])));
+  checkBool("C1b out entry carries skip truth_postponed-late", out.some((o) => o.skip === "truth_postponed-late"), JSON.stringify(out.map((o) => [o.kind, o.skip || o.posted])));
   checkBool("C1c NO block written", !(await isBlocked(env, { fmId: 5989893, home: "CR Belouizdad", away: "CS Constantine", day: ymdOf(Date.now()) })));
   const g = await readGuardLog();
-  checkBool("C1d guard log records truth_unknown", g.some((x) => x.what === "truth_unknown"), JSON.stringify(g.map((x) => x.what).slice(-6)));
+  checkBool("C1d guard log records truth_postponed-late", g.some((x) => x.what === "truth_postponed-late"), JSON.stringify(g.map((x) => x.what).slice(-6)));
 }
 {
   // C2: REGRESSION GUARD — a reason-postponed record still blocks (truth_postponed).
@@ -434,10 +434,10 @@ console.log("== D. /unblock route (manual block clearing) ==");
 }
 
 // ---------- (E) new design: ESPN override + re-sweep cap ----------
-console.log("== E. truth_unknown-espn override + re-sweep cap N=3 ==");
+console.log("== E. truth_postponed-late-espn override + re-sweep cap N=3 ==");
 {
   // E1: stale snapshot, bundle finished, ESPN final (post, score == det
-  // header 0-0) -> the stale status is disproven: truth_unknown-espn is
+  // header 0-0) -> the stale status is disproven: truth_postponed-late-espn is
   // logged, truth becomes finished, and the FT posts (the KO is 105 min
   // old, past the 90-min rescue window, so it proceeds via
   // ko_order_release). The record is seeded under lg "fra.1" (French Ligue
@@ -460,13 +460,13 @@ console.log("== E. truth_unknown-espn override + re-sweep cap N=3 ==");
   checkBool("E1c FT text names the fixture (Arabic caption)", posted.some((t) => t.includes("شباب بلوزداد") && t.includes("نهاية المباراة")), JSON.stringify(posted.slice(mark0).map((t) => t.slice(0, 80))));
   checkBool("E1d mcft: marker set (no re-post next tick)", (await env.STATE.get("mcft:5989893")) === "1");
   const g = await readGuardLog();
-  checkBool("E1e guard log records truth_unknown-espn (the override is visible)", g.filter((x) => x.what === "truth_unknown-espn").length === 1, JSON.stringify(g.map((x) => x.what)));
-  checkBool("E1f guard log never records truth_postponed-late anywhere", !g.some((x) => String(x.what || "").includes("postponed-late")), JSON.stringify(g.map((x) => x.what)));
+  checkBool("E1e guard log records truth_postponed-late-espn (the override is visible)", g.filter((x) => x.what === "truth_postponed-late-espn").length === 1, JSON.stringify(g.map((x) => x.what)));
+  checkBool("E1f guard log never records truth_unknown-espn (the override name is truth_postponed-late-espn for a stale snapshot)", !g.some((x) => x.what === "truth_unknown-espn"), JSON.stringify(g.map((x) => x.what)));
   bundleFinishedIds.clear();
   espnStub = null;
 }
 {
-  // E2: an unknown record re-sweeps at most 3 times, then caps — the
+  // E2: a stale-snapshot record re-sweeps at most 3 times, then caps — the
   // mcunk counter stops at 3 and tick 4 spends no details fetch (same
   // shape as test-auxerre-ko-order §3, on this file's harness).
   detailsMode = "staleCrb";
@@ -484,7 +484,7 @@ console.log("== E. truth_unknown-espn override + re-sweep cap N=3 ==");
     const out = await mustCoverTick(env, false);
     const dDet = detFetches - beforeDet;
     const skips = out.map((x) => x && x.skip).filter(Boolean);
-    if (tick <= 3) checkBool(`E2 tick ${tick}: unknown-hold (truth_unknown), details fetch spent`, skips.includes("truth_unknown") && dDet >= 1, JSON.stringify({ skips, dDet }));
+    if (tick <= 3) checkBool(`E2 tick ${tick}: postponed-late hold (truth_postponed-late), details fetch spent`, skips.includes("truth_postponed-late") && dDet >= 1, JSON.stringify({ skips, dDet }));
     else {
       checkBool("E2 tick 4: re-sweep capped (mc_resweep_cap), NO details fetch", skips.includes("mc_resweep_cap") && dDet === 0, JSON.stringify({ skips, dDet }));
       capped = skips.includes("mc_resweep_cap");

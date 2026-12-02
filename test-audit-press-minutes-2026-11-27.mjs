@@ -33,8 +33,14 @@
 // Run: node test-audit-press-minutes-2026-11-27.mjs
 import {
   run as runFeed, verifyFeedGoal, espnPressMinute, feedGoalMark,
-  postedGoalMinutes, fmScorersFrom, parseScore,
+  postedGoalMinutes, fmScorersFrom, parseScore, koSharedKey, koFmKey,
 } from "./worker.js";
+
+// 2026-11-29 (Auxerre KO-order fix): seed the KO directly in raw KV — the
+// production precondition (the detector posted the KO at kickoff). Written
+// DIRECTLY to env.STATE (not via claimOnce): with D1 off, claimOnce writes
+// the mock DO while claimHeld (the gate's probe) reads ONLY raw KV — a
+// claimOnce seed is invisible to the gate in this harness.
 
 let pass = 0, fail = 0;
 const check = (name, ok, extra = "") => { console.log((ok ? "PASS" : "FAIL") + " — " + name + (ok ? "" : " " + extra)); ok ? pass++ : fail++; };
@@ -353,6 +359,13 @@ const NASSR_WAAD = () => SC("GOAL! 22' — Mohammed Waad scores for Al-Sadd. Al 
   const env = makeEnv(BASE_ENV);
   setFeedItems("boga");
   await env.STATE.put("last:uefa.goalbot.dev", iso(60)); // pre-seed the HWM
+  // Auxerre KO-order fix: seed the Juventus–Omonia KO (fm 6112252) under the
+  // item day (today) + the day before — the detector posted it at kickoff.
+  const ymdOf = (ms) => new Date(ms).toISOString().slice(0, 10).replace(/-/g, "");
+  for (const d of [ymdOf(Date.now()), ymdOf(Date.now() - 86400000)]) {
+    await env.STATE.put(koSharedKey("Juventus", "AC Omonia Nicosia", d), "1", { expirationTtl: 6 * 3600 });
+    await env.STATE.put(koFmKey(d, 6112252), "1", { expirationTtl: 6 * 3600 });
+  }
   posted.length = 0;
   const out = await runFeed(env);
   const cap = posted[0] || "";

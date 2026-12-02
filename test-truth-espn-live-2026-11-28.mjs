@@ -100,17 +100,17 @@ espnOk = false;
 check("espn down -> false", await espnLiveCheck(freshEnv().env, SC_ZAM, today), false);
 espnOk = true;
 
-console.log("== C. fixtureTruth — central override (soft holds only, ESPN in — immediate, no 8-min wait: Auxerre fix 2026-11-29) ==");
+console.log("== C. fixtureTruth — central override (soft holds only, KO 8+ min, ESPN in) ==");
 stubAll({ details: ZAMALEK_STALE_20 });
 espnState = "in"; espnDetail = "Second Half"; espnHasMatch = true; espnOk = true;
 {
   const t = await fixtureTruth(freshEnv().env, { ...SC_ZAM, actor: "espn", lgKey: "caf.champions" });
-  check("stale unknown + espn in -> live", { state: t.state, why: t.why, source: t.source, fmId: t.fmId }, { state: "live", why: "ko_truth_override", source: "espn-live", fmId: 6530902 });
+  check("stale postponed-late + espn in -> live", { state: t.state, why: t.why, source: t.source, fmId: t.fmId }, { state: "live", why: "ko_truth_override", source: "espn-live", fmId: 6530902 });
 }
 espnState = "pre"; espnDetail = "12:00";
 {
   const t = await fixtureTruth(freshEnv().env, { ...SC_ZAM, actor: "espn", lgKey: "caf.champions" });
-  check("stale unknown + espn pre -> stays unknown", t.state, "unknown");
+  check("stale postponed-late + espn pre -> stays postponed-late", t.state, "postponed-late");
 }
 espnState = "in"; espnDetail = "Second Half";
 stubAll({ details: ZAMALEK_POSTPONED });
@@ -121,7 +121,7 @@ stubAll({ details: ZAMALEK_POSTPONED });
 stubAll({ details: ZAMALEK_NOTSTARTED_5 });
 {
   const t = await fixtureTruth(freshEnv().env, { ...SC_ZAM, actor: "espn", lgKey: "caf.champions" });
-  check("not-started KO 5 min ago + espn in -> live (immediate override, no 8-min wait)", t.state, "live");
+  check("not-started KO 5 min ago + espn in -> stays not-started (under the 8-min lag)", t.state, "not-started");
 }
 stubAll({ details: ZAMALEK_NOTSTARTED_10 });
 {
@@ -129,7 +129,7 @@ stubAll({ details: ZAMALEK_NOTSTARTED_10 });
   check("not-started KO 10 min ago + espn in -> live", t.state, "live");
 }
 
-console.log("== D. mustCoverTick — unknown branch, ESPN live beats the stale hold ==");
+console.log("== D. mustCoverTick — postponed-late branch, ESPN live beats the stale hold ==");
 async function runMustCover(espnIn) {
   const { env: e2, store: st2 } = freshEnv();
   espnState = espnIn ? "in" : "pre"; espnDetail = espnIn ? "Second Half" : "12:00"; espnHasMatch = true; espnOk = true;
@@ -141,11 +141,11 @@ async function runMustCover(espnIn) {
 }
 {
   const out = await runMustCover(true);
-  checkBool("espn in -> NO truth_unknown skip for fm6530902", !out.some((o) => o && o.fmId === 6530902 && o.skip === "truth_unknown"), JSON.stringify(out));
+  checkBool("espn in -> NO truth_postponed-late skip for fm6530902", !out.some((o) => o && o.fmId === 6530902 && o.skip === "truth_postponed-late"), JSON.stringify(out));
 }
 {
   const out = await runMustCover(false);
-  checkBool("espn pre -> truth_unknown skip present for fm6530902", out.some((o) => o && o.fmId === 6530902 && o.skip === "truth_unknown"), JSON.stringify(out));
+  checkBool("espn pre -> truth_postponed-late skip present for fm6530902", out.some((o) => o && o.fmId === 6530902 && o.skip === "truth_postponed-late"), JSON.stringify(out));
 }
 
 console.log(`\ntruth-espn-live-2026-11-28: ${pass} passed, ${fail} failed`);

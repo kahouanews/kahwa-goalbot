@@ -392,17 +392,19 @@ const seedEspnSummary = () => {
   const lines3c2 = await guardLines(env3c2);
   ok("3c2 a fresh slot logs its own single truth_miss row", lines3c2.filter((l) => l.what === "truth_miss").length === 1, JSON.stringify(lines3c2.map((l) => l.what)));
 
-  // 3d. ESPN-only: FotMob details 5xx + ESPN in -> live via the ESPN
-  // override (source espn-live), and the KO seals from ESPN.
+  // 3d. FotMob-down: FotMob details 5xx + ESPN in -> fixtureTruth HOLDS
+  // unknown (main Dec-1: with no det there is no KO time to check, so the
+  // central override stays with the detector-local branches — the KO does
+  // not seal from ESPN here).
   resetCats(); subReset(0); await drainGuard(); resetFixtures();
   detFail = true;
   setFixture(DEP, { koMinAgo: 10, started: true, bundleStarted: true, goals: [YAMAL], hs: 0, as: 1, liveShort: "10'" });
   const env3d = fakeEnv();
   const t3d = await fixtureTruth(env3d, { home: "Deportivo La Coruña", away: "Barcelona", league: "LaLiga", actor: "laliga" });
   detFail = false;
-  ok("3d FotMob details 5xx + ESPN in -> live via ESPN (source espn-live)", !!t3d && t3d.state === "live" && t3d.source === "espn-live", JSON.stringify(t3d));
+  ok("3d FotMob details 5xx + ESPN in -> fixtureTruth HOLDS unknown (no det, no KO time for the 8-min gate)", !!t3d && t3d.state === "unknown" && t3d.why === "U1-fotmob-down", JSON.stringify(t3d));
   const seal3d = await koSealSource(env3d, { fmId: String(DEP.fmId), day: today, home: DEP.home, away: DEP.away }, t3d, {});
-  ok("3d KO seals from ESPN (koSealSource espn_in)", seal3d === "espn_in", JSON.stringify(seal3d));
+  ok("3d KO does NOT seal from ESPN when FotMob is down (koSealSource null)", seal3d === null, JSON.stringify(seal3d));
   // 3d2. The rescue seal: a truth with source "live" seals as live_fotmob.
   const seal3d2 = await koSealSource(fakeEnv(), { fmId: String(DEP.fmId), day: today, home: DEP.home, away: DEP.away }, { state: "live", source: "live", fmId: DEP.fmId }, {});
   ok("3d2 KO seals from the live rescue (koSealSource live_fotmob)", seal3d2 === "live_fotmob", JSON.stringify(seal3d2));
@@ -510,7 +512,7 @@ const seedEspnSummary = () => {
 // ---------- 7. Slot budget T9 (ESPN hang cut at 4s) ----------
 {
   resetCats(); subReset(0); await drainGuard(); resetFixtures();
-  setFixture(DEP, { koMinAgo: 20, started: false, bundleStarted: false, espnSt: "in", espnDetail: "20'" });
+  setFixture(DEP, { koMinAgo: 12, started: false, bundleStarted: false, espnSt: "in", espnDetail: "12'" }); // KO 12 min ago: inside P5's 15-min window (not-started, soft-hold) and past the 8-min gate, so espnLiveCheck runs and hangs
   espnHang = true;
   // Node's AbortSignal.timeout timer is unref'd: with nothing else pending
   // the process exits before the abort fires. Hold the loop open with a
@@ -523,7 +525,7 @@ const seedEspnSummary = () => {
   const elapsed = Date.now() - t0;
   clearInterval(keepAlive);
   espnHang = false;
-  ok("7 ESPN hang -> the FotMob verdict stands (unknown, no ESPN override)", !!t7 && t7.state === "unknown", JSON.stringify(t7));
+  ok("7 ESPN hang -> the FotMob verdict stands (not-started, no ESPN override)", !!t7 && t7.state === "not-started", JSON.stringify(t7));
   // espnLiveCheck tries BOTH days (today + yesterday), each cut at 4s:
   // ~8s total for the two attempts, never the 60s slot.
   ok("7 the hung ESPN fetches are cut at ~4s each (elapsed 7s-15s, never the 60s slot)", elapsed >= 7000 && elapsed < 15000, `elapsed=${elapsed}ms`);
