@@ -256,7 +256,7 @@ let jobBehavior = async () => ({ ok: true, status: 200, json: async () => ({ ok:
   jobBehavior = async () => { throw new Error("self-fetch blocked"); };
   const r = await feedSplitTick(env);
   check("feedSplitTick fetch-throw: returns 'skipped' (never inline)", r === "skipped", String(r));
-  check("feedSplitTick fetch-throw: 1 split attempt, 0 feed fetches", jobCalls.length === 1 && bskyCalls === 0, JSON.stringify({ jobCalls, bskyCalls }));
+  check("feedSplitTick fetch-throw: 2 split attempts (initial + one D3 retry), 0 feed fetches", jobCalls.length === 2 && bskyCalls === 0, JSON.stringify({ jobCalls, bskyCalls })); // 2026-11-29 (Auxerre fix, trio D3): one auto-recovery retry of the split call — exactly 2 attempts, never a 3rd. (Trio Q6 note: the "N=3 cap" does NOT govern this retry — mcunk caps mustCover re-sweeps, not feed splits; the live code does exactly one retry, verified. The 4th-re-sweep assertion lives in test-auxerre-ko-order §3 + the replay.)
   check("feedSplitTick fetch-throw: lastrun UNCHANGED (HWM held)", (await env.STATE.get("feed:lastrun")) === before);
   const whats = await guardWhats(env);
   check("feedSplitTick fetch-throw: logs feed_split_fail + feed_split_skip, NO feed_inline_fallback", whats.includes("feed_split_fail") && whats.includes("feed_split_skip") && !whats.includes("feed_inline_fallback"), JSON.stringify(whats));
@@ -297,7 +297,7 @@ let jobBehavior = async () => ({ ok: true, status: 200, json: async () => ({ ok:
   jobBehavior = async () => { throw new Error("self-fetch blocked"); };
   const r = await feedSplitTick(env);
   check("feedSplitTick stale + split throws: returns 'skipped'", r === "skipped", String(r));
-  check("feedSplitTick stale + split throws: 1 split attempt, 0 feed fetches", jobCalls.length === 1 && bskyCalls === 0, JSON.stringify({ jobCalls, bskyCalls }));
+  check("feedSplitTick stale + split throws: 2 split attempts (initial + one D3 retry), 0 feed fetches", jobCalls.length === 2 && bskyCalls === 0, JSON.stringify({ jobCalls, bskyCalls })); // 2026-11-29 (Auxerre fix, trio D3): as above — exactly 2 attempts, never a 3rd
   check("feedSplitTick stale + split throws: lastrun UNCHANGED", (await env.STATE.get("feed:lastrun")) === before);
   const whats = await guardWhats(env);
   check("feedSplitTick stale + split throws: logs feed_watchdog_stale + feed_split_fail + feed_split_skip, NO feed_inline_fallback", whats.includes("feed_watchdog_stale") && whats.includes("feed_split_fail") && whats.includes("feed_split_skip") && !whats.includes("feed_inline_fallback"), JSON.stringify(whats));

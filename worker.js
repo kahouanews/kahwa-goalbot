@@ -333,6 +333,8 @@ async function mcCountedFetch(env, url, init, tag, opts) { // 2026-12-01 (must-c
     return { ok: !!res.ok, status: res.status, res, reason: res.ok ? undefined : "http" };
   } catch (e) { return { ok: false, reason: "fetch_error", error: String(e && e.message || e).slice(0, 80) }; }
 }
+const SUB_NONCRITICAL_STOP = 35; // 2026-11-29 (Auxerre KO-order fix, trio 3/3): non-critical dispatch stops at 35 — the final 10 subrequests are reserved for due match-critical work (verifications + publishes). Adapted 2026-12-02 (rebase onto main 215312b1): the counter moved to the per-env runCtx (Batch F Q5) — subBudgetOk reads runCtx(env), so the test's env-less calls read the RUN_DEFAULT fallback, exactly like subCount().
+function subBudgetOk(critical, env) { const n = runCtx(env).subN; return critical ? n < SUB_LIM : n < SUB_NONCRITICAL_STOP; } // critical work may spend the reserved 10; non-critical stops at 35
 async function resolveNames(names, env, budget = 6) {
   const got = {}, how = {}, miss = [];
   const nmOf = (tn) => tn.slice(1).split("@@")[0].trim(), teamOf = (tn) => (tn.slice(1).split("@@")[1] || "").trim();
@@ -1213,7 +1215,7 @@ function ftLine(sc) {
   return hs > as ? `🏁 نهاية المباراة بفوز ${flagOf(sc.home)}${h} على ${flagOf(sc.away)}${a}` : `🏁 نهاية المباراة بفوز ${flagOf(sc.away)}${a} على ${flagOf(sc.home)}${h}`;
 }
 // ESPN fallback for the scorers list when the feed never posted the goals (Uganda-Botswana 2026-11-14: the caf actor posted FT but the goals sat past the fetch window). ESPN summary details carry minute + team but NO scorer names, so the fallback lists team + minute only.
-const ESPN_FALLBACK_LG = (lg) => { const L = String(lg || ""); /* 2026-12-01 (g13-F02): canonical lgKey forms pass through — the 2026-11-28 comment promised this, but only caf.champions / caf.confed did; the other 15 slugs the function itself returns fell through to "", so any caller passing a resolved lgKey silently lost all ESPN corroboration. Whitelist is exactly the set of slugs this function returns. */ if (/^(caf\.champions|caf\.confed|caf\.nations(?:_qual)?|uefa\.(?:champions|europa|nations)|fifa\.worldq|afc\.champions|eng\.1|esp\.1|ita\.1|ger\.1|fra\.1|bra\.1|arg\.1|ksa\.1)$/i.test(L)) return L.toLowerCase(); if (/Africa Cup/i.test(L)) return /Qualif/i.test(L) ? "caf.nations_qual" : "caf.nations"; if (/Nations League/i.test(L)) return "uefa.nations"; if (/World Cup/i.test(L) && /Qualif/i.test(L)) return "fifa.worldq"; if (/^Premier League$/i.test(L)) return "eng.1"; if (/^La Liga$/i.test(L)) return "esp.1"; if (/^Serie A$/i.test(L)) return "ita.1"; if (/S[ée]rie A/i.test(L)) return "bra.1"; /* 2026-12-01 g19-F02: "Série A" is the BRASIL league (actor string) — after the anchored Italian test, so bare "Serie A" still maps Italian (block comment: this function is one line, a // comment would swallow the rest of the chain) */ if (/^Bundesliga$/i.test(L)) return "ger.1"; if (/^Ligue 1$/i.test(L)) return "fra.1"; if (/Brazilian Serie A/i.test(L)) return "bra.1"; if (/Liga Profesional/i.test(L)) return "arg.1"; if (/^Saudi Pro League$/i.test(L)) return "ksa.1"; /* 2026-11-28 (LAG research): #68's ESPN corroboration could never fire for Brazil/Argentina/Saudi — the mapping returned "". bra.1/arg.1 are PROVEN: koFetchDay already fetches those scoreboards from site.api.espn.com every tick (ESPN_LG, no src). Saudi's ESPN slug is ksa.1, NOT sau.1 (ESPN's own scoreboard pages use /league/KSA.1; the worker's internal key sau.1 is not ESPN's slug) — hence "Saudi has no ESPN scoreboard". Egypt/Algeria deliberately NOT mapped: no ESPN league page exists (Egypt wiring: "ESPN dead"). */ if (/AFC Champions League Elite/i.test(L)) return "afc.champions"; // 2026-11-24: BEFORE the generic Champions League line or AFC CL maps to uefa.champions
+const ESPN_FALLBACK_LG = (lg) => { const L = String(lg || ""); /* 2026-12-01 (g13-F02): canonical lgKey forms pass through — the 2026-11-28 comment promised this, but only caf.champions / caf.confed did; the other 15 slugs the function itself returns fell through to "", so any caller passing a resolved lgKey silently lost all ESPN corroboration. Whitelist is exactly the set of slugs this function returns. */ if (/^(caf\.champions|caf\.confed|caf\.nations(?:_qual)?|uefa\.(?:champions|europa|europa\.conf|nations)|fifa\.worldq|afc\.champions|eng\.1|esp\.1|ita\.1|ger\.1|fra\.1|bra\.1|arg\.1|ksa\.1)$/i.test(L)) return L.toLowerCase(); if (/Africa Cup/i.test(L)) return /Qualif/i.test(L) ? "caf.nations_qual" : "caf.nations"; if (/Nations League/i.test(L)) return "uefa.nations"; if (/World Cup/i.test(L) && /Qualif/i.test(L)) return "fifa.worldq"; if (/^Premier League$/i.test(L)) return "eng.1"; if (/^La Liga$/i.test(L)) return "esp.1"; if (/^LaLiga$/i.test(L)) return "esp.1"; /* 2026-11-29 (Deportivo live-truth fix): "LaLiga" is FotMob's own league name (no space) — the Auxerre display-name additions missed it, so espnLiveCheck/espnFinalCheck returned "" for every LaLiga fixture and the ESPN fallback could never fire for the incident's own league. */ if (/^Serie A$/i.test(L)) return "ita.1"; if (/^Italian Serie A$/i.test(L)) return "ita.1"; if (/S[ée]rie A/i.test(L)) return "bra.1"; /* 2026-12-01 g19-F02: "Série A" is the BRASIL league (actor string) — after the anchored Italian test, so bare "Serie A" still maps Italian (block comment: this function is one line, a // comment would swallow the rest of the chain) */ if (/^Bundesliga$/i.test(L)) return "ger.1"; if (/^Ligue 1$/i.test(L)) return "fra.1"; if (/^English Premier League$/i.test(L)) return "eng.1"; if (/^Spanish La Liga$/i.test(L)) return "esp.1"; if (/^German Bundesliga$/i.test(L)) return "ger.1"; if (/^French Ligue 1$/i.test(L)) return "fra.1"; /* 2026-11-29 (Auxerre KO-order fix): LG_EN display names (mustCover STEP 6 passes LG_EN; ESPN scoreboards name the league "French Ligue 1") */ if (/Brazilian Serie A/i.test(L)) return "bra.1"; if (/Liga Profesional/i.test(L)) return "arg.1"; if (/^Saudi Pro League$/i.test(L)) return "ksa.1"; /* 2026-11-28 (LAG research): #68's ESPN corroboration could never fire for Brazil/Argentina/Saudi — the mapping returned "". bra.1/arg.1 are PROVEN: koFetchDay already fetches those scoreboards from site.api.espn.com every tick (ESPN_LG, no src). Saudi's ESPN slug is ksa.1, NOT sau.1 (ESPN's own scoreboard pages use /league/KSA.1; the worker's internal key sau.1 is not ESPN's slug) — hence "Saudi has no ESPN scoreboard". Egypt/Algeria deliberately NOT mapped: no ESPN league page exists (Egypt wiring: "ESPN dead"). */ if (/AFC Champions League Elite/i.test(L)) return "afc.champions"; // 2026-11-24: BEFORE the generic Champions League line or AFC CL maps to uefa.champions
   if (/CAF Champions League/i.test(L)) return "caf.champions"; if (/CAF Confederation Cup/i.test(L)) return "caf.confed"; // 2026-11-28 (cards radical fix #3): BEFORE the generic Champions League line (below) or CAF CL maps to uefa.champions — the generic line used to fire first and the CAF line was unreachable; ESPN_FALLBACK_LG("CAF Champions League") returned "uefa.champions", so espnFinalCheck could never fire for CAF CL.
   if (/Champions League/i.test(L)) return "uefa.champions"; if (/Europa League/i.test(L) && !/Conference/i.test(L)) return "uefa.europa"; return ""; }; // extended 2026-11-14 (merged stats card): top leagues too — same fail-closed mapping, also feeds the scorers fallback
 // FotMob matchDetails (same FMUA headers as the referee leg): one call gives goals + stats.
@@ -1513,8 +1515,11 @@ async function fotmobScorersByTeams(env, sc) { // FotMob scorers for ANY match (
 // per verified goal; run__0 caps verifications at 8/tick and skips goals older than 15 min.
 function fmBundleCached(env, d) { // per-invocation bundle cache — env is the fresh wrapState wrapper, never shared across ticks
   if (!env.__fmBundle) env.__fmBundle = new Map();
-  if (!env.__fmBundle.has(d)) env.__fmBundle.set(d, fmDayBundle(env, d));
+  if (!env.__fmBundle.has(d)) { env.__fmBundle.set(d, fmDayBundle(env, d)); if (!env.__fmBundleFetchedAt) env.__fmBundleFetchedAt = new Map(); env.__fmBundleFetchedAt.set(d, Date.now()); } // 2026-11-29 (Auxerre fix): snapshot fetch time — a pre-KO started=false read from a bundle fetched BEFORE kickoff is unknown, not postponed; fixtureTruth reports it as snapFetchedAt
   return env.__fmBundle.get(d);
+}
+function fmBundleFetchedAt(env, d) { // 2026-11-29 (Auxerre fix): ms epoch when this invocation first requested day d's FotMob bundle, or null. Diagnostic only.
+  try { return (env && env.__fmBundleFetchedAt && env.__fmBundleFetchedAt.get(d)) || null; } catch { return null; }
 }
 async function fmBundleFinished(env, fmId, days) { // 2026-11-27 (sports audit E4): does the FotMob day bundle list this fixture finished? The bundle and matchDetails can disagree (bundle finished, details stale pre-KO) — the bundle is the trigger for ESPN corroboration in mustCoverTick's postponed-late branch. Never throws: any failure reads as "not finished" (fail-closed — the caller holds exactly as before).
   try {
@@ -1770,6 +1775,25 @@ function verifyGoalDecide(det, sc, min, team, scorer) { // PURE decision on fetc
   // fmPlayerMatch); a mismatch holds (U6-scorer-mismatch). No scorer passed
   // (old callers, nameless goals) -> #67's correction-only behaviour stands.
   if (hasMatch) {
+    // 2026-11-29 (Deportivo T7, Fable): the live HEADER score vs the
+    // claimed post-goal score. The header and the events come from the
+    // SAME FotMob payload — when the header is BEHIND the claim after a
+    // 2-minute grace (the header had time to catch up), the payload is
+    // internally inconsistent: the goal event is a glitch, not a lag.
+    // Hold U6-score-mismatch (the callers re-check N=3, then drop).
+    // A header AHEAD of the claim never holds (GPT-6.2: a goal posts
+    // when the live score is advanced past it — the feed missed an
+    // earlier goal, the goal itself is real).
+    {
+      const ht = det?.header?.teams || [];
+      let hh = null, ha = null;
+      if (ht.length === 2) {
+        if (detHomeIsScHome) { hh = +ht[0].score; ha = +ht[1].score; }
+        else { hh = +ht[1].score; ha = +ht[0].score; }
+        if (Number.isNaN(hh) || Number.isNaN(ha)) { hh = null; ha = null; }
+      }
+      if (hh !== null && (hh + ha) < (hs + as) && clock >= min + 2) return { v: "unknown", why: "U6-score-mismatch" };
+    }
     // 2026-11-26 (sports audit, Kaiky OG 83' vs 82'): C1 confirmed but returned no minute, so the actor's 83' stood though FotMob had the goal at 82' — only the stoppage alias returned mmin. Return FotMob's minute when it differs, so the caption + card render the verified minute. When several FotMob goals are within ±1, prefer the one whose scoring-team post-goal count matches the claimed count (and, when a scorer was passed, the one naming the claimed scorer); no count match -> hold (U6), never the first event blind.
     // 2026-11-27 (audit E2): also return the matched goal's scorer (mscorer + og) — run__0 rewrites the caption name from it. A name mismatch never changes the verdict (transliteration variants): this is a correction, never a drop.
     const cands = goals.filter((g) => Math.abs(fmMin(g) - min) <= 1 && sideK(g) === teamKk);
@@ -1902,7 +1926,20 @@ async function espnPressMinute(env, sc, fotmobMin, team, diag) { // wrapper — 
 }
 async function verifyFeedGoal(env, sc, min, team, actor, scorer) { // {v, why, mid} — fail open on every fetch failure; mid is the FotMob id (null when no match), returned so run__0 can write the match-keyed posted record (feedGoalMark). Mirrors verifyFeedFt, which already returns mid. scorer (optional, 2026-11-27 Luna N-P0-2): the feed-claimed scorer, threaded to verifyGoalDecide + verifyEspnGoal.
   try {
-    const mid = await fmFindMatch(env, sc, feedLeagueKey(sc.league, actor)); // league-filtered like verifyFeedFt: a same-teams twin in another competition must not supply the id
+    let mid = await fmFindMatch(env, sc, feedLeagueKey(sc.league, actor)); // league-filtered like verifyFeedFt: a same-teams twin in another competition must not supply the id
+    if (!mid) {
+      // 2026-11-29 (Deportivo rescue): the truth gate already passed via
+      // liveTruthFor, but this verifier resolves the id AGAIN with the
+      // strict matcher — without the same rescue it would return U1 and
+      // the goal would post UNVERIFIED (run__0 fails U1 open). Resolve it
+      // the same way, so the goal is still confirmed from FotMob's det
+      // events, never posted on the rescue alone.
+      try {
+        const lb = await liveBundles(env);
+        const live = liveTruthFor(sc, lb.bundles, Date.now(), { wantKey: feedLeagueKey(sc.league, actor), bundleFetchedAt: lb.fetchedAt });
+        if (live && live.fmId) mid = live.fmId;
+      } catch {}
+    }
     if (!mid) return { v: "unknown", why: "U1-no-match", mid: null };
     const det = await fmDetails(env, mid);
     const v = verifyGoalDecide(det, sc, min, team, scorer);
@@ -2468,6 +2505,100 @@ function fixtureTruthDecide(det, sc, nowMs) {
   if (koMs > (nowMs || Date.now())) return { state: "not-started", score: null, clock: null, why: "U5-not-started:ko_future" };
   return { state: "not-started", score: null, clock: null, why: "U5-not-started:stale_prekick" };
 }
+// ===== Deportivo live-truth rescue (2026-11-29, trio 3/3) =====
+// Incident: Deportivo–Barcelona, 29 Nov 2026 — FotMob live had both goals,
+// but the durable truth lookup found nothing (truth_absent held Yamal 2' +
+// Aubameyang 9'; ko_status_fail held the KO). Root cause unproven (trio Q1:
+// the evidence does not distinguish a day-bundle miss from a truth-store
+// miss from an ID/key mismatch) — the fix works whatever the cause is, and
+// the truth_miss diagnostic below records the keys tried so the next miss
+// is answerable from the log instead of guessed.
+// The radical fix (trio Q3): a goal from a live feed is its own proof.
+// liveTruthFor reuses the FotMob live payload ALREADY in memory (the two
+// day-bundles fmFindMatch just scanned — zero extra requests); the truth
+// ladder is durableTruthFor || liveTruthFor, evaluated from the already-
+// loaded poll BEFORE awaiting ESPN/bundle/re-sweep. A missing truth record
+// never blocks a post — only a fresh, positive contradiction can hold one
+// (an explicit postponed/cancelled status from a source ≤120 s old, or a
+// live score contradicting the goal event — T7 below).
+// D1 (pick: GPT-6.2, no write-back): the synthetic live verdict is NEVER
+// written into any durable store — the live payload is re-fetched every
+// poll anyway, so re-proof is cheap and fresh, and a synthetic record can
+// never poison a later decision. D2 (pick: FotMob-first): no new ESPN
+// fetch inside liveTruthFor — ESPN only through the existing fallback
+// path (espnLiveCheck/espnFinalCheck), capped at 4 s (T9).
+async function liveBundles(env) { // {bundles, fetchedAt, b0, b1, today, yesterday} — the two FotMob day-bundles already in memory (fmBundleCached memo), + the OLDEST fetch time (null when neither loaded). Zero new fetches when fmFindMatch already loaded them. Never throws.
+  try {
+    const today = ymd(new Date());
+    const yest = ymdShift(today, -1);
+    const b0 = await fmBundleCached(env, today);
+    const b1 = await fmBundleCached(env, yest);
+    const f0 = fmBundleFetchedAt(env, today), f1 = fmBundleFetchedAt(env, yest);
+    const fs = [f0, f1].filter((x) => x != null);
+    return { bundles: [b0, b1], fetchedAt: fs.length ? Math.min(...fs) : null, b0: !!b0, b1: !!b1, today, yesterday: yest };
+  } catch { return { bundles: [null, null], fetchedAt: null, b0: false, b1: false, today: ymd(new Date()), yesterday: ymdShift(ymd(new Date()), -1) }; }
+}
+function liveTruthFor(sc, bundles, nowMs, opts) { // PURE: the live verdict for a fixture from the already-loaded FotMob day-bundles, or null. {state, fmId, score, clock, source: "live", synth: true, why, day, fetchedAt} — decided by the SAME fixtureTruthDecide the durable path uses, on a minimal det synthesised from the bundle entry. Matching: an exact fmId when opts.fmId is given (GPT-6.2's exact-id rule — the mustCover records carry it), else a LOOSE pair-prefix match (space-stripped prefix on BOTH teams, either orientation — the feed path has names only; "Depor" finds "Deportivo La Coruña" where fmFindMatch's whole-word prefix does not). The match must be UNIQUE (one fmId across both day-bundles) and in the caller's league (wantKey via fmLgKey) — an ambiguous or wrong-league candidate returns null, never a wrong fixture. Freshness (trio Q4): a bundle older than 120 s proves nothing — null. A pre-KO / stale-snapshot entry proves nothing either (null — the durable not-started/absent handling stands); only a LIVE / finished / explicit-reason verdict rescues. A reason-postponed/cancelled entry DOES return (suppression — T5: a real postponement still drops the KO and the goals, it just must never be inferred from a missing record).
+  try {
+    const o = opts || {};
+    const now = nowMs || Date.now();
+    if (o.bundleFetchedAt != null && now - o.bundleFetchedAt > 120000) return null;
+    const hk = teamKey(sc.home || "").k.replace(/ /g, ""), ak = teamKey(sc.away || "").k.replace(/ /g, "");
+    if (!hk || !ak) return null;
+    const wantKey = o.wantKey || "";
+    const fmId = o.fmId != null && o.fmId !== "" ? String(o.fmId) : "";
+    const cands = [];
+    for (const j of (bundles || [])) {
+      if (!j) continue;
+      for (const lg of (j.leagues || [])) {
+        if (wantKey) { let k = ""; try { k = fmLgKey(lg.name || "", lg.ccode || ""); } catch { k = ""; } if (k !== wantKey) continue; }
+        for (const m of (lg.matches || [])) {
+          if (!m || m.id == null) continue;
+          if (fmId) { if (String(m.id) === fmId) cands.push(m); continue; }
+          const mh = teamKey(m.home?.name || "").k.replace(/ /g, ""), ma = teamKey(m.away?.name || "").k.replace(/ /g, "");
+          if (!mh || !ma) continue;
+          const pair = (mh.startsWith(hk) || hk.startsWith(mh)) && (ma.startsWith(ak) || ak.startsWith(ma));
+          const swap = (mh.startsWith(ak) || ak.startsWith(mh)) && (ma.startsWith(hk) || hk.startsWith(ma));
+          if (pair || swap) cands.push(m);
+        }
+      }
+    }
+    const ids = [...new Set(cands.map((m) => String(m.id)))];
+    if (ids.length !== 1) return null;
+    const m = cands.find((x) => String(x.id) === ids[0]);
+    const st = m.status || {};
+    const numOrNull = (v) => { const n = +v; return Number.isFinite(n) ? n : null; };
+    const det = {
+      header: {
+        teams: [
+          { name: m.home?.name || "", score: numOrNull(m.home?.score) },
+          { name: m.away?.name || "", score: numOrNull(m.away?.score) },
+        ],
+        status: {
+          started: !!st.started, finished: !!st.finished, ongoing: !!st.ongoing,
+          utcTime: st.utcTime || "", cancelled: !!st.cancelled,
+          ...(st.reason ? { reason: st.reason } : {}),
+          ...(st.liveTime ? { liveTime: st.liveTime } : {}),
+        },
+      },
+      content: { matchFacts: { events: { events: [] } } },
+    };
+    const d = fixtureTruthDecide(det, sc, now);
+    if (d.state === "not-started" || d.state === "unknown") return null;
+    let day = null;
+    try { const koMs = Date.parse(st.utcTime || ""); if (!Number.isNaN(koMs)) day = ymd(new Date(koMs)); } catch {}
+    return { ...d, fmId: m.id, source: "live", synth: true, day, fetchedAt: o.bundleFetchedAt || null };
+  } catch { return null; }
+}
+async function truthDiagLog(env, kind, key, text, tags) { // one guard-log row per fixture per slot (per-invocation env): fixtureTruth is called 3x+ per fixture per tick (gate + verifier + KO gate), and an unthrottled truth_miss would drown the 100-row guard log. Trio T10: exactly 1 truth_miss row per fixture per slot, with all keys. Never throws.
+  try {
+    if (!env.__truthDiagSeen) env.__truthDiagSeen = new Set();
+    const k = kind + ":" + key;
+    if (env.__truthDiagSeen.has(k)) return;
+    env.__truthDiagSeen.add(k);
+    await guardLog(env, kind, text, tags || []);
+  } catch {}
+}
 async function fixtureTruth(env, opts) { // {state, fmId, score, clock, source, why, outage} — never throws. Resolves the fixture via fmFindMatch (today+yesterday bundles, league-filtered); a null match is "absent" UNLESS both day bundles failed to load, which is a total FotMob outage ("unknown" + outage:true).
   try {
     const { home, away, league, actor, lgKey } = opts || {};
@@ -2475,14 +2606,61 @@ async function fixtureTruth(env, opts) { // {state, fmId, score, clock, source, 
     const wantKey = (lgKey !== undefined && lgKey !== null) ? lgKey : feedLeagueKey(league, actor); // an explicitly-passed "" is a team-only lookup (the manual path: the league string is ambiguous) — it must NOT fall back to feedLeagueKey (|| treats "" as falsy)
     const mid = await fmFindMatch(env, sc, wantKey);
     if (!mid) {
-      let outage = false;
-      try {
-        const today = ymd(new Date());
-        const b0 = await fmBundleCached(env, today);
-        const b1 = await fmBundleCached(env, ymdShift(today, -1));
-        outage = !b0 && !b1; // fmBundleCached reuses fmFindMatch's cached promises — no extra fetches
-      } catch {}
+      // 2026-11-29 (Deportivo live-truth rescue, trio 3/3): fmFindMatch found
+      // nothing — but the bundles it scanned are already in memory. Before
+      // declaring the fixture absent, the live payload gets its say: a live
+      // (or finished, or explicitly postponed) bundle entry for this pair
+      // rescues the truth, so a goal from a live feed is its own proof.
+      const lb = await liveBundles(env);
+      const outage = !lb.b0 && !lb.b1; // fmBundleCached reuses fmFindMatch's cached promises — no extra fetches
       if (outage) return { state: "unknown", fmId: null, score: null, clock: null, source: "fotmob", why: "U1-fotmob-outage", outage: true };
+      const live = liveTruthFor(sc, lb.bundles, Date.now(), { wantKey, bundleFetchedAt: lb.fetchedAt });
+      if (live) {
+        // A postponed/cancelled rescue is a SUPPRESSION, not a proof of play — it gets its own line name so the audit never mistakes it for a live rescue.
+        const rescueWhat = (live.state === "postponed" || live.state === "cancelled") ? "live_truth_" + live.state : "live_truth_rescue";
+        try { await guardLog(env, rescueWhat, `${sc.home} vs ${sc.away} — ${sc.league} :: durable lookup missed, live bundle proves ${live.state}${live.score ? " " + live.score.hs + "-" + live.score.as : ""} (fm${live.fmId})`, ["live", "fm" + live.fmId]); } catch {}
+        return { ...live, snapFetchedAt: lb.fetchedAt };
+      }
+      // Trio Q1 (root cause unproven — add the diagnostic): one truth_miss
+      // row per fixture per slot, with every key the next investigation
+      // needs. There is NO durable truth store in live code (truth is
+      // computed live from the bundles each call — fixtureTruth has no
+      // store read), so the store fields are n/a by construction, not
+      // missing data: a miss here means the bundles were scanned and the
+      // pair was not found in them, or a bundle failed to load
+      // (bundleLoaded 0:1 / 1:0). bundleHasFmId is checkable only when
+      // the caller passed an fmId (the feed path never does — the id is
+      // exactly what the lookup failed to find).
+      // 2026-11-29 (Deportivo): guardLog truncates text to 200 chars, so
+      // the row is built SHORT — the four store fields share one text
+      // token (all four are the same "n/a by construction" fact) and
+      // their NAMES ride in the tags (issues), where they stay grep-able
+      // and are not truncated. fm/espn/eventDay are included only when
+      // the caller passed them (the feed path never does). The time-only
+      // bundleFetchedAt is enough: the date is loopDay.
+      try {
+        const loopDay = ymd(new Date());
+        const key = teamKey(sc.home).k + "|" + teamKey(sc.away).k + "|" + loopDay;
+        let bundleHasFmId = "n/a";
+        if (opts.fmId != null) {
+          let found = false;
+          for (const j of lb.bundles) { if (!j || found) continue; for (const lg of (j.leagues || [])) for (const m of (lg.matches || [])) { if (String(m.id || "") === String(opts.fmId)) { found = true; break; } } }
+          bundleHasFmId = String(found);
+        }
+        const fields = [
+          "loopDay=" + loopDay,
+          "bundle_day=" + lb.today + "," + lb.yesterday,
+          "bundleLoaded=" + (lb.b0 ? 1 : 0) + ":" + (lb.b1 ? 1 : 0),
+          "bundleHasFmId=" + bundleHasFmId,
+          "bundleFetchedAt=" + (lb.fetchedAt != null ? new Date(lb.fetchedAt).toISOString().slice(11, 19) + "Z" : "n/a"),
+          "store=n/a-no-durable-truth-store",
+          "map_hit=false",
+          ...(opts.fmId != null ? ["fm=" + opts.fmId] : []),
+          ...(opts.espnId != null ? ["espn=" + opts.espnId] : []),
+          ...(opts.day ? ["eventDay=" + opts.day] : []),
+        ].join(" ");
+        await truthDiagLog(env, "truth_miss", key, `${sc.home} vs ${sc.away} :: ${fields}`, ["live", "fm?", "store_key=n/a", "truthKey=n/a", "truthStoreHit=n/a", "storeKeysPresent=n/a"]);
+      } catch {}
       return { state: "absent", fmId: null, score: null, clock: null, source: "fotmob", why: "U1-no-match" };
     }
     const det = await fmDetails(env, mid); // cached per invocation — the decide below costs no extra fetch
@@ -2493,6 +2671,40 @@ async function fixtureTruth(env, opts) { // {state, fmId, score, clock, source, 
     // original day no longer matches. Null when FotMob carries no utcTime.
     let fday = null;
     try { const utc = det?.header?.status?.utcTime; if (utc && !Number.isNaN(Date.parse(utc))) fday = ymd(new Date(utc)); } catch {}
+    // 2026-11-29 (Deportivo T6, trio 3/3 — "postponed-in-store vs
+    // live-in-play-with-goal, live wins"): the det's reason field says
+    // postponed/cancelled, but the day bundle — fetched in the SAME tick —
+    // lists this fixture live, AND the det itself lists a goal. A stale
+    // reason field does not outvote live play (Auxerre rule: only a fresh,
+    // positive contradiction can hold a post). The bundle entry is the
+    // liveness evidence (started + ongoing, fields fmLiveRecs already
+    // reads); the det's own goal events are the goal evidence. Both must
+    // hold, and the bundle must be ≤120 s old — otherwise the suppression
+    // stands (the CRB–CSC protection: a genuinely postponed fixture's
+    // bundle entry is NOT live, so this branch cannot fire for it).
+    if (d.state === "postponed" || d.state === "cancelled") {
+      try {
+        const lb = await liveBundles(env);
+        if (lb.fetchedAt == null || Date.now() - lb.fetchedAt <= 120000) {
+          let liveEntry = null;
+          for (const j of lb.bundles) {
+            if (!j || liveEntry) continue;
+            for (const lg of (j.leagues || [])) for (const m of (lg.matches || [])) {
+              if (String(m.id || "") === String(mid) && m.status && m.status.started && m.status.ongoing && !m.status.finished) { liveEntry = m; break; }
+            }
+          }
+          const detHasGoal = (det?.content?.matchFacts?.events?.events || []).some((x) => x && x.type === "Goal");
+          if (liveEntry && detHasGoal) {
+            const { reason, ...restStatus } = det.header.status || {};
+            const ld = fixtureTruthDecide({ ...det, header: { ...det.header, status: restStatus } }, sc);
+            if (ld.state === "live") {
+              try { await guardLog(env, "live_beats_postponed", `${sc.home} vs ${sc.away} — ${sc.league} :: det says ${d.state} but the live bundle + a goal event prove play, live wins (fm${mid})`, ["live", "fm" + mid]); } catch {}
+              return { ...ld, fmId: mid, source: "live", synth: true, day: fday, why: "live-beats-postponed", snapFetchedAt: fmBundleFetchedAt(env, fday || ymd(new Date())) };
+            }
+          }
+        }
+      } catch {}
+    }
     // 2026-11-28 (cards radical fix #3): central ESPN-live corroboration — the
     // detector's ko_truth_override lived ONLY in the kickoff path, so every other
     // consumer (feed hooks, lineup/manual paths, the watchdog) re-derived the same
@@ -2504,11 +2716,28 @@ async function fixtureTruth(env, opts) { // {state, fmId, score, clock, source, 
     // overridden. The KO time comes from the det's utcTime; with no det
     // (absent/unknown) there is no KO time to check, so the override stays with
     // the detector-local branches (which have the event date). Never throws — an
-    // ESPN failure leaves the FotMob verdict untouched.
+    // ESPN failure leaves the FotMob verdict untouched. Before overriding, ONE
+    // targeted fresh fmDetails fetch reconciles the conflict (a stale cache must
+    // not outvote a live ESPN signal; memoised per invocation on env.__truthRecon
+    // so one incident costs at most one refresh); if the fresh det resolves the
+    // hold on its own, that verdict stands. If it still soft-holds, ESPN still
+    // wins — the fetch is reconciliation only, never a gate on LIVE.
     if (TRUTH_SOFT_HOLD.includes(d.state)) {
       try {
         const koMs = Date.parse(det?.header?.status?.utcTime || "");
         if (!Number.isNaN(koMs) && Date.now() - koMs >= 8 * 60000 && await espnLiveCheck(env, sc, fday || ymd(new Date()))) {
+          try {
+            if (!env.__truthRecon) env.__truthRecon = new Set();
+            if (!env.__truthRecon.has(String(mid))) {
+              env.__truthRecon.add(String(mid));
+              const fresh = await fmDetails(env, mid, true);
+              const fd = fixtureTruthDecide(fresh, sc);
+              if (fresh && !TRUTH_SOFT_HOLD.includes(fd.state)) {
+                try { await guardLog(env, "ko_truth_reconciled", `${sc.home} vs ${sc.away} — ${sc.league} :: fresh FotMob det resolves ${d.state} -> ${fd.state}, no ESPN override needed`, ["espn", "fm" + (mid || "?")]); } catch {}
+                return { ...fd, fmId: mid, source: "fotmob", day: fday, snapFetchedAt: fmBundleFetchedAt(env, fday || ymd(new Date())) };
+              }
+            }
+          } catch {}
           // the override moved here from the detector (PR #3) — the forensic
           // line moves with it, so every consumer sees the override, not
           // just the kickoff path (the A2 pin in test-yanga-mca-truth-hold).
@@ -2520,7 +2749,7 @@ async function fixtureTruth(env, opts) { // {state, fmId, score, clock, source, 
         }
       } catch {}
     }
-    return { ...d, fmId: mid, source: "fotmob", day: fday };
+    return { ...d, fmId: mid, source: "fotmob", day: fday, snapFetchedAt: fmBundleFetchedAt(env, fday || ymd(new Date())) };
   } catch { return { state: "unknown", fmId: null, score: null, clock: null, source: "fotmob", why: "U1-error" }; }
 }
 // KO verdicts from a truth state (shared by verifyKoDecide and verifyFeedKo):
@@ -2550,9 +2779,9 @@ function koVerdict(state) {
 // ended is stale) but a PASS for a goal/FT/HT/red (the event may be real and
 // late — the item's own verification decides). The outage is the only
 // fail-open, and only for goals/FTs (text-only, audit-queued).
-// "postponed-late" is INFERRED (no reason field — a stale pre-KO snapshot
-// cannot prove a postponement): it HOLDS everywhere, at every site, and can
-// never write a block. Only a reason-based postponed drops.
+// "unknown" is a STALE pre-KO snapshot (no reason field — it cannot prove a
+// postponement): it HOLDS everywhere, at every site, and can never write a
+// block. Only a reason-based postponed drops.
 const TRUTH_DROP_STATES = ["postponed", "cancelled"]; // (chunk04 P0-1) suspended/abandoned are NOT proven-dead — a resumed match must keep coverage; they HOLD, like postponed-late
 const TRUTH_HOLD_STATES = ["not-started", "absent", "unknown", "postponed-late", "suspended", "abandoned"];
 const TRUTH_SOFT_HOLD = ["not-started", "postponed-late", "absent", "unknown"]; // 2026-11-28 (Yanga–MCA follow-up, Opus Fix 2): the hold states that are INFERRED or silence — never a proven death. A live ESPN signal beats them once the hold has outlived FotMob's normal lag (8 min). suspended/abandoned stay HARD holds (reason-based facts); reason-based postponed/cancelled DROP above, never hold. Note postponed-late can only exist when the KO is >15 min old (fixtureTruthDecide's inference rule), so the 8-min threshold is already implied there — PR #95's immediate override for it stands unchanged.
@@ -2743,6 +2972,10 @@ async function phantomAudit(env) {
         // reason ladder below, but that was implicit and one refactor away
         // from re-entering the Torreense–Celtic regression through the back door).
         if (truth.state === "postponed-late") continue;
+        // F-WAVE P0-B (2026-11-29 Auxerre fix): the old postponed-late state
+        // no longer exists — a stale pre-KO snapshot is "unknown" and is
+        // already skipped above. Never flag on an inferred state; only
+        // FotMob's OWN reason field may mark a fixture postponed.
         if (truth.state === "suspended" || truth.state === "abandoned") continue; // (chunk04 P0-1) unsettled truth — a resumed match vindicates the post; never flag, never block, never decrement
         let reason = "";
         if (TRUTH_DROP_STATES.includes(truth.state)) reason = "truth_" + truth.state;
@@ -3108,6 +3341,12 @@ async function espnScorersFallback(env, sc, posted) {
   if (!lines.length) return fotmobScorersByTeams(env, sc); // 2026-11-17: ESPN lines empty -> FotMob by teams, not null
   return { blk: `\n\n⚽ الأهداف:\n${lines.join("\n")}`, home: per[sc.home] || [], away: per[sc.away] || [] };
 }
+// 2026-11-29 (Deportivo T9, Fable): the ESPN fallback path is capped at 4 s
+// — a hung ESPN scoreboard/summary must never eat the 60 s slot. Every
+// direct ESPN fetch on the truth/verification path carries this signal;
+// the callers fail closed (false / unknown) on the abort, exactly as on
+// an ESPN outage.
+const ESPN_LIVE_TIMEOUT_MS = 4000;
 async function espnFinalCheck(env, sc, hs, as, day) { // 2026-11-27 (sports audit E4): ESPN corroboration for a stale FotMob snapshot. Returns true ONLY when ESPN's scoreboard lists this fixture with status type state "post" AND its final score equals the FotMob det header score (hs/as, oriented home/away). A pre-KO postponed fixture shows state "pre" (STATUS_POSTPONED), never "post" — it can never pass. The score equality is what makes the FT branch safe on a stale det: the caption/scorers use the det header score, which ESPN has just confirmed is the final score. Fail-closed: no ESPN league, ESPN down, no match, not post, or any score mismatch all return false. Never throws.
   try {
     const lg = ESPN_FALLBACK_LG(sc.league); if (!lg) return false;
@@ -3118,7 +3357,7 @@ async function espnFinalCheck(env, sc, hs, as, day) { // 2026-11-27 (sports audi
     const base = day || ymd(new Date());
     for (const d of [base, ymdShift(base, -1)]) {
       let j = null;
-      try { runCtx(env).subN++; const r = await fetch(`https://site.api.espn.com/apis/site/v2/sports/soccer/${lg}/scoreboard?dates=${d}`, EH); if (!r.ok) continue; j = await r.json(); } catch { continue; }
+      try { runCtx(env).subN++; const r = await fetch(`https://site.api.espn.com/apis/site/v2/sports/soccer/${lg}/scoreboard?dates=${d}`, {...EH, signal: AbortSignal.timeout(ESPN_LIVE_TIMEOUT_MS)}); if (!r.ok) continue; j = await r.json(); } catch { continue; }
       for (const e of ((j || {}).events || [])) {
         const cs = (e.competitions?.[0]?.competitors) || [];
         const h = cs.find((x) => x.homeAway === "home"), a = cs.find((x) => x.homeAway === "away");
@@ -3137,15 +3376,21 @@ async function espnFinalCheck(env, sc, hs, as, day) { // 2026-11-27 (sports audi
   } catch {}
   return false;
 }
-async function espnLiveCheck(env, sc, day) { // 2026-11-28 (cards radical fix #3): ESPN corroboration for a stale FotMob snapshot — the LIVE counterpart of espnFinalCheck. Returns true ONLY when ESPN's scoreboard lists this fixture with status type state "in" AND its detail carries no suspend/abandon/postpon/cancel/delay/interrupt/halt wording. 2026-12-01 (fix-everything g30-F02): a "Delayed - Rain" / "Interrupted" detail is a paused match, not a live one — returning true would corroborate a stale snapshot for a match that is not actually playing. A pre-KO postponed fixture shows state "pre", never "in" — it can never pass. No score check: the live state alone is the signal (the detector's own override branches use the same signal). Fail-closed: no ESPN league, ESPN down, no match, not "in", or any reason wording all return false. Never throws.
+async function espnLiveCheck(env, sc, day) { // 2026-11-28 (cards radical fix #3): ESPN corroboration for a stale FotMob snapshot — the LIVE counterpart of espnFinalCheck. Returns true ONLY when ESPN's scoreboard lists this fixture with status type state "in" AND its detail carries no suspend/abandon/postpon/cancel/delay/interrupt/halt wording AND a running-clock signal is present (2026-11-29 Auxerre fix, trio pick: immediate WITH a running clock — state "in" alone must not promote a stale FotMob snapshot). A pre-KO postponed fixture shows state "pre", never "in" — it can never pass. No score check: the live state + clock alone is the signal (the detector's own override branches use the same signal). Fail-closed: no ESPN league, ESPN down, no match, not "in", no clock, or any reason wording all return false. Never throws. Single-flight: one scoreboard fetch per (league, day) per invocation, shared by every caller (env.__espnLiveSb). 2026-12-01 (fix-everything g30-F02): a "Delayed - Rain" / "Interrupted" detail is a paused match, not a live one — returning true would corroborate a stale snapshot for a match that is not actually playing.
   try {
     const lg = ESPN_FALLBACK_LG(sc.league); if (!lg) return false;
     const hk = teamKey(sc.home || "").k, ak = teamKey(sc.away || "").k;
     if (!hk || !ak) return false;
     const base = day || ymd(new Date());
+    if (!env.__espnLiveSb) env.__espnLiveSb = new Map();
     for (const d of [base, ymdShift(base, -1)]) {
+      const sbKey = lg + ":" + d;
       let j = null;
-      try { runCtx(env).subN++; const r = await fetch(`https://site.api.espn.com/apis/site/v2/sports/soccer/${lg}/scoreboard?dates=${d}`, EH); if (!r.ok) continue; j = await r.json(); } catch { continue; }
+      if (env.__espnLiveSb.has(sbKey)) j = env.__espnLiveSb.get(sbKey);
+      else {
+        try { runCtx(env).subN++; const r = await fetch(`https://site.api.espn.com/apis/site/v2/sports/soccer/${lg}/scoreboard?dates=${d}`, {...EH, signal: AbortSignal.timeout(ESPN_LIVE_TIMEOUT_MS)}); if (!r.ok) { env.__espnLiveSb.set(sbKey, null); continue; } j = await r.json(); env.__espnLiveSb.set(sbKey, j); } catch { env.__espnLiveSb.set(sbKey, null); continue; }
+      }
+      if (!j) continue;
       for (const e of ((j || {}).events || [])) {
         const cs = (e.competitions?.[0]?.competitors) || [];
         const h = cs.find((x) => x.homeAway === "home"), a = cs.find((x) => x.homeAway === "away");
@@ -3154,6 +3399,9 @@ async function espnLiveCheck(env, sc, day) { // 2026-11-28 (cards radical fix #3
         if (e.status?.type?.state !== "in") return false; // found the fixture, not live (pre/post/postponed) — no second date can change that
         const detail = `${e.status?.type?.detail || ""} ${e.status?.type?.shortDetail || ""}`;
         if (/suspend|abandon|postpon|cancel|delay|interrupt|halt/i.test(detail)) return false; // 2026-12-01 (fix-everything g30-F02): delay/interrupt/halt wording also fails closed (hold) — a paused match must never corroborate a stale snapshot as live.
+        const clock = e.status?.displayClock ?? e.status?.clock;
+        const hasClock = (clock != null && String(clock).trim() !== "") || /\d+'|half|ht|et|pen/i.test(detail);
+        if (!hasClock) return false; // state "in" with no running clock is not a trusted live signal
         return true;
       }
     }
@@ -5805,7 +6053,7 @@ async function run__0(env, dry = false) {
   for (const actor of ACTORS) {
     actorsTried++;
     // 2026-11-27 (P2-35): stop scheduling new actors once the proactive budget is spent — the next fetch would throw "Too many subrequests" and kill the tick. The HWM is untouched for unprocessed actors, so the next tick retries them.
-    if (runCtx(env).subN >= SUB_LIM) { try { await guardLog(env, "feed_budget_stop", "subrequest budget nearly exhausted (" + runCtx(env).subN + "/" + SUB_LIM + ") — stopping actor fetches, next tick retries", []); } catch {} break; }
+    if (!subBudgetOk(false, env)) { try { await guardLog(env, "feed_budget_stop", "subrequest budget reserved for match-critical work (" + runCtx(env).subN + "/" + SUB_LIM + ", non-critical stop " + SUB_NONCRITICAL_STOP + ") — stopping actor fetches, next tick retries", []); } catch {} break; }
     let r;
     try { runCtx(env).subN++; r = await fetch(`https://public.api.bsky.app/xrpc/app.bsky.feed.getAuthorFeed?actor=${actor}&limit=20&filter=posts_no_replies`); }
     catch (e) { try { await guardLog(env, "feed_actor_err", actor + " :: " + String((e && e.message) || e).slice(0, 120), [actor]); } catch {} continue; } // a dead/rate-limited actor (or a budget throw) must not abort the remaining actors
@@ -5948,11 +6196,25 @@ async function run__0(env, dry = false) {
   let goalScore = ""; // 2026-11-27 (sports audit E1, Kabongo brace): the FotMob-verified post-goal scoreline "H-A" from verifyFeedGoal, for the score-aware scorer keys — "" when unverified (fail-open to today's keys)
   let goalVMinRendered = null; // 2026-11-27 (press minutes, E1a alternative): the verified minute the post ACTUALLY rendered (goalVMin when the rewrite below applies) — feedGoalMark records this, not the actor's gt.min, so HT/FT composition inherits the press minute
   let truthOutage = false; // 2026-11-26 (radical fix, PR B): a total FotMob outage posts this goal/FT text-only (the design's one fail-open) — the card step forces image="" for it
+  let gateTruth = null; // 2026-11-29 (Auxerre KO-order fix, trio Q6): the fixtureTruth result for this item (tG/tF/tH below), for the KO-order gate's koSealSource — the ESPN-live/final override the truth already established is what seals, never a fresh ESPN fetch at the gate
   if (ar.startsWith("⚽") && verified < 8 && runCtx(env).subN < SUB_LIM) { // P2-35: a budget-spent tick holds the item for the next tick (verify_cap_hold below) instead of scheduling a verification it cannot afford
     const firstLine = (p.record?.text || "").split("\n")[0];
     const sc0 = parseScore(firstLine.replace(/\s\((?!agg)[^)]*\)/g, ""));
     const gt = goalInfo(firstLine);
     const ageMin = (Date.now() - Date.parse(p.indexedAt || "")) / 60000;
+    // 2026-11-29 (Deportivo D5): poll-entry latency — the item sat ageMin
+    // before this tick first processed it. Routine actor lag is 1–3 min;
+    // only a >5 min lag is logged (the incident's second lag: the first
+    // caption was generated 6 min after the Yamal goal, and the log could
+    // not say whether the actor posted late or the poll never tried it).
+    // One row per item (pollat: marker, 1h TTL) so a held item does not
+    // spam the log on every re-processing tick.
+    if (ageMin > 5) {
+      try {
+        const plK = "pollat:" + actor + ":" + (await sha16(evKey("goal", ar, new Date(p.indexedAt).toISOString().slice(0, 10))));
+        if (!(await env.STATE.get(plK))) { await env.STATE.put(plK, String(Date.now()), { expirationTtl: 3600 }); await guardLog(env, "poll_entry_latency", ar, [actor, "first_seen=" + p.indexedAt, "first_attempt=" + new Date().toISOString(), "age_min=" + Math.round(ageMin)]); }
+      } catch {}
+    }
     if (sc0 && gt && ageMin < 30) {
       verified++;
       // 2026-11-26 (CRB–CSC radical fix, PR B): the fixture-truth gate runs
@@ -5967,6 +6229,7 @@ async function run__0(env, dry = false) {
       // TEXT-ONLY, audit-queued (the design's one fail-open — truthOutage
       // forces image="" at the card step below).
       const tG = await fixtureTruth(env, { home: sc0.home, away: sc0.away, league: sc0.league, actor });
+      gateTruth = tG; // 2026-11-29 (Auxerre Q6): the gate reads the truth this item already established
       if (TRUTH_DROP_STATES.includes(tG.state)) {
         await guardLog(env, "truth_" + tG.state, ar, [actor, tG.why]);
         if (!dry) { await truthBlockWrite(env, { fmId: tG.fmId, home: sc0.home, away: sc0.away, day: tG.day || ymd(new Date(p.indexedAt)), reason: tG.state, actor }); await trustDec(env, actor, TRUTH_TRUST_DEC_TRUTH, "truth_" + tG.state); } // 2026-12-01 (phase2 g53-F03): day is the fixture's scheduled day (tG.day), matching the read below — writing today's date made the block invisible to the read on a replayed fixture
@@ -5978,6 +6241,19 @@ async function run__0(env, dry = false) {
       const v = truthOutage ? { v: "confirmed", why: "outage-text-only", mid: tG.fmId } : await verifyFeedGoal(env, sc0, gt.min, gt.team, actor, gt.p); goalMid = v.mid || null; if (v.v === "confirmed" && v.mmin) goalVMin = v.mmin; if (v.v === "confirmed" && v.mscorer) goalVScorer = v.mscorer; if (v.v === "confirmed" && v.og) goalVOg = true; if (v.v === "confirmed" && v.score) goalScore = v.score; // 2026-11-21 (class 14): true minute ("90+4" -> 94), not parseInt's 90 — verifyGoalDecide normalises internally, so the RAW minute rides here (2026-11-29 audit Pass A, E6: the HT-confirm rule needs the "45+N" form); 2026-11-27 (sports audit E1): + the verified post-goal score for the score-aware scorer keys; 2026-11-27 (Luna N-P0-2): + the claimed scorer (gt.p) so the verifier can hold a wrong name instead of posting it
       if (v.v === "contradicted") { await guardLog(env, "verify_drop_goal", ar, [actor, v.why]); if (!dry) { try { await trustDec(env, actor, TRUTH_TRUST_DEC_SCORE, "truth_score_mismatch"); } catch {} } continue; }
       if (v.v === "unknown" && (v.why === "U3-settle" || v.why === "U3-press-pending" || v.why === "U4-late-unconfirmed" || v.why === "U2-clock-unknown" || v.why === "U6-score-mismatch" || v.why === "U6-score-unavailable" || v.why === "U6-scorer-mismatch" || v.why === "U6-orientation-unknown")) { // 2026-12-01 (phase2 g53-F01): U3-press-pending joins the hold — a FotMob-confirmed goal ESPN has not listed yet while under 3 minutes old HOLDS for re-check (the Lautaro case) instead of posting with the unverified FotMob minute. 2026-11-27 (P0-3): U2-clock-unknown HOLDS like U3/U4 — a blind clock at HT (scoreless first half, FotMob shows liveTime "HT" with zero events) is exactly when a phantom 44' goal would land, and the truth gate cannot save it (the fixture IS live). Only U1 (FotMob down / no match — unreachable post-gate, the truth gate already resolved the same match) still fails open, plus the total-outage fail-open above. 2026-11-27 (Luna N-P0-1/N-P0-2): the new U6 score/scorer holds join the same 25-min hold — a goal whose FotMob event disagrees on the scoring-team count or the scorer is held for re-check, never posted on the mismatch. 2026-11-27 (F-wave P0-A): U6-orientation-unknown joins them — without this the orientation hold would FAIL OPEN and post the goal unverified.
+        // 2026-11-29 (Deportivo T7, Fable): a score contradiction re-checks
+        // N=3, then the goal is dropped as a glitch (the high-water mark
+        // advances — it is never retried). The 25-min hold below is the
+        // generic U6 clock; the N=3 counter is the binding limit for a
+        // score_mismatch. A dropped goal never lands in htPendingGoals
+        // (it will never post, so the HT must not wait for it).
+        if (v.why === "U6-score-mismatch") {
+          const scmmK = "scmm:" + (goalMid || tG.fmId || teamKey(sc0.home).k + "|" + teamKey(sc0.away).k) + ":" + sc0.hs + "-" + sc0.as;
+          let scmmN = 0;
+          try { scmmN = parseInt((await env.STATE.get(scmmK)) || "0", 10) || 0; } catch {}
+          if (scmmN >= 3) { try { await guardLog(env, "score_mismatch_drop", ar, [actor, v.why, "held_3x"]); } catch {} continue; }
+          if (!dry) { try { await env.STATE.put(scmmK, String(scmmN + 1), { expirationTtl: 3600 }); } catch {} }
+        }
         const holdK = "hold:" + actor + ":" + (await sha16(evKey("goal", ar, new Date(p.indexedAt).toISOString().slice(0, 10)))); // 2026-11-27 (chunk03 P0-1): the hold key takes the EVENT day like the ev: claim below — a wall-clock day restarted the hold clock at midnight (P1-7 re-appears)
         let firstSeen; // 2026-11-27 (chunk03 P1-7): ONE read; "no row yet" and "read threw" are different. No row -> the item's own indexedAt is the origin (the store is no longer load-bearing) and the write is ALWAYS attempted when the row is absent, so a failed durable write is retried next tick. Read threw -> same origin, no write (a write would overwrite a clock we cannot see). The old `|| Date.now()` reset firstSeen to now on every null read, so heldMin was 0 on every tick and the 25-min deadline never fired.
         let holdRow = null, holdReadErr = false;
@@ -6062,6 +6338,7 @@ async function run__0(env, dry = false) {
       // Not-started/absent/unknown HOLD; only a total FotMob outage posts,
       // TEXT-ONLY, audit-queued (truthOutage forces image="" below).
       const tF = await fixtureTruth(env, { home: sc0.home, away: sc0.away, league: sc0.league, actor });
+      gateTruth = tF; // 2026-11-29 (Auxerre Q6): the gate reads the truth this item already established
       if (TRUTH_DROP_STATES.includes(tF.state)) {
         await guardLog(env, "truth_" + tF.state, ar, [actor, tF.why]);
         if (!dry) { await truthBlockWrite(env, { fmId: tF.fmId, home: sc0.home, away: sc0.away, day: tF.day || ymd(new Date(p.indexedAt)), reason: tF.state, actor }); await trustDec(env, actor, TRUTH_TRUST_DEC_TRUTH, "truth_" + tF.state); }
@@ -6084,6 +6361,7 @@ async function run__0(env, dry = false) {
   // posts via the text key below, so a FotMob outage can never swallow
   // an HT. fmFindMatch is league-filtered (feedLeagueKey), same as FT.
   let htMid = null;
+  let redMid = null; // 2026-11-29 (Auxerre Q6): FotMob id of the verified red, for the KO-order gate's index probe (parallel to htMid — verifyFeedRed returns mid but nothing captured it)
   if (ar.startsWith("⏸️") && verified < 8 && runCtx(env).subN < SUB_LIM) { // P2-35: same budget gate as the goal hook
     const firstLine = (p.record?.text || "").split("\n")[0];
     const sc0 = parseScore(firstLine.replace(/\s\((?!agg)[^)]*\)/g, ""));
@@ -6263,6 +6541,7 @@ async function run__0(env, dry = false) {
         const scH = parseScore((p.record?.text || "").split("\n")[0].replace(/\s\((?!agg)[^)]*\)/g, "")) || (card && card.homeEn && card.awayEn && card.hs != null && card.as != null ? { home: card.homeEn, away: card.awayEn, league: card.lgEn || "", hs: String(card.hs), as: String(card.as) } : null); // 2026-11-27 (chunk03 P1-8): the card fallback invented 0-0 when the card carried no score (null -> "0"), and verifyHtDecide then contradicted a real 1-0 HT on strict equality. Only fall back to the card when it HAS a score; otherwise null -> the unknown-score hold below.
         if (scH) {
           const tH = await fixtureTruth(env, { home: scH.home, away: scH.away, league: scH.league, actor });
+          gateTruth = tH; // 2026-11-29 (Auxerre Q6): the gate reads the truth this item already established (red rides on the HT hook's truth)
           if (TRUTH_DROP_STATES.includes(tH.state)) {
             await guardLog(env, "truth_" + tH.state, ar, [actor, tH.why]);
             if (!dry) { await truthBlockWrite(env, { fmId: tH.fmId, home: scH.home, away: scH.away, day: tH.day || ymd(new Date(p.indexedAt)), reason: tH.state, actor }); await trustDec(env, actor, TRUTH_TRUST_DEC_TRUTH, "truth_" + tH.state); } // 2026-12-01 (phase2 g53-F03): day is the fixture's scheduled day (tH.day), matching the read below
@@ -6295,7 +6574,7 @@ async function run__0(env, dry = false) {
           } else if (kind === "red" || kind === "var" || kind === "pen") {
             const firstLineH = (p.record?.text || "").split("\n")[0];
             let vE = null;
-            if (kind === "red") { const ri = redInfo(firstLineH); if (!ri) { await guardLog(env, "verify_hold_red", ar, [actor, "U6-red-unparsed"]); blockedAny = true; continue; } vE = await verifyFeedRed(env, scH, ri, actor); }
+            if (kind === "red") { const ri = redInfo(firstLineH); if (!ri) { await guardLog(env, "verify_hold_red", ar, [actor, "U6-red-unparsed"]); blockedAny = true; continue; } vE = await verifyFeedRed(env, scH, ri, actor); if (vE && vE.mid) redMid = vE.mid; }
             else if (kind === "pen") { const pi = penInfo(firstLineH); if (!pi) { await guardLog(env, "verify_hold_pen", ar, [actor, "U6-pen-unparsed"]); blockedAny = true; continue; } vE = await verifyFeedPen(env, scH, pi, actor); }
             else { const vi = varInfo(firstLineH); if (!vi) { await guardLog(env, "verify_hold_var", ar, [actor, "U6-var-unparsed"]); blockedAny = true; continue; } vE = await verifyFeedVar(env, scH, vi, actor); }
             if (vE.v === "contradicted") { await guardLog(env, "verify_drop_" + kind, ar, [actor, vE.why]); if (!dry) { try { await trustDec(env, actor, TRUTH_TRUST_DEC_SCORE, "truth_score_mismatch"); } catch {} } continue; }
@@ -6329,6 +6608,38 @@ async function run__0(env, dry = false) {
       // 2026-11-27 (N-P1-14): the master switch, checked ONCE at the top of the publish section — not per branch. Only an EXPLICIT "false" disables (same contract as koPublish/kickoffTick/mcPublish: production always sets ENABLED, unset = allowed). While ENABLED is off nothing is claimed, nothing is recorded for failover and the high-water mark is HELD (blockedAny), so the item retries on the next tick after re-enable instead of being swallowed: the old code skipped the publish block but still advanced the HWM with the claims held, losing the event. Verification/trust/card work above still runs (non-publish work); dry previews bypass this gate.
       if (!dry && env.ENABLED === "false") { if (!disabledLogged) { disabledLogged = true; try { await guardLog(env, "publish_disabled", "publishing off (ENABLED=false) — holding items for retry, no claims taken", []); } catch {} } try { await capUndo(env, capRes && capRes.dayKey); } catch {} blockedAny = true; continue; } // 2026-11-30 (per-file g58): refund the dayCap slot taken above — every other hold path in this loop refunds (FT hold, dup, publish failure); without it a stopped Sports leaks ~1 slot per held item per tick and the 45-slot tier-C cap exhausts, so regular goals are day_cap-blocked after re-enable until midnight.
       let myEntry = null; const unpush = () => { if (!myEntry) return; const i = out.indexOf(myEntry); if (i >= 0) out.splice(i, 1); }; // 2026-11-30 (g59 F1): P1-10 pattern (send2) — out stays honest: a refused post must not count as posted (feedJob logs "posted=" + out.length). Declared BEFORE the try so the catch below can use it too (a const inside the try would be TDZ/invisible there).
+      // 2026-11-29 (Auxerre KO-order fix, trio 3/3): ordering invariant —
+      // an in-match post (goal/ht/ft/red) publishes only when the fixture's
+      // KO card is already posted/sealed (koSealedFor); otherwise the item
+      // holds ~1 tick (blockedAny=true keeps the HWM, so the item retries
+      // next tick; the 30-min MAX_AGE bounds the hold). Kinds gated:
+      // goal/ht/ft/red only (the trio's list; var/pen are not gated). Fail
+      // open when the fixture cannot be identified at all (no fmId, no team
+      // pair) — the item's own verification already held unparsed items above.
+      // (Rebase 2026-12-02: the dayCap slot is refunded on hold, like every
+      // other hold path — g58.)
+      // 2026-11-29 (Auxerre KO-order fix, trio Q6): ordering invariant —
+      // an in-match post (goal/ht/ft/red) publishes only when the fixture's
+      // KO is sealed (koSealSource — the one choke point: KO posted, manual
+      // FT, fresh ESPN in/final already established by this item's truth,
+      // or a prior in-match post); otherwise the item holds ~1 tick
+      // (blockedAny=true keeps the HWM, so the item retries next tick; the
+      // 30-min MAX_AGE bounds the hold). Kinds gated: goal/ht/ft/red only
+      // (the trio's list; var/pen are not gated). Fail open when the fixture
+      // cannot be identified at all (no fmId, no team pair) — the item's own
+      // verification already held unparsed items above. A pass via a widened
+      // source (not the KO-posted claim) logs ko_seal_source so the reason
+      // is visible to the audit; the plain claim path stays silent.
+      if (!dry && (kind === "goal" || kind === "ht" || kind === "ft" || kind === "red")) {
+        const sealFmId = kind === "goal" ? goalMid : kind === "ft" ? ftMid : kind === "ht" ? htMid : kind === "red" ? redMid : null;
+        const sealHome = card && card.homeEn, sealAway = card && card.awayEn;
+        if (sealFmId || (sealHome && sealAway)) {
+          const sealScore = kind === "goal" && goalScore ? String(goalScore).split("-") : null;
+          const sealSrc = await koSealSource(env, { fmId: sealFmId ? String(sealFmId) : null, day: ymd(new Date(p.indexedAt || Date.now())), home: sealHome, away: sealAway, hs: sealScore ? sealScore[0] : undefined, as: sealScore ? sealScore[1] : undefined }, gateTruth, {});
+          if (!sealSrc) { try { await guardLog(env, "ko_order_hold", ar, [actor, kind, "no KO card yet"]); } catch {} try { await capUndo(env, capRes && capRes.dayKey); } catch {} blockedAny = true; continue; } // (rebase 2026-12-02: dayCap refund on hold — g58, like every other hold path)
+          if (sealSrc !== "ko_posted") { try { await guardLog(env, "ko_seal_source", ar, [actor, kind, sealSrc]); } catch {} }
+        }
+      }
       try { // 2026-11-22 (Bellingham orphan): everything from the evK claim to the publish runs inside this try — a throw in between (subrequest budget, DO error) used to kill the whole tick and orphan the 6h claim, and the next tick swallowed the event as dup_event. The catch below releases every claim and holds the mark so the item retries next tick.
       if (!dry && kind === "ko" && card && card.homeEn && card.awayEn) { // 2026-11-16 (radical): shared KO dedupe — the detector may already have posted this match (Somalia-Ghana 2x). Match-identity key, not caption-based.
         const sk = koSharedKey(card.homeEn, card.awayEn, ymd(new Date(p.indexedAt)));
@@ -6690,6 +7001,7 @@ async function storyPublish(env, kind, key, item) {
 async function storyDrain(env) { // minute cron: publish at most one queued story whose spacing is now satisfied
   if (env.STORY_PLAN === "false") return null;
   if (env.ENABLED === "false") return null; // B1-Q1 (2026-11-30): queueing is covered (every STORY_AFTER push is gated by a confirmed publish), but stories QUEUED BEFORE the stop would still drain. Explicit-false per the pinned G6 contract.
+  if (env.__tickAdmitMs && Date.now() > env.__tickAdmitMs) { try { await guardLog(env, "tick_deadline", "storyDrain skipped, past the admit cutoff", ["tick"]); } catch {} return null; } // 2026-11-29 (Auxerre fix, trio D2): non-critical work stops admitting at 80% of the tick deadline
   const r = await spDO(env, { op: "sp_next" });
   if (!r.ok || !r.item) return r;
   return storyPublish(env, r.kind, r.key, r.item);
@@ -8274,7 +8586,7 @@ async function espnEvents(env, lg, dates, ttl = 3600) {
   if (ev && ev.length && ev.some((e) => fmIsStaleLive(e, Date.now()))) {
     let espn = null;
     try {
-      const j = await (await fetch(`https://site.api.espn.com/apis/site/v2/sports/soccer/${lg}/scoreboard?dates=${dates}`, EH)).json();
+      const j = await (await fetch(`https://site.api.espn.com/apis/site/v2/sports/soccer/${lg}/scoreboard?dates=${dates}`, { ...EH, signal: AbortSignal.timeout(ESPN_LIVE_TIMEOUT_MS) })).json();
       espn = (j.events || []).map((e) => { const cs = e.competitions?.[0]?.competitors || []; const h = cs.find((x) => x.homeAway === "home"), a = cs.find((x) => x.homeAway === "away");
         return { date: e.date, st: e.status?.type?.state, home: h?.team?.displayName, away: a?.team?.displayName }; });
     } catch { espn = null; }
@@ -8291,7 +8603,7 @@ async function espnEvents(env, lg, dates, ttl = 3600) {
   }
   if (!ev || !ev.length) {
     try {
-      const j = await (await fetch(`https://site.api.espn.com/apis/site/v2/sports/soccer/${lg}/scoreboard?dates=${dates}`, EH)).json();
+      const j = await (await fetch(`https://site.api.espn.com/apis/site/v2/sports/soccer/${lg}/scoreboard?dates=${dates}`, { ...EH, signal: AbortSignal.timeout(ESPN_LIVE_TIMEOUT_MS) })).json();
       ev = (j.events || []).map((e) => { const cs = e.competitions?.[0]?.competitors || []; const h = cs.find((x) => x.homeAway === "home"), a = cs.find((x) => x.homeAway === "away");
         return { id: e.id, date: e.date, st: e.status?.type?.state, home: h?.team?.displayName, away: a?.team?.displayName }; });
     } catch { ev = null; }
@@ -8705,6 +9017,75 @@ const koClaimKey = (day, id) => `ko:claim:${day}:${id}`; // 2026-11-28 (tick_ove
 async function koClaimTake(env, day, id) { return claimOnce(env, koClaimKey(day, id), 90, "espn"); } // 2026-11-28 (tick_overlap PR 3): TTL 90 s, value "espn" like the other KO claims
 async function koClaimRelease(env, day, id) { await unclaim(env, koClaimKey(day, id)); } // 2026-11-28 (tick_overlap PR 3): the publish-failure release
 async function koClaimMarkPosted(env, day, id) { const k = koClaimKey(day, id); try { if (env.STATE.putBatched) await env.STATE.putBatched(k, "posted", { expirationTtl: 86400 }); else await env.STATE.put(k, "posted", { expirationTtl: 86400 }); } catch {} } // 2026-11-28 (tick_overlap PR 3): 24 h "posted" dedupe overwrite (Fable's detail) — direct put, not claimOnce: this tick already holds the key, so the put extends it. A lost batch is acceptable (the ko:posted: marker + the "in" state are the primary dedupe).
+async function koSealedFor(env, o) { // 2026-11-29 (Auxerre KO-order fix, trio 3/3): the ordering invariant — true when this fixture's KO card is already posted/sealed. Checks the canonical fm key AND the team-pair shared key (both are claimed by the detector KO and the feed KO), on the event day AND the previous day (a 23:xx KO posted after midnight seals under yesterday's day). claimHeld is fail-closed: an unreadable store reads as "unknown", never "not sealed" — callers hold on unknown, never post blind. Never throws. Returns true | false | "unknown".
+  try {
+    const { fmId, day, home, away } = o || {};
+    const days = [];
+    if (day && /^\d{8}$/.test(day)) { days.push(day); days.push(ymdShift(day, -1)); }
+    else days.push(ymd(new Date()));
+    for (const d of days) {
+      if (fmId) { const p = await claimHeld(env, koFmKey(d, fmId)); if (p && p.held) return true; if (p && p.unknown) return "unknown"; }
+      if (home && away) { const p = await claimHeld(env, koSharedKey(home, away, d)); if (p && p.held) return true; if (p && p.unknown) return "unknown"; }
+    }
+    return false;
+  } catch { return "unknown"; }
+}
+async function hasInMatchPost(env, fmId, hs, as) { // 2026-11-29 (Auxerre KO-order fix, trio Q6: Fable's index_prior_post, Opus's order): did this fixture already have an in-match post? Three probes, any one seals — (1) the posted-goals index (d1PostedTriplesAll: D1 posted_goals UNION the KV mcgoalidx) — the OLD minute-format triples a pre-deploy post holds ([min, teamKey, pk]); (2) the score-key grid (goalEvKey fm<id>:<h>-<a> for h<=H, a<=A, the htGoalGate pattern) — the NEW s<h>-<a> keys a post-deploy goal claims; (3) the ev:ht / ev:ft claim probes — an HT or FT already posted claims those keys but never touches the goal index. A fixture with no fmId never seals here. Never throws: any store error reads as "no prior post" — the caller holds (fail-closed on ordering, same as koSealedFor's "unknown").
+  try {
+    if (!fmId) return false;
+    try { const triples = await d1PostedTriplesAll(env, String(fmId)); if (triples && triples.length) return true; } catch { return false; }
+    const H = parseInt(hs, 10), A = parseInt(as, 10);
+    if (!Number.isNaN(H) && !Number.isNaN(A) && H + A > 0) {
+      for (let h = 0; h <= H; h++) for (let a = 0; a <= A; a++) {
+        if (h === 0 && a === 0) continue;
+        try { const p = await claimHeld(env, goalEvKey(fmId, h + "-" + a)); if (p && p.held) return true; } catch { return false; }
+      }
+    }
+    for (const k of ["ev:ht:fm" + fmId, "ev:ft:fm" + fmId]) {
+      try { const p = await claimHeld(env, k); if (p && p.held) return true; } catch { return false; }
+    }
+    return false;
+  } catch { return false; }
+}
+async function koSealSource(env, fx, truth, ctx) { // 2026-11-29 (Auxerre KO-order fix, trio Q6: Fable's list, Opus's order — ONE choke point replacing every inline seal check): the seal SOURCE for this fixture, "released", or null (hold). Order: (0) ko_posted — the KO card actually posted (koSealedFor claim seal, the Auxerre invariant itself, kept first — Opus: "already in the design"); (1) manual_ft — a manual FT record exists (ctx.manualFt, set by manualFtTick — Fable's ctx.manualFt, live as env.__manualFt since mcPublish takes no ctx); (2) espn_in — the caller's truth was ALREADY established as ESPN-live (truth.source "espn-live" via fixtureTruth, or truth.why "ko_truth_override" via mustCover STEP 6): fresh ESPN "in" + running clock, proven this invocation; (3) espn_final — the caller's truth was established as ESPN-final (truth.why "C3-espn-final", mustCover STEP 6: ESPN "post" + score match). A bare ESPN "post" without the score confirmation is NOT a reason here: the live codebase has no bare-post signal (espnFinalCheck is post + score), and the score check is the FT branch's own safety rule — a post with mismatched scores holds fail-closed at the branch, so sealing the gate on it would only move the hold. (4) live_fotmob — the caller's truth was established by the Deportivo liveTruthFor rescue (truth.source "live": the durable lookup missed and the live bundle proved the fixture in play) or by the T6 live-beats-postponed override. A rescue IS live evidence, so it seals — the trio's Deportivo design ("KO seal from the same live evidence"). (5) index_prior_post — hasInMatchPost (a prior in-match post for this fixture). This function NEVER fetches ESPN itself: a fresh fetch here would seal a FotMob-live fixture whose KO the detector has not posted yet, re-opening the Auxerre overtake (test 5 pins that — ESPN "in" + FotMob live + KO unsealed still holds). FotMob-only and stale records NEVER seal: no FotMob field is consulted here at all — the ONLY FotMob-derived seal is (4), and it fires solely on a truth the caller already established via the liveTruthFor rescue, never on an ordinary FotMob-live decide (which carries no source). Positive seals memoise on env.__koSealMemo (fmId:day -> source | "released"; nulls are never memoised, so a seal appearing mid-batch is honoured). Never throws: any store error reads as "no seal" — the caller holds.
+  try {
+    const o = fx || {};
+    const memoK = (o.fmId ? String(o.fmId) : ((o.home || "") + "|" + (o.away || ""))) + ":" + (o.day || "");
+    if (!env.__koSealMemo) env.__koSealMemo = new Map();
+    if (env.__koSealMemo.has(memoK)) return env.__koSealMemo.get(memoK);
+    let src = null;
+    try {
+      const s = await koSealedFor(env, { fmId: o.fmId ? String(o.fmId) : null, day: o.day || "", home: o.home || "", away: o.away || "" });
+      if (s === true) src = "ko_posted";
+      else if (s === "unknown") return null; // unreadable store: hold, never post blind (koSealedFor's contract)
+    } catch { return null; }
+    if (!src && ctx && ctx.manualFt) src = "manual_ft";
+    if (!src) {
+      const t = truth || {};
+      if (t.source === "espn-live" || t.why === "ko_truth_override") src = "espn_in";
+      else if (t.why === "C3-espn-final") src = "espn_final";
+      else if (t.source === "live") src = "live_fotmob";
+      else if (ctx && ctx.espnPost) src = "espn_post";
+    }
+    if (!src && await hasInMatchPost(env, o.fmId ? String(o.fmId) : null, o.hs, o.as)) src = "index_prior_post";
+    if (src) env.__koSealMemo.set(memoK, src);
+    return src;
+  } catch { return null; }
+}
+async function tickCommitOk(env, token) { // 2026-11-29 (Auxerre KO-order fix, trio D2): stale-owner-loses-commit-authority — a tick that lost its lease must not publish. Null token = no tick context (feed/manual paths) -> no-op true. Reads the live holder (10 s memo on env); a DIFFERENT live token -> false (caller skips with a tick_lease_lost_commit log). Same token or no live holder visible -> true. Unreadable store -> proceed (fail open, like renewLeaseOrThrow). Never throws.
+  try {
+    if (!token) return true;
+    const now = Date.now();
+    if (!env.__tickCommitMemo || now - env.__tickCommitMemo.at > 10000) {
+      let holder = null;
+      try { holder = await tickLockRead(env); } catch { holder = null; }
+      env.__tickCommitMemo = { at: now, holder };
+    }
+    const holder = env.__tickCommitMemo.holder;
+    if (!holder) return true; // no live holder visible — unreadable or free; proceed (fail open)
+    return String(holder) === String(token);
+  } catch { return true; }
+}
 const KO_TRUTH_HOLD_SEEN = new Set(); // 2026-11-28 (Yanga–MCA, Fix 4): ko_truth_hold log throttle — one line per fixture/state/day per isolate (same pattern as TRUTH_QUAR_SEEN / PLAYOFF_UNRESOLVED_SEEN). A log throttle only, never a correctness gate.
 // ---- Football source legs: Algeria Ligue 1 (365Scores -> FotMob -> TheSportsDB) ----
 // Wiring Phase 2, 2026-11-28. Phase 1 verdicts (WORKER-ORIGIN-PROOF-2026-11-28.md):
@@ -9122,10 +9503,12 @@ async function lineupKoWatch(env, dry = false) {
           } else if (tL && (tL.state === "suspended" || tL.state === "abandoned")) {
             // (chunk04 P0-1) suspended/abandoned HOLD — no block; the no-KO alert above already fired; record the sampled state for forensics.
             try { await guardLog(env, "lineup_no_ko_suspended", `${rec.home} vs ${rec.away} — ${lgName} :: lineup posted, no KO, fixture ${tL.state} (held, re-checked next tick)`, [rec.espnId, "fm" + (tL.fmId || "?")]); } catch {}
-          } else if (tL && tL.state === "postponed-late") {
-            // INFERRED postponed: do NOT blocklist — the no-KO alert above
-            // already fired; record the sampled state for forensics.
-            try { await guardLog(env, "truth_postponed-late", `${rec.home} vs ${rec.away} — ${lgName} :: lineup posted, no KO, fixture truth inferred-postponed (stale snapshot?)`, [rec.espnId, "fm" + (tL.fmId || "?")]); } catch {}
+          } else if (tL && tL.state === "unknown") {
+            // 2026-11-29 (Auxerre fix): the old postponed-late state is now
+            // "unknown" — a stale pre-KO snapshot, never evidence of a
+            // postponement. Do NOT blocklist — the no-KO alert above already
+            // fired; record the sampled state for forensics.
+            try { await guardLog(env, "lineup_no_ko_unknown", `${rec.home} vs ${rec.away} — ${lgName} :: lineup posted, no KO, fixture truth unknown (stale snapshot?)`, [rec.espnId, "fm" + (tL.fmId || "?")]); } catch {}
           }
         } catch {}
       }
@@ -9286,7 +9669,7 @@ async function kickoffTick(env, dry = false, token = null) { // poll today's pop
           // are not in TICK_SKIP_LOG, so logTickSkips dropped the skip entry
           // too. Every hold now emits one throttled ko_truth_hold line, and
           // the held marker (ko:held:, Fix 1) is written so the 90-min
-          // ceiling survives isolate restarts. Corroboration override:
+          // ceiling survives isolate restarts.
           // "postponed-late" is INFERRED (no reason field — a stale pre-KO
           // snapshot, never contradicted); reaching this check already means
           // a live source said the match started (koDecide only fires on
@@ -9364,6 +9747,11 @@ async function kickoffTick(env, dry = false, token = null) { // poll today's pop
       if (!claimed) { await capUndo(env, capRes && capRes.dayKey); await unclaim(env, evDet); await unclaim(env, skDet); if (detFm) await unclaim(env, koFmKey(ymd(new Date(e.date)), detFm)); out.push({ ...base, skip: "dup" }); continue; } // two isolates racing the same flip: the atomic DO claim lets exactly one through — the loser releases everything instead of holding the shared keys hostage
       let res = null;
       if (detFm) e.detFm = detFm; // (chunk04 P1-16) hand the resolved FotMob id to koPublish so the posted-fixture row carries it (the ESPN id is a bare numeric id, never "fm"-prefixed)
+      // 2026-11-29 (Auxerre fix, trio D2): stale-owner-loses-commit-authority —
+      // a tick that lost its lease must not publish the KO. The five claims
+      // above are released exactly like a publish failure, so the next tick
+      // re-fires via the flip. Null token (tests/dry callers) = no-op.
+      if (!dry && token && !(await tickCommitOk(env, token))) { try { await guardLog(env, "tick_lease_lost_commit", `${e.home} vs ${e.away} — detector KO not published, tick lease lost`, ["espn", "fm" + (detFm || "?")]); } catch {} await capUndo(env); await unclaim(env, evDet); await unclaim(env, skDet); if (detFm) await unclaim(env, koFmKey(ymd(new Date(e.date)), detFm)); await unclaim(env, fireDet); await koClaimRelease(env, ymd(new Date(e.date)), String(e.id)); out.push({ ...base, skip: "tick_lease_lost_commit" }); continue; }
       try { res = await koPublish(env, ar, image, top, e, "ko", "detector"); } catch { res = null; }
       // 2026-11-27 P0-9: "budget" (subrequest budget exhausted — nothing went out) is a publish FAILURE, not a post. The old list omitted it, so a budget-exhausted KO was recorded posted:true with all four KO claims held and no retry possible. Release the five claims (same pattern as the feed path :3892 / mcPublish :6983); the ko:<date>:<id> state stays "pre" (PR 3 defers the "in" write), so the next tick re-fires via the flip (or rescue_no_ko). 2026-11-27 (P1-19, goalbot deep audit): EVERY failure via now releases the five claims (the P0-9 fix released them only on "budget") — a make_failed/ap_failed/guard_block/dup_block/quota_skip/make_cap failure used to leave ev:/ko:shared:/ko:fm:/ko:fire: held, so the next tick could never re-fire (dup_shared/dup_event) and the KO was lost, not retried. make_accepted/ap_accepted (below) still HOLD the claims: handed-off, delivery unverified, no re-fire.
       if (!res || res.via === "guard_block" || res.via === "dup_block" || res.via === "quota_skip" || res.via === "make_cap" || res.via === "make_failed" || res.via === "ap_failed" || res.via === "budget" || res.via === "disabled") { await capUndo(env, capRes && capRes.dayKey); await unclaim(env, evDet); await unclaim(env, skDet); if (detFm) await unclaim(env, koFmKey(ymd(new Date(e.date)), detFm)); await unclaim(env, fireDet); await koClaimRelease(env, ymd(new Date(e.date)), String(e.id)); out.push({ ...base, skip: res ? res.via : "publish_fail" }); continue; }
@@ -10354,7 +10742,8 @@ async function boxingTick(env) {
 
 export { srcBoxingResults, srcBxParseFightmag, srcBxParseRss, srcBxParseFightmagText, SRC_BOXING_ON, boxingTick };
 
-async function manualFtTick(env, dry = false) {
+async function manualFtTick(env, dry = false, token = null) { // 2026-11-29 (Auxerre fix): + optional tick token, threaded to mcPublish for the stale-owner commit check. 2026-11-29 (Auxerre Q6): the token rides on env.__tickToken (set by scheduled() when it claims the tick lock) — the chain calls manualFtTick(env), the pristine call shape the tick-ttl-renewal + v98 source pins match, and mcPublish falls back to env.__tickToken itself (v99 pins the 10-arg mcPublish call text, so the token cannot be passed explicitly here). An explicitly-passed token overrides the env one.
+  if (token != null) env.__tickToken = token;
   const out = [];
   const postedKeys = new Set(); // 2026-11-24 (sports audit, duplicate Amputee final FT): keys posted this tick, pruned from the list below
   let list = [];
@@ -10435,7 +10824,13 @@ async function manualFtTick(env, dry = false) {
       if (!ev.koDay && tM && tM.day) ev.koDay = tM.day; // F-WAVE P0-2 (2026-11-27): the fixture's scheduled day from FotMob utcTime when the entry carries no (valid) date — the shared keys must use the EVENT day, never wall-clock (a 23:30 kickoff posted after midnight duplicated the KO)
       if (ev.koDay && tM && tM.day && ev.koDay !== tM.day) { try { await guardLog(env, "ko_day_mismatch", `${e.home} vs ${e.away} — manual koDay ${ev.koDay} != FotMob day ${tM.day} (entry date wins; reschedule or typo?)`, ["manual"]); } catch {} } // F-WAVE P0-2: assert the two day values agree where both exist
       const top = isTopMatch(e.home, e.away);
-      const posted = await mcPublish(env, ar, kind, top, ev, key, dry, mcard, kind === "goal" ? (e.hs + "-" + e.as) : "", kind === "goal" ? String(e.min ?? e.minute ?? "") : ""); // 2026-11-27 (P1-20 + E1): manual goals pass the post-goal score (E1's score-aware scorer keys — the entry's hs/as IS the post-goal score, it is the caption score) and the entered minute (P1-18's canonical ev:goal:fm key); ft/ko leave both ""
+      // 2026-11-29 (Auxerre Q6): the operator FT is itself the KO seal —
+      // env.__manualFt is the live form of the trio's ctx.manualFt, read by
+      // mcPublish's koSealSource as manual_ft; set only around this call so
+      // no other publish in the invocation inherits it.
+      env.__manualFt = true;
+      let posted;
+      try { posted = await mcPublish(env, ar, kind, top, ev, key, dry, mcard, kind === "goal" ? (e.hs + "-" + e.as) : "", kind === "goal" ? String(e.min ?? e.minute ?? "") : ""); } finally { try { delete env.__manualFt; } catch {} } // 2026-11-27 (P1-20 + E1): manual goals pass the post-goal score (E1's score-aware scorer keys — the entry's hs/as IS the post-goal score, it is the caption score) and the entered minute (P1-18's canonical ev:goal:fm key); ft/ko leave both ""
       out.push({ key: e.key, home: e.home, away: e.away, kind, posted: !!posted, ...(posted ? {} : { skip: "publish" }) });
       if (posted) postedKeys.add(key);
     } catch {}
@@ -10832,6 +11227,26 @@ async function mustCoverTick(env, dry = false, token = null) { // 2026-11-28 (ti
     }
     for (const rec of recs) {
       if (!rec || !rec.fmId) continue; // FotMob id is the key to matchDetails
+      // 2026-11-29 (Auxerre KO-order fix, trio 3/3): unknown re-sweep cap —
+      // a record that has already burned 3 unknown-holds stops spending
+      // fetches (one targeted refresh max per incident, hard cap N=3, then
+      // log once and stop). The counter is durable (1h TTL — a stale
+      // snapshot that heals must resume coverage within the hour, and STEP 6
+      // deletes it as soon as truth turns decidable); the count read here is
+      // memoised on env so STEP 6 can clear it without a second read.
+      try {
+        if (!env.__mcunkSeen) env.__mcunkSeen = new Map();
+        const unkN = parseInt((await env.STATE.get("mcunk:" + rec.fmId)) || "0", 10) || 0;
+        env.__mcunkSeen.set(String(rec.fmId), unkN);
+        if (unkN >= 3) {
+          const capK = "mcunkcap:" + rec.fmId;
+          let capped = null;
+          try { capped = await env.STATE.get(capK); } catch {}
+          if (!capped && !dry) { try { await env.STATE.put(capK, "1", { expirationTtl: 3600 }); } catch {} try { await guardLog(env, "mc_resweep_cap", `${rec.home || "?"} vs ${rec.away || "?"} — mustCover re-sweep capped at ${unkN} unknown-holds (fm${rec.fmId}), no further fetches until the counter clears`, ["mustcover", "fm" + rec.fmId]); } catch {} }
+          out.push({ fmId: rec.fmId, home: rec.home || "", away: rec.away || "", lg: rec.lg || "", kind: "gate", skip: "mc_resweep_cap" });
+          continue;
+        }
+      } catch {}
       let det = null;
       try { det = await fmDetails(env, rec.fmId); } catch { det = null; }
       if (!det) {
@@ -10865,7 +11280,9 @@ async function mustCoverTick(env, dry = false, token = null) { // 2026-11-28 (ti
       }
       let rescueStaleLive = false; // 2026-12-01 (must-cover outage fix): set when ESPN overrides a stale started=false snapshot to live — the det's event list is empty/stale, so the goals loop below would post nothing; the ESPN goal rescue runs for this record after the gates.
       let skipRetract = false; // 2026-12-01 (must-cover outage fix): set with rescueStaleLive — a det PROVEN stale cannot prove a posted goal false (its 0-0 header + empty event list would "prove" a genuine goal false via retract trigger (b)), so mcRetractCheck is skipped for this record this tick; the next tick re-sweeps with a (hopefully) fresh det and retract can fire then.
-      if (truth.state === "postponed-late") {
+            const koMsMc = Date.parse(det?.header?.status?.utcTime || ""); // 2026-11-29 (Auxerre fix): the stale-snapshot rescue also covers "unknown" and a just-past-KO "not-started" — the E4/live checks below are fail-closed (bundle finished + ESPN post + equal score, or ESPN "in" + running clock), so an outage can never pass them.
+      const koPastMc = !Number.isNaN(koMsMc) && Date.now() > koMsMc;
+if (truth.state === "postponed-late" || truth.state === "unknown" || (truth.state === "not-started" && koPastMc)) {
         // 2026-11-27 (sports audit E4): ESPN corroboration — the day bundle
         // may ALREADY list this fixture finished while matchDetails still
         // serves a stale pre-KO snapshot (Juventus–Omonia + Torreense–Celtic,
@@ -10882,24 +11299,30 @@ async function mustCoverTick(env, dry = false, token = null) { // 2026-11-28 (ti
         let espnFinal = false;
         try { if (await fmBundleFinished(env, rec.fmId, [day, ymdShift(day, -1)])) espnFinal = await espnFinalCheck(env, { home, away, league: lgEn }, hs, as, rec.day || day); } catch {}
         if (espnFinal) {
-          try { await guardLog(env, "truth_postponed-late-espn", `${home} vs ${away} — ${lgEn} :: stale snapshot overridden, ESPN confirms final ${hs}–${as}`, ["mustcover", "fm" + rec.fmId]); } catch {}
+          try { await guardLog(env, "truth_" + truth.state + "-espn", `${home} vs ${away} — ${lgEn} :: stale snapshot overridden, ESPN confirms final ${hs}–${as}`, ["mustcover", "fm" + rec.fmId]); } catch {}
           truth = { ...truth, state: "finished", why: "C3-espn-final", score: { hs: +hs, as: +as } };
         } else {
-          // 2026-11-28 (cards radical fix #3): the Zamalek class — the match is
-          // LIVE, not finished, so the FT branch above can never fire (bundle not
-          // finished, ESPN not "post"). ESPN saying "in" with no reason wording
-          // disproves the stale pre-KO snapshot the same way: treat truth as live
-          // and fall through to the live reads below (goals/HT). The KO is >15 min
-          // old by construction (postponed-late), past the 8-min lag.
+          // 2026-11-28 (cards radical fix #3; retargeted 2026-11-29 Auxerre
+          // fix): the Zamalek class — the match is LIVE, not finished, so
+          // the FT branch above can never fire (bundle not finished, ESPN
+          // not "post"). ESPN saying "in" with a running clock disproves the
+          // stale pre-KO snapshot the same way: treat truth as live and fall
+          // through to the live reads below (goals/HT). Immediate — no 8-min
+          // wait (Auxerre: the wait held the KO past the first goal).
           let espnLive = false;
           try { espnLive = await espnLiveCheck(env, { home, away, league: lgEn }, rec.day || day); } catch {}
           if (espnLive) {
-            try { await guardLog(env, "ko_truth_override", `${home} vs ${away} — ${lgEn} :: stale snapshot overridden, ESPN live beats FotMob postponed-late`, ["mustcover", "fm" + rec.fmId]); } catch {}
+            try { await guardLog(env, "ko_truth_override", `${home} vs ${away} — ${lgEn} :: stale snapshot overridden, ESPN live beats FotMob ${truth.state}`, ["mustcover", "fm" + rec.fmId]); } catch {}
             truth = { ...truth, state: "live", why: "ko_truth_override" };
             rescueStaleLive = true; skipRetract = true; // 2026-12-01 (must-cover outage fix): the override flips truth to live but rescues nothing — the goals loop below reads the stale det's empty event list. The ESPN goal rescue (after the gates) posts what ESPN already lists. skipRetract: the stale det proves nothing, so it must not retract a posted goal this tick.
           } else {
-            try { await guardLog(env, "truth_postponed-late", `${home} vs ${away} — ${lgEn} :: mustCover record held, fixture truth inferred-postponed (stale snapshot?)`, ["mustcover", "fm" + rec.fmId]); } catch {}
-            out.push({ fmId: rec.fmId, home, away, lg: lgEn, kind: "gate", skip: "truth_postponed-late" });
+            // Truth-hold: count this re-sweep against the N=3 cap (the
+            // fetch above is the spend). At 3 the record stops fetching
+            // until the counter clears (1h TTL, or STEP 6's decidable
+            // clear below).
+            if (!dry) { try { const cur = (env.__mcunkSeen && env.__mcunkSeen.get(String(rec.fmId))) || parseInt((await env.STATE.get("mcunk:" + rec.fmId)) || "0", 10) || 0; await env.STATE.put("mcunk:" + rec.fmId, String(cur + 1), { expirationTtl: 3600 }); } catch {} }
+            try { await guardLog(env, "truth_" + truth.state, `${home} vs ${away} — ${lgEn} :: mustCover record held, fixture truth ${truth.state} (stale snapshot?)`, ["mustcover", "fm" + rec.fmId]); } catch {}
+            out.push({ fmId: rec.fmId, home, away, lg: lgEn, kind: "gate", skip: "truth_" + truth.state });
             continue;
           }
         }
@@ -10920,6 +11343,64 @@ async function mustCoverTick(env, dry = false, token = null) { // 2026-11-28 (ti
       const isPlayoff = isArgDomestic(lgEn, "mustcover") === "l1" && isArgPlayoffRound(cupFinalRound(det)); // 2026-11-26 (Momo: Boca–Rivadavia): Argentina league playoff (knockout) — one big team passes (round from FotMob matchDetails, same source as cupFinalRound)
       if (rec.lg === "alg" && !(isAlgBig7(home) && isAlgBig7(away))) { await ftSkippedMark(env, dry, "algeria", rec.fmId, home, away, lgEn); out.push({ fmId: rec.fmId, home, away, lg: lgEn, kind: "gate", skip: "algeria" }); continue; } // Tier B on the structured key — immune to league-name strings (covers goals + FT). 2026-11-24 (radical fix): was a silent `continue` — the drop left no trace anywhere. P1-7: the ft_skipped_algeria marker is the audit's first net for this deliberately-ungated match.
       if (isEgyDomestic(lgEn, "mustcover") && !egyImportantMatch(home, away, lgEn, "mustcover", { isFinal })) { await ftSkippedMark(env, dry, "egypt", rec.fmId, home, away, lgEn); out.push({ fmId: rec.fmId, home, away, lg: lgEn, kind: "gate", skip: "egypt" }); continue; } // Egypt both-big (Momo 2026-11-21) on the structured key — mirrors the toArabic gate; a cup final passes via isFinal. 2026-11-24 (radical fix): was a silent `continue`. P1-7: ft_skipped_egypt marker, as above.
+      // 2026-11-29 (Auxerre KO-order fix, trio Q6): ordering invariant —
+      // before any in-match post (goal/red/HT/FT) the KO must be sealed
+      // (koSealSource — the one choke point: KO posted, manual FT, fresh
+      // ESPN in/final already established by STEP 6's truth override, or a
+      // prior in-match post), or the event holds ~1 tick. The hold is
+      // bounded: only while the KO is at most 90 min old (the truth-rescue
+      // window); older than that the KO is unrecoverable and the event
+      // proceeds with a ko_order_release line (the release is memoised as
+      // "released" so mcPublish's second layer passes the same record). A
+      // KO hold counts toward the unknown re-sweep cap (N=3, mcunk — trio
+      // Q6 Fable) but NOT toward any post cap: the out entry carries skip
+      // ko_order_hold, never posted:true.
+      if (truth.state === "live" || truth.state === "finished") {
+        const koMsOrd = Date.parse(det?.header?.status?.utcTime || "");
+        const koAgeOk = !Number.isNaN(koMsOrd) && Date.now() - koMsOrd <= KO_TRUTH_RESCUE_MS;
+        if (koAgeOk) {
+          // 2026-11-29 (Auxerre fix, found by test-auxerre-ko-order): the
+          // seal is day-scoped by the EVENT day (the detector claims
+          // koFmKey(eventDay, fmId)), so the check must use the event day —
+          // NOT the loop day. The loop iterates [yesterday, today]; a
+          // yesterday-iteration check for today's fixture looked up
+          // koFmKey(yesterday, fmId) and held spuriously even with the KO
+          // sealed. The det's KO time is the authoritative event day
+          // (fixtureTruth derives fday the same way); fall back to the
+          // record's day, then the loop day.
+          const evDay = !Number.isNaN(koMsOrd) ? ymd(new Date(koMsOrd)) : (rec.day || day);
+          const sealSrc = await koSealSource(env, { fmId: String(rec.fmId), day: evDay, home, away, hs, as }, truth, {});
+          if (!sealSrc) {
+            try { await guardLog(env, "ko_order_hold", `${home} vs ${away} — ${lgEn} :: in-match post held, KO not sealed yet (no KO card)`, ["mustcover", "fm" + rec.fmId]); } catch {}
+            if (!dry) { try { const cur = (env.__mcunkSeen && env.__mcunkSeen.get(String(rec.fmId))) || parseInt((await env.STATE.get("mcunk:" + rec.fmId)) || "0", 10) || 0; await env.STATE.put("mcunk:" + rec.fmId, String(cur + 1), { expirationTtl: 3600 }); } catch {} }
+            out.push({ fmId: rec.fmId, home, away, lg: lgEn, kind: "gate", skip: "ko_order_hold" });
+            continue;
+          }
+          if (sealSrc !== "ko_posted") { try { await guardLog(env, "ko_seal_source", `${home} vs ${away} — ${lgEn} :: in-match post sealed via ${sealSrc}`, ["mustcover", "fm" + rec.fmId]); } catch {} }
+        } else if (!Number.isNaN(koMsOrd)) {
+          try { await guardLog(env, "ko_order_release", `${home} vs ${away} — ${lgEn} :: KO ${Math.round((Date.now() - koMsOrd) / 60000)} min old, past the 90-min rescue window — in-match post proceeds without a KO seal`, ["mustcover", "fm" + rec.fmId]); } catch {}
+          try { if (!env.__koSealMemo) env.__koSealMemo = new Map(); env.__koSealMemo.set(String(rec.fmId) + ":" + (!Number.isNaN(koMsOrd) ? ymd(new Date(koMsOrd)) : (rec.day || day)), "released"); } catch {}
+        } else {
+          // No KO time in the det (corrupt/truncated snapshot — a real FotMob
+          // det always carries utcTime): the gate cannot judge the KO age, so
+          // it proceeds, fail-open for coverage, exactly as before — and
+          // memoises the release so mcPublish's second layer agrees instead
+          // of re-litigating the seal with no truth (2026-12-02 rebase: the
+          // NaN path set no memo, so koSealSource(null) refused goals the
+          // gate had passed — g103/dup-goal/felix).
+          try { if (!env.__koSealMemo) env.__koSealMemo = new Map(); env.__koSealMemo.set(String(rec.fmId) + ":" + (rec.day || day), "released"); } catch {}
+        }
+      }
+      // Truth decidable (live/finished, or a future-KO not-started) AND past
+      // the KO-order gate — clear any unknown re-sweep counter + cap marker
+      // so a later unknown episode starts fresh and can log its cap again.
+      // Only when the memoised count says one exists: no extra reads/deletes
+      // for records that never held. 2026-11-29 (Auxerre Q6): the clear sits
+      // AFTER the KO gate, not before it — a KO hold increments the same
+      // counter (it counts toward the N=3 re-sweep cap), and a clear before
+      // the gate would wipe that increment on the next tick before the gate
+      // ever saw it (the cap could never trigger for KO holds).
+      try { if (env.__mcunkSeen && (env.__mcunkSeen.get(String(rec.fmId)) || 0) > 0) { await env.STATE.delete("mcunk:" + rec.fmId); await env.STATE.delete("mcunkcap:" + rec.fmId); } } catch {}
       const ev = { id: "fm" + rec.fmId, home, away, lgName: lgEn, day }; // 2026-11-27 (chunk03 P0-1): the fixture day (ymd) rides with the event so mcPublish's text-key fallback uses the EVENT day, not the wall-clock day
       const top = isTopMatch(home, away);
       if (rescueStaleLive) { // 2026-12-01 (must-cover outage fix): the det snapshot is PROVEN stale (FotMob says started=false, ESPN says live) — the live-goals loop below reads the det's event list, which is empty/stale, so the goals ESPN already lists would never post (the Zamalek class). Fire the ESPN goal rescue now, after the gates; the loops below still run on the det (HT/red/retraction) unchanged. goalsOnly: an FT that appears between the two ESPN checks defers to the next tick's postponed-late-final path.
@@ -10964,7 +11445,7 @@ async function mustCoverTick(env, dry = false, token = null) { // 2026-11-28 (ti
                 const sar = toArabic(sraw, "mustcover", { isFinal, isPlayoff });
                 const scard = CARD; // 2026-11-24 (sports audit, JSK–MCA FT card): the sweep's toArabic REPLACES the module-level CARD — a sweep goal whose mcPublish then refuses to duplicate (minute claim held by the feed post) left a goal card behind for the FT post to render. Capture it per goal and pass it explicitly.
                 if (!sar) continue;
-                const sposted = await mcPublish(env, sar, "goal", top, ev, skey, dry, scard, sh + "-" + sa, smin); // 2026-11-27 (P1-18): + the sweep minute for the canonical key (E1's score arg already here) // 2026-11-27 (sports audit E1): the frozen post-goal score, so a 1'-apart brace never collides on the scorer keys
+                const sposted = await mcPublish(env, sar, "goal", top, ev, skey, dry, scard, sh + "-" + sa, smin, token); // 2026-11-27 (P1-18): + the sweep minute for the canonical key (E1's score arg already here) // 2026-11-27 (sports audit E1): the frozen post-goal score, so a 1'-apart brace never collides on the scorer keys
                 if (sposted) { swept++; out.push({ fmId: rec.fmId, home, away, kind: "goal", idx: si, min: smin, player: splayer, posted: true, sweep: true }); }
               }
               if (swept >= 3 && si < sev.length) { // P2-17: the cap dropped the rest — name the overflow instead of losing it silently
@@ -10989,7 +11470,7 @@ async function mustCoverTick(env, dry = false, token = null) { // 2026-11-28 (ti
                 const srar = toArabic(srraw, "mustcover", { isFinal, isPlayoff });
                 const srcard = CARD;
                 if (!srar) continue;
-                const srposted = await mcPublish(env, srar, "red", top, ev, skeyR, dry, srcard, hs + "-" + as); // F-WAVE chunk05 P1-8: explicit header score for the record
+                const srposted = await mcPublish(env, srar, "red", top, ev, skeyR, dry, srcard, hs + "-" + as, token); // F-WAVE chunk05 P1-8: explicit header score for the record
                 if (srposted) { sweptR++; out.push({ fmId: rec.fmId, home, away, kind: "red", idx: ri, min: srmin, player: srplayer, posted: true, sweep: true }); }
               }
               if (sweptR >= 2 && ri < sevR.length) { // P2-17: the cap dropped the rest — name the overflow instead of losing it silently
@@ -11010,7 +11491,7 @@ async function mustCoverTick(env, dry = false, token = null) { // 2026-11-28 (ti
             let feedFt = false, feedFtUnknown = false;
             { const p = await claimHeld(env, "ev:ft:fm" + rec.fmId); feedFt = p.held; feedFtUnknown = p.unknown; }
             const raw = `\u{1F3C1} FULLTIME. ${home} ${hs}\u2013${as} ${away}. ${lgEn}`;
-            const pens = fmShootout(det); // 2026-11-29 (pre-flight MEDIUM-1): a shootout-decided tie (Vélez–Independiente 1–1, pens 1–3) posted as "ended in a draw" because this branch never passed opts.pens, while toArabic CAN render it (L4997–5005) and the manual path threads it (L9512). No pens in opts when there is no shootout, so a regular FT renders exactly as before. (Stale-det caveat: on the postponed-late ESPN-override path the det may pre-date the shootout — then pens is null and the FT renders as before, never a guessed winner.)
+            const pens = fmShootout(det); // 2026-11-29 (pre-flight MEDIUM-1): a shootout-decided tie (Vélez–Independiente 1–1, pens 1–3) posted as "ended in a draw" because this branch never passed opts.pens, while toArabic CAN render it (L4997–5005) and the manual path threads it (L9512). No pens in opts when there is no shootout, so a regular FT renders exactly as before. (Stale-det caveat: on the unknown ESPN-override path the det may pre-date the shootout — then pens is null and the FT renders as before, never a guessed winner.)
             let ar = toArabic(raw, "mustcover", { isFinal, isPlayoff, ...(pens ? { pens } : {}) });
             const fcard = CARD; // 2026-11-24 (sports audit, JSK–MCA FT card): capture with the caption — postedGoalMinutes and the 45 s retry below await, and the missed-goal sweep above already replaced the module-level CARD once, so capture the FT card now before any further await can swap it.
             if (ar) {
@@ -11020,7 +11501,7 @@ async function mustCoverTick(env, dry = false, token = null) { // 2026-11-28 (ti
               if (postedMins) { try { postedMins = await goalMinRecheck(env, rec.fmId, postedMins, sc0); } catch {} } // 2026-11-29 (audit Pass A, E1/E5): arbitration-proven ±1 corrections, in-memory, before the FT renders the posted minutes.
               let fb = fmScorersFrom(det, sc0, postedMins);
               if (!fb && !dry && !feedFt) { // 2026-11-16 (Momo: Germany-Netherlands FT posted twice — the must-cover copy had NO scorers because FotMob's Goal events had not all landed yet) — one retry after 45 s (re-fetch matchDetails), then the ESPN fallback, same as the feed path. 2026-11-23: skipped when the feed FT is already out (no FT post to build scorers for). 2026-11-27 (sports audit E4, secondary): when >=3 FTs are queued this tick (mcSkipRetrySleep) the 45 s sleep is skipped — straight to the ESPN fallback.
-                if (!mcSkipRetrySleep) { try { await renewLeaseOrThrow(env, "tick:lock", token); } catch (e) { if (e && e.code === LEASE_LOST) return out; throw e; } try { await new Promise((res) => setTimeout(res, 45000)); const det2 = await fmDetails(env, rec.fmId, true); /* fresh=true: the 45s retry must re-fetch live, not return the cached stale det */ if (det2) fb = fmScorersFrom(det2, sc0, postedMins); } catch {} }
+                if (!mcSkipRetrySleep && !(env.__tickAdmitMs && Date.now() > env.__tickAdmitMs)) { /* 2026-11-29 (Auxerre fix, trio D2): the 45 s scorer-retry sleep is skipped past the admit cutoff — straight to the ESPN fallback, like the >=3-FT cap */ try { await renewLeaseOrThrow(env, "tick:lock", token); } catch (e) { if (e && e.code === LEASE_LOST) return out; throw e; } try { await new Promise((res) => setTimeout(res, 45000)); const det2 = await fmDetails(env, rec.fmId, true); /* fresh=true: the 45s retry must re-fetch live, not return the cached stale det */ if (det2) fb = fmScorersFrom(det2, sc0, postedMins); } catch {} }
                 if (!fb) { try { fb = await espnScorersFallback(env, sc0, postedMins); } catch {} }
               }
               if (fb) {
@@ -11032,7 +11513,7 @@ async function mustCoverTick(env, dry = false, token = null) { // 2026-11-28 (ti
                 if (!dry) { try { await env.STATE.put(key, "1", { expirationTtl: 86400 }); } catch {} }
                 out.push({ fmId: rec.fmId, home, away, kind: "ft", skip: "feed-ft" });
               } else {
-                const posted = await mcPublish(env, ar, "ft", top, ev, `mcft:${rec.fmId}`, dry, fcard, hs + "-" + as); // F-WAVE chunk05 P1-8: explicit header score for the record
+                const posted = await mcPublish(env, ar, "ft", top, ev, `mcft:${rec.fmId}`, dry, fcard, hs + "-" + as, token); // F-WAVE chunk05 P1-8: explicit header score for the record
                 out.push({ fmId: rec.fmId, home, away, kind: "ft", posted: !!posted, ...(posted ? {} : { skip: "publish" }) });
               }
             } else { const gReason = koGatePass({ home, away, lgName: lgEn, isPlayoff }, lgEn, isFinal) || "gated"; await ftSkippedMark(env, dry, gReason, rec.fmId, home, away, lgEn); out.push({ fmId: rec.fmId, home, away, kind: "ft", skip: gReason }); } // 2026-11-24 (radical fix): the specific gate reason, not the bare word "gated". P1-7: the ft_skipped_<reason> marker is the audit's first net for this deliberately-ungated FT.
@@ -11076,6 +11557,36 @@ async function mustCoverTick(env, dry = false, token = null) { // 2026-11-28 (ti
           const [h, a] = mcGoalScore(g, evs, i); // score FROZEN at this goal minute (pre-goal scores + 1 on the credited side)
           // 2026-11-29 (audit Pass A, E1/E5): minute arbitration BEFORE the caption is built — ESPN's press minute beats FotMob's when they disagree by exactly 1' (Gomes 27'->26'). The corrected minute rides the caption AND the mcPublish minute key; the goal is still identified by its score key, so the correction can never duplicate it. why=not_listed + goal <3 min old by the FotMob clock HOLDS (same rule as the feed path) — ESPN may not have listed it yet; a blind clock never holds.
           { const px = await espnPressMinuteX(env, { home, away, hs: h, as: a, league: lgEn }, min, credited); try { await guardLog(env, "press_min", `fm${rec.fmId} ${home} ${h}-${a} claimed=${min} espn=${px.min || "-"} why=${px.why || "?"}`, ["mustcover", credited]); } catch {} if (px.min) { min = px.min; gMin = goalMin(min); } else if (px.why === "not_listed" && !isNaN(curMin) && !isNaN(gMin) && curMin - gMin >= 0 && curMin - gMin < 3) { try { await guardLog(env, "mc_hold_goal", `GOAL! ${min}' — ${player} scores for ${credited}. ${home} ${h}–${a} ${away}. ${lgEn}`, ["mustcover", "fm" + rec.fmId, "press-pending"]); } catch {} mcHtPendingGoal = true; out.push({ fmId: rec.fmId, home, away, kind: "goal", idx: i, min, player, skip: "press-pending" }); continue; } }
+          // 2026-11-29 (Deportivo T7, Fable): the live HEADER score vs
+          // this goal's post-goal score — same rule as verifyGoalDecide
+          // (the feed path): a header behind the claim after a 2-minute
+          // grace is a glitch hold (score_mismatch, re-check N=3), not a
+          // post. The header and the events are one FotMob payload; a
+          // header AHEAD of the claim never holds (the feed missed an
+          // earlier goal — the goal itself is real). The counter write
+          // and the drop's marker claim are !dry-gated (dry mode never
+          // spends durable state — the Auxerre test-3 pattern); the hold
+          // decision itself fires in dry too, so it is assertable.
+          {
+            const ht7 = det?.header?.teams || [];
+            const hh7 = ht7.length === 2 ? +ht7[0].score : NaN, ha7 = ht7.length === 2 ? +ht7[1].score : NaN;
+            if (!Number.isNaN(hh7) && !Number.isNaN(ha7) && (hh7 + ha7) < (h + a) && !isNaN(curMin) && !isNaN(gMin) && curMin >= gMin + 2) {
+              const scmmK = "scmm:" + rec.fmId + ":" + h + "-" + a;
+              let scmmN = 0;
+              try { scmmN = parseInt((await env.STATE.get(scmmK)) || "0", 10) || 0; } catch {}
+              if (scmmN >= 3) {
+                if (!dry) { try { if (env.STATE.putBatched) await env.STATE.putBatched(key, "1", { expirationTtl: 86400 }); else await env.STATE.put(key, "1", { expirationTtl: 86400 }); } catch {} }
+                try { await guardLog(env, "score_mismatch_drop", `${home} ${h}–${a} ${away} — goal ${min}' by ${player} held 3x on live-score mismatch (header ${hh7}-${ha7}), dropped as glitch`, ["mustcover", "fm" + rec.fmId]); } catch {}
+                out.push({ fmId: rec.fmId, home, away, kind: "goal", idx: i, min, player, skip: "score-mismatch-drop" });
+                continue;
+              }
+              if (!dry) { try { await env.STATE.put(scmmK, String(scmmN + 1), { expirationTtl: 3600 }); } catch {} }
+              try { await guardLog(env, "score_mismatch", `${home} ${h}–${a} ${away} — goal ${min}' by ${player} held, live header ${hh7}-${ha7} does not reflect it (re-check ${scmmN + 1}/3)`, ["mustcover", "fm" + rec.fmId]); } catch {}
+              mcHtPendingGoal = true;
+              out.push({ fmId: rec.fmId, home, away, kind: "goal", idx: i, min, player, skip: "score_mismatch" });
+              continue;
+            }
+          }
           const ghs = String(h), gas = String(a);
           let raw;
           if (og) raw = `${player} ${min}' \u2014 Own goal, for ${credited}. ${home} ${ghs}\u2013${gas} ${away}. ${lgEn}`;
@@ -11145,7 +11656,7 @@ async function mustCoverTick(env, dry = false, token = null) { // 2026-11-28 (ti
             else if (v.v === "unknown") await guardLog(env, "af_unknown", ar, ["mustcover", v.why]);
             else await guardLog(env, "af_confirmed", ar, ["mustcover", v.why]);
           }
-          const posted = await mcPublish(env, ar, "goal", top, ev, key, dry, gcard, h + "-" + a, min); // 2026-11-27 (P1-18): + the goal minute for the canonical key (E1's score arg already here) // 2026-11-27 (sports audit E1): the frozen post-goal score, so a 1'-apart brace never collides on the scorer keys
+          const posted = await mcPublish(env, ar, "goal", top, ev, key, dry, gcard, h + "-" + a, min, token); // 2026-11-27 (P1-18): + the goal minute for the canonical key (E1's score arg already here) // 2026-11-27 (sports audit E1): the frozen post-goal score, so a 1'-apart brace never collides on the scorer keys
           if (!posted && !dry) mcHtPendingGoal = true; // 2026-11-29 (Pass A regressions): the goal did not post this tick and was not proven posted by another path — the HT holds for it (fail-closed; the keys-cover check releases first when another path did post it). Dry mode excluded: there every mcPublish returns false by design, which would hold every rehearsed HT.
           if (posted && !isNaN(curMin) && !isNaN(gMin) && curMin - gMin > GOAL_LATE_SLA_MIN) await guardLog(env, "goal_late_post", ar, ["mustcover", "min=" + min, "clock=" + curMin, "late_min=" + (curMin - gMin)]);
           out.push({ fmId: rec.fmId, home, away, kind: "goal", idx: i, min, player, posted: !!posted, ...(posted ? {} : { skip: "publish" }), ...(posted && !isNaN(curMin) && !isNaN(gMin) && curMin - gMin > GOAL_LATE_SLA_MIN ? { late: true, lateMin: curMin - gMin } : {}) });
@@ -11191,14 +11702,14 @@ async function mustCoverTick(env, dry = false, token = null) { // 2026-11-28 (ti
               if (postedMins) { try { postedMins = await goalMinRecheck(env, rec.fmId, postedMins, sc0); } catch {} } // 2026-11-29 (audit Pass A, E1/E5): arbitration-proven ±1 corrections, in-memory, before the HT renders the posted minutes.
               let fb = fmScorersFrom(det, sc0, postedMins);
               if (!fb && !dry) { // same 45 s retry as the FT branch: a very late first-half goal may not have landed yet. 2026-11-27 (sports audit E4, secondary): skipped when >=3 FTs are queued this tick (mcSkipRetrySleep) — straight to the ESPN fallback.
-                if (!mcSkipRetrySleep) { try { await renewLeaseOrThrow(env, "tick:lock", token); } catch (e) { if (e && e.code === LEASE_LOST) return out; throw e; } try { await new Promise((res) => setTimeout(res, 45000)); const det2 = await fmDetails(env, rec.fmId, true); /* fresh=true: the 45s retry must re-fetch live, not return the cached stale det */ if (det2) fb = fmScorersFrom(det2, sc0, postedMins); } catch {} }
+                if (!mcSkipRetrySleep && !(env.__tickAdmitMs && Date.now() > env.__tickAdmitMs)) { /* 2026-11-29 (Auxerre fix, trio D2): the 45 s scorer-retry sleep is skipped past the admit cutoff — straight to the ESPN fallback, like the >=3-FT cap */ try { await renewLeaseOrThrow(env, "tick:lock", token); } catch (e) { if (e && e.code === LEASE_LOST) return out; throw e; } try { await new Promise((res) => setTimeout(res, 45000)); const det2 = await fmDetails(env, rec.fmId, true); /* fresh=true: the 45s retry must re-fetch live, not return the cached stale det */ if (det2) fb = fmScorersFrom(det2, sc0, postedMins); } catch {} }
                 if (!fb) { try { fb = await espnScorersFallback(env, sc0, postedMins); } catch {} }
               }
               if (fb) {
                 ar = ar.includes("\n\n🏆") ? ar.replace("\n\n🏆", fb.blk + "\n\n🏆") : ar.replace("\n\n#[[", fb.blk + "\n\n#[[");
                 if (hcard) { hcard.hsc = fb.home.join("\n"); hcard.asc = fb.away.join("\n"); }
               }
-              const posted = await mcPublish(env, ar, "ht", top, ev, key, dry, hcard, hs + "-" + as); // F-WAVE chunk05 P1-8: explicit header score for the record
+              const posted = await mcPublish(env, ar, "ht", top, ev, key, dry, hcard, hs + "-" + as, token); // F-WAVE chunk05 P1-8: explicit header score for the record
               out.push({ fmId: rec.fmId, home, away, kind: "ht", posted: !!posted, ...(posted ? {} : { skip: "publish" }) });
             } else out.push({ fmId: rec.fmId, home, away, kind: "ht", skip: koGatePass({ home, away, lgName: lgEn, isPlayoff }, lgEn, isFinal) || "gated" }); // 2026-11-24 (radical fix): the specific gate reason, not the bare word "gated"
           }
@@ -11230,7 +11741,7 @@ async function mustCoverTick(env, dry = false, token = null) { // 2026-11-28 (ti
           const rar = toArabic(rraw, "mustcover", { isFinal, isPlayoff });
           const rcard = CARD;
           if (!rar) { out.push({ fmId: rec.fmId, home, away, kind: "red", idx: i, skip: koGatePass({ home, away, lgName: lgEn, isPlayoff }, lgEn, isFinal) || "gated" }); continue; }
-          const rposted = await mcPublish(env, rar, "red", top, ev, key, dry, rcard, hs + "-" + as); // F-WAVE chunk05 P1-8: explicit header score for the record
+          const rposted = await mcPublish(env, rar, "red", top, ev, key, dry, rcard, hs + "-" + as, token); // F-WAVE chunk05 P1-8: explicit header score for the record
           out.push({ fmId: rec.fmId, home, away, kind: "red", idx: i, min: rmin, player: rplayer, posted: !!rposted, ...(rposted ? {} : { skip: "publish" }) });
         } catch {}
       }
@@ -11330,7 +11841,7 @@ async function mcRetractCheck(env, det, rec, home, away, lgEn, ev, top, isFinal,
       const ccard = CARD;
       if (!ar) continue;
       await guardLog(env, "goal_retracted", ar, ["mustcover", "min=" + minStr, "clock=" + curMin]);
-      const posted = await mcPublish(env, ar, "var", top, ev, corrKey, dry, ccard, hh + "-" + ha); // F-WAVE chunk05 P1-8: explicit header score for the record
+      const posted = await mcPublish(env, ar, "var", top, ev, corrKey, dry, ccard, hh + "-" + ha); // F-WAVE chunk05 P1-8: explicit header score for the record (2026-12-02 rebase: the PR's 11th arg `token` is not in scope here — ReferenceError swallowed by the outer catch, so the correction never posted; restored main's 10-arg call — mcPublish defaults token to null and falls back to env.__tickToken)
       out.push({ fmId: rec.fmId, home, away, kind: "var", correction: true, min: minStr, player: pk, posted: !!posted, ...(posted ? {} : { skip: "publish" }) });
       if (posted) corrected++;
     }
@@ -11340,8 +11851,37 @@ async function mcRetractCheck(env, det, rec, home, away, lgEn, ev, top, isFinal,
 // Publish helper for must-cover posts: resolve + tagify + card + koPublish chain.
 // claimKey is the exactly-once key (mcgoal:<fmId>:<i> or mcft:<fmId>). Returns true
 // when a post went out (or dry-run would post), false otherwise. Never throws.
-async function mcPublish(env, ar, kind, top, ev, claimKey, dry, cardObj, score = "", goalMinStr = "") { // 2026-11-27 (P1-18): + the goal minute for the canonical ev:goal:fm key (E1's score param already here) // cardObj (2026-11-24, sports audit, JSK–MCA FT card): the card captured with the caption by the caller — the module-level CARD is shared across concurrent invocations and can be replaced between toArabic and the publish chain (resolve() awaits inside this function). A caller that does not pass one falls back to CARD. score (2026-11-27, sports audit E1): the optional post-goal scoreline "H-A" for the score-aware scorer keys — goal callers pass it (sweep/live: mcGoalScore), other kinds leave it "" (fail-open). F-WAVE chunk05 P1-8: the score ALSO feeds the posted-fixture record (never parseScore(ar) on the Arabic caption — parseScore is built for the English actor format) — FT/HT/red/var callers now pass the header score explicitly.
+async function mcPublish(env, ar, kind, top, ev, claimKey, dry, cardObj, score = "", goalMinStr = "", token = null) { // 2026-11-27 (P1-18): + the goal minute for the canonical ev:goal:fm key (E1's score param already here) // cardObj (2026-11-24, sports audit, JSK–MCA FT card): the card captured with the caption by the caller — the module-level CARD is shared across concurrent invocations and can be replaced between toArabic and the publish chain (resolve() awaits inside this function). A caller that does not pass one falls back to CARD. score (2026-11-27, sports audit E1): the optional post-goal scoreline "H-A" for the score-aware scorer keys — goal callers pass it (sweep/live: mcGoalScore), other kinds leave it "" (fail-open). F-WAVE chunk05 P1-8: the score ALSO feeds the posted-fixture record (never parseScore(ar) on the Arabic caption — parseScore is built for the English actor format) — FT/HT/red/var callers now pass the header score explicitly. token (2026-11-29, Auxerre fix): optional tick token for the stale-owner commit check (mustCoverTick/manualFtTick pass scheduled()'s token; null = no-op). // 2026-11-27 (P1-18): + the goal minute for the canonical ev:goal:fm key (E1's score param already here) // cardObj (2026-11-24, sports audit, JSK–MCA FT card): the card captured with the caption by the caller — the module-level CARD is shared across concurrent invocations and can be replaced between toArabic and the publish chain (resolve() awaits inside this function). A caller that does not pass one falls back to CARD. score (2026-11-27, sports audit E1): the optional post-goal scoreline "H-A" for the score-aware scorer keys — goal callers pass it (sweep/live: mcGoalScore), other kinds leave it "" (fail-open). F-WAVE chunk05 P1-8: the score ALSO feeds the posted-fixture record (never parseScore(ar) on the Arabic caption — parseScore is built for the English actor format) — FT/HT/red/var callers now pass the header score explicitly.
+  if (token == null) token = env.__tickToken || null; // 2026-11-29 (Auxerre Q6): the tick token rides on env (set by scheduled() when it claims the lock) — a caller that passes no token still gets the stale-owner commit check. The chain calls manualFtTick(env) and manualFtTick's mcPublish call is pinned to 10 args (v99), so the token cannot be threaded explicitly on those paths.
   if (!dry && env.ENABLED === "false") return false; // 2026-11-27 (N-P1-14): master switch — mustCover/manual never publish while off. Only an EXPLICIT "false" disables (same contract as koPublish/kickoffTick/run__0: unset = allowed, as test-audit-2026-11-24 pins). False keeps the entry for retry (same as any publish failure); the gate sits before any claim, so nothing blocks the retry.
+  // 2026-11-29 (Auxerre KO-order fix, trio Q6): ordering invariant — an
+  // in-match post (goal/red/ht/ft) publishes only when the fixture's KO is
+  // sealed (koSealSource — the one choke point, shared with the feed and
+  // mustCover gates, memoised per (fmId,day) on env.__koSealMemo inside it);
+  // otherwise the event holds for the next tick (return false keeps the entry
+  // for retry — same as any publish failure). Kinds gated: goal/red/ht/ft
+  // only (the trio's list; var is not gated). Fail open when the fixture has
+  // no FotMob id (manual/Amputee entries) — there is no KO card to wait for.
+  // The mustCover per-record gate above already enforces this for mustCover
+  // records (its release is memoised as "released", so this layer passes the
+  // same record); this is the second layer for the manual path (which bypasses
+  // mustCoverTick — manualFtTick sets env.__manualFt, the live form of the
+  // trio's ctx.manualFt) and for any other mcPublish caller.
+  if (!dry && (kind === "goal" || kind === "red" || kind === "ht" || kind === "ft")) {
+    const sealFmId = ev && ev.fmId ? String(ev.fmId) : (ev && typeof ev.id === "string" && ev.id.startsWith("fm") ? ev.id.slice(2) : null);
+    const sealDay = (ev && ev.day) || (ev && ev.koDay) || "";
+    if (sealFmId && /^\d{8}$/.test(sealDay)) {
+      const sealScore = kind === "goal" && score ? String(score).split("-") : null;
+      const sealSrc = await koSealSource(env, { fmId: sealFmId, day: sealDay, home: ev.home, away: ev.away, hs: sealScore ? sealScore[0] : undefined, as: sealScore ? sealScore[1] : undefined }, null, { manualFt: !!env.__manualFt });
+      if (!sealSrc) { try { await guardLog(env, "ko_order_hold", `${ev.home || ""} vs ${ev.away || ""} :: ${kind} held, KO not sealed yet (no KO card)`, ["mustcover", "fm" + sealFmId]); } catch {} return false; }
+      if (sealSrc !== "ko_posted" && sealSrc !== "released") { try { await guardLog(env, "ko_seal_source", `${ev.home || ""} vs ${ev.away || ""} :: ${kind} sealed via ${sealSrc}`, ["mustcover", "fm" + sealFmId]); } catch {} }
+    }
+  }
+  // 2026-11-29 (Auxerre fix, trio D2): stale-owner-loses-commit-authority —
+  // a tick that lost its lease must not publish. Null token (tests, dry,
+  // manual entries without a tick) = no-op. Returns false (entry kept for
+  // retry) on loss, like any publish failure.
+  if (!dry && token && !(await tickCommitOk(env, token))) { try { await guardLog(env, "tick_lease_lost_commit", `${ev && ev.home || ""} vs ${ev && ev.away || ""} :: ${kind} not published, tick lease lost`, ["mustcover"]); } catch {} return false; }
   try { ar = tagify(await resolve(ar, env)); } catch { return false; }
   if (isBanned(ar)) return false;
   const card = cardObj || CARD;
@@ -14387,6 +14927,12 @@ async function srcSportsTick(env, o = {}) {
   const now = (o && o.now) || Date.now();
   const m = new Date(now).getUTCMinutes();
   if (!o.force && m % 5 !== 0) return { skipped: true, reason: "off_minute", minute: m };
+  // 2026-11-29 (Auxerre KO-order fix, trio 3/3): srcSportsTick is fetch-heavy
+  // and non-critical — it runs only while the budget reserve (SUB_NONCRITICAL_STOP)
+  // and the tick admit cutoff (80% of the 42 s deadline) allow it. Live-match
+  // core (kickoffTick/mustCoverTick/manualFtTick/nbaGameTick) is never gated.
+  if (!subBudgetOk(false, env)) { try { await guardLog(env, "tick_budget_reserve", "srcSportsTick skipped, subrequest budget reserved for match-critical work (" + subCount(env) + "/" + SUB_LIM + ")", ["tick"]); } catch {} return { skipped: true, reason: "budget_reserve", minute: m }; } // (rebase 2026-12-02: env passed — the counter is per-env runCtx, not the module global the PR used)
+  if (env.__tickAdmitMs && now > env.__tickAdmitMs) { try { await guardLog(env, "tick_deadline", "srcSportsTick skipped, past the admit cutoff", ["tick"]); } catch {} return { skipped: true, reason: "deadline", minute: m }; }
   const out = { skipped: false, minute: m };
   const steps = [["handball", handballTick], ["tennis", tennisTick], ["boxing", boxingTick], ["ufc", ufcTick], ["f1", f1Tick]];
   for (const [name, fn] of steps) {
@@ -14412,7 +14958,7 @@ async function feedSplitStart(env) { // 2026-11-28 (cards radical fix #6): the S
   const call = feedCallSelf(env, "/?job=feed", FEED_SPLIT_TIMEOUT_MS);
   return { mode: "split", call, t0 };
 }
-async function feedSplitFinish(env, started) { // awaits the call feedSplitStart issued (or runs the deferred inline path). Returns "split" | "skipped" | "inline-nouserlf" (+ "-err" when the inline run itself throws).
+async function feedSplitFinish(env, started) { // awaits the call feedSplitStart issued (or runs the deferred inline path). Returns "split" | "split-recovered" | "skipped" | "inline-nouserlf" (+ "-err" when the inline run itself throws).
   if (!started) return "skipped";
   if (started.mode === "inline-nouserlf") { // no transport at all — fail closed to inline (never fetch another copy's feed)
     try { await run(env, false); } catch (e) { await guardLog(env, "feed_inline_err", String(e && e.message || e).slice(0, 120), []); return "inline-nouserlf-err"; }
@@ -14421,15 +14967,25 @@ async function feedSplitFinish(env, started) { // awaits the call feedSplitStart
     return "inline-nouserlf";
   }
   const t0 = started.t0 || Date.now();
-  try {
-    const { res: r, via } = await started.call;
+  const runCall = async (call) => {
+    const { res: r, via } = await call;
     const j = await r.json().catch(() => null);
     if (r.ok && j && j.ok === true) { await guardLog(env, "feed_split_ok", "feed ran in its own invocation", ["via=" + via, "posted=" + j.posted, "ms=" + (j.ms != null ? j.ms : (Date.now() - t0))]); return "split"; }
     throw new Error("feed job http " + r.status + " ok=" + (j && j.ok));
+  };
+  try {
+    return await runCall(started.call);
   } catch (e) {
-    await guardLog(env, "feed_split_fail", String(e && e.message || e).slice(0, 120) + " :: subreq_used=" + subCount(env) + "/" + SUB_LIM, ["skipping this tick — no inline fallback"]);
-    await guardLog(env, "feed_split_skip", "feed skipped this tick — split failed, HWM held, next tick retries the split", ["ms=" + (Date.now() - t0)]);
-    return "skipped";
+    await guardLog(env, "feed_split_fail", String(e && e.message || e).slice(0, 120) + " :: subreq_used=" + subCount(env) + "/" + SUB_LIM, ["retrying the split call once"]);
+    try {
+      const retry = feedCallSelf(env, "/?job=feed", FEED_SPLIT_TIMEOUT_MS);
+      const out = await runCall(retry);
+      try { await guardLog(env, "feed_watchdog_recover", "feed split recovered on retry after " + Math.round((Date.now() - t0) / 1000) + "s", []); } catch {}
+      return out === "split" ? "split-recovered" : out;
+    } catch (e2) {
+      await guardLog(env, "feed_split_skip", "feed skipped this tick — split failed twice, HWM held, next tick retries the split", ["ms=" + (Date.now() - t0)]);
+      return "skipped";
+    }
   }
 }
 async function feedSplitTick(env) { // scheduled-side: run the feed in its own invocation; NEVER inline on a split failure (2026-11-25 subrequest-budget fix). A stale lastrun still ATTEMPTS the split (the callee may be healthy even though it has not completed recently); on any split failure the tick is SKIPPED — the feed HWM does not advance, events are picked up later inside the 30-min MAX_AGE window (cup KOs: 90 min, FEED_KO_MAX_AGE_MS — P1-16), and mustCover (FotMob-first) still posts goals/FTs in the meantime. The inline run inside the loaded scheduled invocation is the proven budget bomb (2026-11-25 05:53Z: feed_inline_err "Too many subrequests"; 2026-11-24 23:06Z, same). The only inline path left is no-transport (no FEED_SELF binding and no SELF_URL): there the inline run IS the feed. Thin wrapper over feedSplitStart + feedSplitFinish (the split call is issued first only when scheduled() drives them apart). Returns "split" | "skipped" | "inline-nouserlf" (+ "-err" when the inline run itself throws).
@@ -14465,6 +15021,7 @@ const GOALBOT = {
     // 2026-11-20 (duplicate Ronaldo goal): serialize the per-minute tick — a slow tick (>60 s) overlaps the next cron invocation and both process the same events (the HT dup_event + the orphaned Galeno pub: claim both point at concurrency). The loser logs tick_overlap and skips the per-minute chain only (the time-gated jobs above already returned; foEvaluate above still runs). Lock TTL 600 s covers the real worst case (mustCoverTick alone can sleep 6 x 45 s = 270 s on a multi-FT night, plus the feed self-fetch up to 100 s). 2026-11-28 (LAG research): the 6 x 45 s figure is stale — E4's mcSkipRetrySleep skips the 45 s sleeps when >=3 FTs are queued in a day, so a multi-FT night no longer sleeps 270 s; the residual worst case is <3 FTs/day (<=2 FT sleeps) plus simultaneous HTs with missing scorers. The 600 s TTL still bounds the skip window if a tick dies mid-chain and stays well under the 15-min cron limit, and the lock is released when the chain finishes. 2026-11-27 (P1-14): the release is token-based — the lock value is a random owner id, and unclaimIf deletes it only if it still matches, so a slow chain finishing late can never release its successor's lock. Fail-open: claimOnce returns true when the DO+KV are both down, so the tick proceeds (publishing never stops on a lock outage). Skipped ticks lose nothing: the feed HWM does not advance on them, so events are picked up later inside the 30-min MAX_AGE window. 2026-11-28 (tick_overlap PR 1): TTL 600 s -> 90 s + token-checked renewLease — a dead holder now strands at most ~1 tick instead of 10; the 90 s lease + renewals bound the skip window to ~1 tick. 2026-11-28 (tick TTL renewal-gap fix, branch (b)): renewals before every step that sleeps or fetches — (a) in kickoffTick, (2) after kickoffTick, (4) after mustCoverTick, (5) before feedSplitFinish with a 120 s lease, plus one before each 45 s sleep inside mustCoverTick; the old renewal (b) is a token check only after storyDrain.
     let tickLock = true, tickToken = null;
     try { tickToken = "tick-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 10); tickLock = await claimOnce(env, "tick:lock", 90, tickToken); if (!tickLock) tickToken = null; } catch { tickLock = true; tickToken = null; }
+    env.__tickToken = tickToken; // 2026-11-29 (Auxerre Q6): the tick token rides on env so manualFtTick falls back to it — the chain calls manualFtTick(env), the pristine call shape the tick-ttl-renewal + v98 source pins match, while D2 token threading (stale-owner commit check) is preserved. Null when the lock was not claimed (no token context, same as before).
     if (!tickLock) { // 2026-11-28 (PR 4 tick watchdog): the tick_overlap line is KEPT (existing consumers depend on it); the held/outage lines + skip counter land before the kvFlush below. Consecutive-holder tracking is durable across isolates via tick:lock:last_skip_holder (300 s TTL).
       await guardLog(env, "tick_overlap", "per-minute tick skipped — previous tick still running", [c || "cron"]).catch(() => null);
       const tickDay = new Date().toISOString().slice(0, 10);
@@ -14480,7 +15037,7 @@ const GOALBOT = {
       } catch {}
       await kvFlush(env).catch(() => null);
     } // GUARD-LOG RESTORE (2026-11-24): the overlap line has no chain to ride on — flush it inline now (handler is still running).
-    else { const feedStarted = await feedSplitStart(env).catch(() => null); const tickStartMs = Date.now(); const tickDay = new Date().toISOString().slice(0, 10); kcIncr(env, "tick:cnt:" + tickDay + ":start").catch(() => null); const chain = kickoffTick(env, false, tickToken).catch(() => null).then(async (ko) => { await logTickSkips(env, "ko", ko); await renewLeaseOrThrow(env, "tick:lock", tickToken); await lineupKoWatch(env).catch(() => null); return mustCoverTick(env, false, tickToken).catch(() => null); }).then(async (mc) => { await logTickSkips(env, "mc", mc); await renewLeaseOrThrow(env, "tick:lock", tickToken); return manualFtTick(env).catch(() => null); }).then(() => nbaGameTick(env).catch(() => null)).then(() => srcSportsTick(env).catch(() => null)).then(() => renewLeaseOrThrow(env, "tick:lock", tickToken, 120)).then(() => feedSplitFinish(env, feedStarted).catch(() => null)).then(() => storyDrain(env)).catch(() => null).then(async () => { if (tickToken) { try { const cur = await tickLockRead(env); if (cur !== null && String(cur) !== String(tickToken)) { try { await guardLog(env, "lease_lost", "tick:lock :: token check after storyDrain — stored token no longer matches (lease lost)", []); } catch {} } } catch {} } }).finally(async () => { if (!tickToken) return; let released = false; try { released = await unclaimIf(env, "tick:lock", tickToken); } catch {} try { await guardLog(env, "tick_release", `token=${tickToken} released=${released}`, []); } catch {} }); ctx.waitUntil(chain); await chain.catch(() => null); await guardLog(env, "tick_summary", "subreq_used=" + subCount(env) + "/45 ms=" + (Date.now() - tickStartMs), ["tick"]).catch(() => null); try { await guardLog(env, "tick_ok", `token=${tickToken} durationMs=${Date.now() - tickStartMs} subreqUsed=${subCount(env)}`, []); } catch {} kcIncr(env, "tick:cnt:" + tickDay + ":done").catch(() => null); await kvFlush(env).catch(() => null); } // 2026-11-24 (rebase onto main 0e960f51, PR #19 NBA): nbaGameTick step kept in the chain (after manualFtTick, before feedSplitFinish). 2026-11-28 (tick TTL renewal-gap fix, branch (b)): renewal points — (2) after kickoffTick before lineupKoWatch, (4) after mustCoverTick before manualFtTick, (5) before feedSplitFinish with a 120 s lease — all via renewLeaseOrThrow (abort on confirmed loss only; store down fails open). The old renewal (b) is replaced by a token check after storyDrain (tickLockRead vs the token, log lease_lost on mismatch, no renewal). Release stays in .finally() alongside unclaimIf. Max renewals/tick: 4 chain-level points ((a) in kickoffTick + (2) + (4) + (5)) + one per 45 s sleep inside mustCoverTick. 2026-11-28 (cards radical fix #6): the feed split call is issued FIRST (feedSplitStart, before kickoffTick) while the subrequest budget is empty, and awaited at the chain end (feedSplitFinish) — the 16:15:42Z feed_split_fail fired because the call was issued last, after the chain had burned the budget. 2026-11-28 (PR 4 tick watchdog): the .finally() now records tick_release (unclaimIf's boolean — the msg-1 separating evidence) and the tick records tick_ok {token, durationMs, subreqUsed} — today no success record exists, so there is no denominator for the skip rate; tick:cnt:<date>:start/:done (kcIncr, 2-day TTL) make the rate measurable — skip rate = skip / start, a dead tick leaves start with no matching done. The finally still never throws, and its guardLog is flushed by the outer kvFlush below. GUARD-LOG RESTORE (2026-11-24): await the chain inline (cron limit is 15 min; the chain already runs within it) and flush inline after it, so the parent's lines (feed_split_ok, late_goal_recovery, goal_retracted, tick skips) are durable before the tick ends. ctx.waitUntil(chain) is kept so the runtime still tracks the work if the handler is somehow cut short. 2026-11-17 v78: reliable paths FIRST (ESPN kickoff detector + must-cover safety net) — the Bluesky feed is the flaky one; if it stalls, the KOs/FTs must still post. Dedupe is order-independent (shared keys), so reordering cannot duplicate; 2026-11-22 Stage 2 (structural fix): the feed step is feedSplitTick — the feed loop runs in its own invocation via the FEED_SELF binding (fresh 50-fetch budget). 2026-11-25 (subrequest-budget fix): a split failure SKIPS the feed this tick — no inline fallback (the inline run inside the loaded scheduled invocation is the proven budget bomb); the HWM does not advance, so the next tick retries inside the 30-min window and mustCover still posts goals/FTs meanwhile. 2026-11-24 (Botafogo radical fix): the tick return values are NO LONGER discarded — their skip reasons are guard-logged (logTickSkips), and the lineup-without-KO detector (lineupKoWatch) runs right after kickoffTick.
+    else { const feedStarted = await feedSplitStart(env).catch(() => null); const tickStartMs = Date.now(); env.__tickDeadlineMs = tickStartMs + 42000; env.__tickAdmitMs = tickStartMs + 33600; /* 2026-11-29 (Auxerre fix, trio D2): wall-clock deadline — 70% of the 60 s interval; non-critical work stops admitting at 80% of the deadline (33.6 s). srcSportsTick/storyDrain + the mustCover 45 s sleeps read these. */ const tickDay = new Date().toISOString().slice(0, 10); kcIncr(env, "tick:cnt:" + tickDay + ":start").catch(() => null); const chain = kickoffTick(env, false, tickToken).catch(() => null).then(async (ko) => { await logTickSkips(env, "ko", ko); await renewLeaseOrThrow(env, "tick:lock", tickToken); await lineupKoWatch(env).catch(() => null); return mustCoverTick(env, false, tickToken).catch(() => null); }).then(async (mc) => { await logTickSkips(env, "mc", mc); await renewLeaseOrThrow(env, "tick:lock", tickToken); return manualFtTick(env).catch(() => null); }).then(() => nbaGameTick(env).catch(() => null)).then(() => srcSportsTick(env).catch(() => null)).then(() => renewLeaseOrThrow(env, "tick:lock", tickToken, 120)).then(() => feedSplitFinish(env, feedStarted).catch(() => null)).then(() => storyDrain(env)).catch(() => null).then(async () => { if (tickToken) { try { const cur = await tickLockRead(env); if (cur !== null && String(cur) !== String(tickToken)) { try { await guardLog(env, "lease_lost", "tick:lock :: token check after storyDrain — stored token no longer matches (lease lost)", []); } catch {} } } catch {} } }).finally(async () => { if (!tickToken) return; let released = false; try { released = await unclaimIf(env, "tick:lock", tickToken); } catch {} try { await guardLog(env, "tick_release", `token=${tickToken} released=${released}`, []); } catch {} }); ctx.waitUntil(chain); await chain.catch(() => null); await guardLog(env, "tick_summary", "subreq_used=" + subCount(env) + "/45 ms=" + (Date.now() - tickStartMs), ["tick"]).catch(() => null); try { await guardLog(env, "tick_ok", `token=${tickToken} durationMs=${Date.now() - tickStartMs} subreqUsed=${subCount(env)}`, []); } catch {} kcIncr(env, "tick:cnt:" + tickDay + ":done").catch(() => null); await kvFlush(env).catch(() => null); } // 2026-11-24 (rebase onto main 0e960f51, PR #19 NBA): nbaGameTick step kept in the chain (after manualFtTick, before feedSplitFinish). 2026-11-28 (tick TTL renewal-gap fix, branch (b)): renewal points — (2) after kickoffTick before lineupKoWatch, (4) after mustCoverTick before manualFtTick, (5) before feedSplitFinish with a 120 s lease — all via renewLeaseOrThrow (abort on confirmed loss only; store down fails open). The old renewal (b) is replaced by a token check after storyDrain (tickLockRead vs the token, log lease_lost on mismatch, no renewal). Release stays in .finally() alongside unclaimIf. Max renewals/tick: 4 chain-level points ((a) in kickoffTick + (2) + (4) + (5)) + one per 45 s sleep inside mustCoverTick. 2026-11-28 (cards radical fix #6): the feed split call is issued FIRST (feedSplitStart, before kickoffTick) while the subrequest budget is empty, and awaited at the chain end (feedSplitFinish) — the 16:15:42Z feed_split_fail fired because the call was issued last, after the chain had burned the budget. 2026-11-28 (PR 4 tick watchdog): the .finally() now records tick_release (unclaimIf's boolean — the msg-1 separating evidence) and the tick records tick_ok {token, durationMs, subreqUsed} — today no success record exists, so there is no denominator for the skip rate; tick:cnt:<date>:start/:done (kcIncr, 2-day TTL) make the rate measurable — skip rate = skip / start, a dead tick leaves start with no matching done. The finally still never throws, and its guardLog is flushed by the outer kvFlush below. GUARD-LOG RESTORE (2026-11-24): await the chain inline (cron limit is 15 min; the chain already runs within it) and flush inline after it, so the parent's lines (feed_split_ok, late_goal_recovery, goal_retracted, tick skips) are durable before the tick ends. ctx.waitUntil(chain) is kept so the runtime still tracks the work if the handler is somehow cut short. 2026-11-17 v78: reliable paths FIRST (ESPN kickoff detector + must-cover safety net) — the Bluesky feed is the flaky one; if it stalls, the KOs/FTs must still post. Dedupe is order-independent (shared keys), so reordering cannot duplicate; 2026-11-22 Stage 2 (structural fix): the feed step is feedSplitTick — the feed loop runs in its own invocation via the FEED_SELF binding (fresh 50-fetch budget). 2026-11-25 (subrequest-budget fix): a split failure SKIPS the feed this tick — no inline fallback (the inline run inside the loaded scheduled invocation is the proven budget bomb); the HWM does not advance, so the next tick retries inside the 30-min window and mustCover still posts goals/FTs meanwhile. 2026-11-24 (Botafogo radical fix): the tick return values are NO LONGER discarded — their skip reasons are guard-logged (logTickSkips), and the lineup-without-KO detector (lineupKoWatch) runs right after kickoffTick.
   },
   async _fetchMain(req, env0) { // GET /?dry=1 to preview without posting
     const env = wrapState(env0); if (env !== env0) env0.STATE = env.STATE; // KV BURN FIX (2026-11-23): share the ONE wrapper with GOALBOT.fetch's finally, so kvFlush flushes THIS invocation's putBatch (guard log + state claims) — never a fresh empty wrapper, and never the raw env (which cost 1 raw KV put per split feed invocation = 48/hour, 1,084/day).
@@ -15217,7 +15774,7 @@ async function fpReport(env) {
 
 export const setReach = (v) => { REACH_ON = !!v; };
 export const setAfViaRelay = (v) => { AF_VIA_RELAY = !!v; }; // test hook for the AF relay flip (2026-11-21) — live flip is the AF_VIA_RELAY const (flipped true 2026-11-23)
-export { tgNorm, tgChoose, tgRetag, tgSplit, tgIndex, tagsValidate, tagsSelftest, tagsLoad, tagsRoute, tagsState, tagsReset, tagsSet, TAGS_SEED, TG_LATIN_ALLOW, kvbReset, DIAG_DROPPED, luHoldLedger, luTally, kvbAllow, KVB_CRIT, KVB_HARD, KVB_SOFT, subReset, subCount, runCtx, runReset, SUB_LIM, MC_BUDGET_RESERVE, mcBudgetLeft, mcBudgetGuard, mcCountedFetch, espnRescueGoals, espnRescueEvent, espnGoalFtRescue, hasBait, reachClean, kvFlush, kvFlushInner, guardFlush, guardLog, foRecord, foEvaluate, kvCacheClear, KV_LIMITS, KV_GW_RESERVE, CAF_LG, CAF_LG_NAMES, CAF_LOGO_KEYS, CAF_OFFICIAL, cafEmbL, cafMarkL, cafLayerId, cxLogoL, xl, xurlBig, csz, CARD_AR_F, CARD_COMP_F, isTopTeam, isTopMatch, isPopTeam, topLine, popular, leagueAr, capUndo, capDayKey, fpPlan, fpMegaFrom, fpFlush, fpNote, fpDaily, fpReport, fpQuiet, fpAlign, fpIsNU, FP, TOP_RE, send2, send2Ok, publishAlbum, albDrain, albQueue, ALB_MAX_TRIES, ALB_RETRY_MS, holdUntil, capAllowed, dayCap, threeClockOk, luKey, goalEvKey, goalEvKeyOld, claimGoalScoreKey, koPostedKey, koClaimKey, koClaimTake, koClaimRelease, koClaimMarkPosted, teamCanon, pruneClaimMem, t2Publish, t2Claim, t2SealOk, pubOff, t2RoundAlbum, scorersCapture, dzHM, asList, crestFor, crestWarm, crestMatch, crestList, crestInitials, crestFotmob, fmBadgeId, FM_BADGE_SEED, FM_BADGE_ALIAS, cardCrests, nmReview, crestLayers, NAT_ISO, sha16, canonJson, claimOnce, claimMany, unclaim, unclaimIf, unclaimAll, tickLockInfo, tickOutage, tickLockRead, TICK_LOCK_TTL_MS, renewLease, renewLeaseOrThrow, LEASE_LOST, TICK_LEASE_TTL, evKey, evClaimTtl, evGoalMinKey, evMinKey, minScorerKey, claimMinKeys, zernioFind, ytRun, ytParseTeams, fixturesRun, scorersRun, onThisDayRun, spHandle, spDecide, spFresh, postStory, storyDrain, ftStar, playerPk, ppLayers, portraitFor, getLastSc, SP, spDO, isBanned, uaeOk, uaeLive, uaeFor, wrapState, kcHandle, kvUsage, KV_ONLY, _setBanUae, run, bufferPost, bufferPost0, zernioPost, woopPost, shapelessPost, hermosoPost, classifyFbErr, pubHealth, cxSetBudget, cxFmCrest, cupsTick, cxCupJob, cxActive, cxGroupTick, cxRoundTick, cxFinalTick, cxFinalPost, cxRoundTies, cxMatchCard, cxMatchLayers, cxStandings, cxCards, cxGroupLayers, cxChain, cxNames, cxWikiBoxes, cxClinched, cxCrestPrep, cxPrep, cxPublish, cxComps, CX_SAUDI, CX_AFRICA, CX_GROUPS, CX_ROUNDS, CX_FINALS, CUPS_WIN, bracketRun, cupDay, cupRun, cupNote, cupSide, roundAr, table2Tick, standingsRun, stRoundGate, stTableSig, stPlayoffStage, stPlayoffKey, stPlayoffParseLeague, stPlayoffData, stZoneKey, t2Form, t2Standings, t2Layers, t2Render, t2Caption, t2EspnDone, t2RoundOver, t2TickSummary, t2Stale, t2StaleUnresolved, T2_COMPS, TEAMS, TEAMS_EXTRA, NM_DROP, teamKey, playerKey, toArabic, HT_RESUME_LINE, resolve, resolveCheap, EMERALD_ON, emeraldCardUrl, VAR_CARD, varCardUrl, emeraldStatsCardUrl, emeraldFixtureCard, emeraldLineupLayers, emeraldLineupsUrl, emeraldEndroundCard, endroundZonesFromNotes, endroundPayload, endroundPayloadFromT2, endroundArNames, endroundForm, endroundCrest, t2LeagueGames, ENDROUND_RENDER_URL, ENDROUND_ZONES, ENDROUND_BASE, cardImageFor, xurlSplit, cardUrl, firstGoodImage, scorersBlock, goalInfo, espnScorersFallback, espnFinalCheck, espnLiveCheck, fotmobScorersByTeams, verifyFeedGoal, verifyEspnGoal, espnPressMinute, espnPressMinuteX, feedGoalMark, verifyGoalDecide, goalScorerRewrite, verifyFtDecide, verifyFeedFt, verifyHtDecide, verifyFeedHt, htGoalGate, htGoalGateMc, verifyRedDecide, verifyPenDecide, verifyVarDecide, verifyFeedRed, verifyFeedPen, verifyFeedVar, redInfo, penInfo, varInfo, fmPlayerMatch, verifyFeedKo, verifyKoDecide, koDropKey, koDropMark, koDroppedFor, fixtureTruthDecide, fixtureTruth, koVerdict, mappingHealth, mappingHealthTick, COVERED_LG_PROBES, postFixtureRecord, phantomAudit, verifyAfGoal, afGoalDecide, afFindFixture, afLeagueForFm, afTeamMatch, afFetch, afFixtures, feedLeagueKey, fmFindMatch, fmClock, goalMin, fmMinStr, fmEventTime, parseScore, fmScorersFrom, fmShootout, tr, pl, teamLookup, playerLookup, guardText, guardImageUrl, translitName, phonOK, resolveNames, goodAr, NON_ARABIC_LETTERS, PLAYERS_AR, isBadScorer, tagify, bigTeam, coachOf, badCoachName, groupedLines, POSRANK, POSGRP_AR, ESPN_POS, koDtLine, espnStatsFor, fmStatsFrom, verifyFtStats, statsCardUrl, statsScorerLayout, fifaRankingFetch, fifaRankingFetchFifa, fifaRankingFetchWiki, fifaIsoDate, fotmobReferee, refereeLine, fmStartedSet, FM_LG, fmMatchLeagues, fmLgKey, fmLiveRecs, fmFinishedRecs, fmDetails, fmDayBundle, fmKoEvent, FM_FT_ONLY, fmBundleFinished, rankingCardUrl, rankingCaption, rankingTick, rankingSeed, uefaPotwParse, uefaPotwFetch, fmTotwSlot, fmTotwPick, fmTotwFromDetails, awardsRound, AWARDS_CURSOR_KEY, AWARDS_BACKFILL_MAX, potwCaption, totwCaption, potwCardUrl, totwCardUrl, awardsTick, AWARDS_AR, fifaRowAr, fifaDateStr, kickoffTick, koDecide, koGatePass, koArgPlayoff, PLAYOFF_KO_MAX_AGE_MS, KO_TRUTH_RESCUE_MS, koHeldKey, logTickSkips, lineupKoWatch, gateDropReason, koCaption, koFetchDay, t2Day, espnEvents, espnIdFor, fotmobDay, fotmobEvents, koKey, koSharedKey, koFmKey, koPublish, fmFindByTeams, fmUnavailableHit, fmIsStaleLive, FM_STALE_LIVE_MS, fmLineupsFrom, fmLineupType, fmLineupTypeEx, xiIndex, sameXi, xiDelta, fmLineupsByTeams, fmUnavailableNames, lineupRun, lineupSkipOf, mustCoverTick, mcPublish, mcGoalKey, mcRedKey, isRedCard, isSecondYellow, postedGoalMinutes, applyPostedMinutes, goalMinRecheck, postedGoalKey, mcRetractCheck, mcGoalIdxAppend, mcGoalKeyParts, mcGoalScore, mcWrite, mcGet, mcDay, truthBlockKeyFm, truthBlockKeyPair, truthBlockWrite, isBlocked, trustGet, trustDec, trustBump, trustReset, TRUTH_BLOCK_TTL, TRUTH_TRUST_START, TRUTH_DROP_STATES, TRUTH_HOLD_STATES, concacafImportantNow, isSauDomestic, sauImportantMatch, isBraDomestic, braImportantMatch, isArgDomestic, argImportantMatch, isEgyDomestic, egyImportantMatch, isNewLeagueCup, isCupFinal, cupFinalRound, isEgyBig, isBraBig, isArgBig, isArgPlayoffRound, isAlgBig7, isSauBig, LG_EN, ESPN_LG, ESPN_FALLBACK_LG, makeAccept, extractFbPostId, bumpOkDay, foPost, manualFtTick, manualRound, AMPUTEE_WC, NBA_AR, NBA_CARD_SUMMARY, NBA_CARD_MATCH, nbaFetchDay, nbaPhase, nbaSummaryTick, nbaGameTick, nbaCardUrl, nbaParseEvent, nbaSummaryCaption, nbaGameCaption, nbaSeriesLine, cleanTeamAr, gemName, cleanAr, wdLabels, lev, LR, feedJob, feedSplitTick, feedSplitStart, feedSplitFinish, feedSelfUrl, feedCallSelf, feedHasTransport, feedWatchdogStale, feedAuthOk, FEED_SPLIT_STALE_MS, FEED_SPLIT_TIMEOUT_MS, d1On, d1ClaimOne, d1ClaimMany, d1MarkGoal, d1MarkClaim, d1Unclaim, d1BlockDelete, d1BlockHas, d1ClaimGet, d1PostedTriples, d1PostedTriplesAll, d1ClaimGetAny, claimHeld, claimHeldFb, d1RoundGet, d1RoundPut, d1RoundPutSafe, d1RoundPosted, d1SnapGet, d1GuardInsert, d1GuardRead, d1GuardReadFm, guardFilterFm, d1Cleanup, d1Reconcile, d1Backfill, d1NoteFallback, d1NoteFallbackMany, d1FbAdd, d1FbAddMany, d1FbList, d1FbLock, d1FbUnlock, d1FbClear, d1FbRemove, d1CancelFallbacks, d1MirrorAdd, d1MirrorList, d1MirrorRemove, d1MirrorReconcile, D1_MIRROR_KEY, guardBufRestore, kcPrune, D1_FB_KEY, guardLogRows, GUARD_LOG_KEEP_ROWS, stNextRoundCheck, stWikiRowsFromText, ftSkippedMark, bannedDropLog, FEED_KO_MAX_AGE_MS, actorStaleCheck, COACH_OVERRIDES, coachOverrideFor, nameFits, skelH, nameOK, bareFirstName, FIRST_N, PLAYERS_TEAM, PLAYERS_AR_VALUES, bareNameOverride, BARE_NAME_OVERRIDES, plc, NM_W, NICK, f_isRepost, tsdbParseKo }
+export { tgNorm, tgChoose, tgRetag, tgSplit, tgIndex, tagsValidate, tagsSelftest, tagsLoad, tagsRoute, tagsState, tagsReset, tagsSet, TAGS_SEED, TG_LATIN_ALLOW, kvbReset, DIAG_DROPPED, luHoldLedger, luTally, kvbAllow, KVB_CRIT, KVB_HARD, KVB_SOFT, subReset, subCount, subBudgetOk, SUB_NONCRITICAL_STOP, runCtx, runReset, SUB_LIM, MC_BUDGET_RESERVE, mcBudgetLeft, mcBudgetGuard, mcCountedFetch, espnRescueGoals, espnRescueEvent, espnGoalFtRescue, hasBait, reachClean, kvFlush, kvFlushInner, guardFlush, guardLog, foRecord, foEvaluate, kvCacheClear, KV_LIMITS, KV_GW_RESERVE, CAF_LG, CAF_LG_NAMES, CAF_LOGO_KEYS, CAF_OFFICIAL, cafEmbL, cafMarkL, cafLayerId, cxLogoL, xl, xurlBig, csz, CARD_AR_F, CARD_COMP_F, isTopTeam, isTopMatch, isPopTeam, topLine, popular, leagueAr, capUndo, capDayKey, fpPlan, fpMegaFrom, fpFlush, fpNote, fpDaily, fpReport, fpQuiet, fpAlign, fpIsNU, FP, TOP_RE, send2, send2Ok, publishAlbum, albDrain, albQueue, ALB_MAX_TRIES, ALB_RETRY_MS, holdUntil, capAllowed, dayCap, threeClockOk, luKey, goalEvKey, goalEvKeyOld, claimGoalScoreKey, koPostedKey, koClaimKey, koClaimTake, koClaimRelease, koClaimMarkPosted, koSealedFor, koSealSource, hasInMatchPost, tickCommitOk, teamCanon, pruneClaimMem, t2Publish, t2Claim, t2SealOk, pubOff, t2RoundAlbum, scorersCapture, dzHM, asList, crestFor, crestWarm, crestMatch, crestList, crestInitials, crestFotmob, fmBadgeId, FM_BADGE_SEED, FM_BADGE_ALIAS, cardCrests, nmReview, crestLayers, NAT_ISO, sha16, canonJson, claimOnce, claimMany, unclaim, unclaimIf, unclaimAll, tickLockInfo, tickOutage, tickLockRead, TICK_LOCK_TTL_MS, renewLease, renewLeaseOrThrow, LEASE_LOST, TICK_LEASE_TTL, evKey, evClaimTtl, evGoalMinKey, evMinKey, minScorerKey, claimMinKeys, zernioFind, ytRun, ytParseTeams, fixturesRun, scorersRun, onThisDayRun, spHandle, spDecide, spFresh, postStory, storyDrain, ftStar, playerPk, ppLayers, portraitFor, getLastSc, SP, spDO, isBanned, uaeOk, uaeLive, uaeFor, wrapState, kcHandle, kvUsage, KV_ONLY, _setBanUae, run, bufferPost, bufferPost0, zernioPost, woopPost, shapelessPost, hermosoPost, classifyFbErr, pubHealth, cxSetBudget, cxFmCrest, cupsTick, cxCupJob, cxActive, cxGroupTick, cxRoundTick, cxFinalTick, cxFinalPost, cxRoundTies, cxMatchCard, cxMatchLayers, cxStandings, cxCards, cxGroupLayers, cxChain, cxNames, cxWikiBoxes, cxClinched, cxCrestPrep, cxPrep, cxPublish, cxComps, CX_SAUDI, CX_AFRICA, CX_GROUPS, CX_ROUNDS, CX_FINALS, CUPS_WIN, bracketRun, cupDay, cupRun, cupNote, cupSide, roundAr, table2Tick, standingsRun, stRoundGate, stTableSig, stPlayoffStage, stPlayoffKey, stPlayoffParseLeague, stPlayoffData, stZoneKey, t2Form, t2Standings, t2Layers, t2Render, t2Caption, t2EspnDone, t2RoundOver, t2TickSummary, t2Stale, t2StaleUnresolved, T2_COMPS, TEAMS, TEAMS_EXTRA, NM_DROP, teamKey, playerKey, toArabic, HT_RESUME_LINE, resolve, resolveCheap, EMERALD_ON, emeraldCardUrl, VAR_CARD, varCardUrl, emeraldStatsCardUrl, emeraldFixtureCard, emeraldLineupLayers, emeraldLineupsUrl, emeraldEndroundCard, endroundZonesFromNotes, endroundPayload, endroundPayloadFromT2, endroundArNames, endroundForm, endroundCrest, t2LeagueGames, ENDROUND_RENDER_URL, ENDROUND_ZONES, ENDROUND_BASE, cardImageFor, xurlSplit, cardUrl, firstGoodImage, scorersBlock, goalInfo, espnScorersFallback, espnFinalCheck, espnLiveCheck, fotmobScorersByTeams, verifyFeedGoal, verifyEspnGoal, espnPressMinute, espnPressMinuteX, feedGoalMark, verifyGoalDecide, goalScorerRewrite, verifyFtDecide, verifyFeedFt, verifyHtDecide, verifyFeedHt, htGoalGate, htGoalGateMc, verifyRedDecide, verifyPenDecide, verifyVarDecide, verifyFeedRed, verifyFeedPen, verifyFeedVar, redInfo, penInfo, varInfo, fmPlayerMatch, verifyFeedKo, verifyKoDecide, koDropKey, koDropMark, koDroppedFor, fixtureTruthDecide, fixtureTruth, liveTruthFor, koVerdict, mappingHealth, mappingHealthTick, COVERED_LG_PROBES, postFixtureRecord, phantomAudit, verifyAfGoal, afGoalDecide, afFindFixture, afLeagueForFm, afTeamMatch, afFetch, afFixtures, feedLeagueKey, fmFindMatch, fmClock, goalMin, fmMinStr, fmEventTime, parseScore, fmScorersFrom, fmShootout, tr, pl, teamLookup, playerLookup, guardText, guardImageUrl, translitName, phonOK, resolveNames, goodAr, NON_ARABIC_LETTERS, PLAYERS_AR, isBadScorer, tagify, bigTeam, coachOf, badCoachName, groupedLines, POSRANK, POSGRP_AR, ESPN_POS, koDtLine, espnStatsFor, fmStatsFrom, verifyFtStats, statsCardUrl, statsScorerLayout, fifaRankingFetch, fifaRankingFetchFifa, fifaRankingFetchWiki, fifaIsoDate, fotmobReferee, refereeLine, fmStartedSet, FM_LG, fmMatchLeagues, fmLgKey, fmLiveRecs, fmFinishedRecs, fmDetails, fmDayBundle, fmBundleFetchedAt, fmKoEvent, FM_FT_ONLY, fmBundleFinished, rankingCardUrl, rankingCaption, rankingTick, rankingSeed, uefaPotwParse, uefaPotwFetch, fmTotwSlot, fmTotwPick, fmTotwFromDetails, awardsRound, AWARDS_CURSOR_KEY, AWARDS_BACKFILL_MAX, potwCaption, totwCaption, potwCardUrl, totwCardUrl, awardsTick, AWARDS_AR, fifaRowAr, fifaDateStr, kickoffTick, koDecide, koGatePass, koArgPlayoff, PLAYOFF_KO_MAX_AGE_MS, KO_TRUTH_RESCUE_MS, koHeldKey, logTickSkips, lineupKoWatch, gateDropReason, koCaption, koFetchDay, t2Day, espnEvents, espnIdFor, fotmobDay, fotmobEvents, koKey, koSharedKey, koFmKey, koPublish, fmFindByTeams, fmUnavailableHit, fmIsStaleLive, FM_STALE_LIVE_MS, fmLineupsFrom, fmLineupType, fmLineupTypeEx, xiIndex, sameXi, xiDelta, fmLineupsByTeams, fmUnavailableNames, lineupRun, lineupSkipOf, mustCoverTick, mcPublish, mcGoalKey, mcRedKey, isRedCard, isSecondYellow, postedGoalMinutes, applyPostedMinutes, goalMinRecheck, postedGoalKey, mcRetractCheck, mcGoalIdxAppend, mcGoalKeyParts, mcGoalScore, mcWrite, mcGet, mcDay, truthBlockKeyFm, truthBlockKeyPair, truthBlockWrite, isBlocked, trustGet, trustDec, trustBump, trustReset, TRUTH_BLOCK_TTL, TRUTH_TRUST_START, TRUTH_DROP_STATES, TRUTH_HOLD_STATES, concacafImportantNow, isSauDomestic, sauImportantMatch, isBraDomestic, braImportantMatch, isArgDomestic, argImportantMatch, isEgyDomestic, egyImportantMatch, isNewLeagueCup, isCupFinal, cupFinalRound, isEgyBig, isBraBig, isArgBig, isArgPlayoffRound, isAlgBig7, isSauBig, LG_EN, ESPN_LG, ESPN_FALLBACK_LG, makeAccept, extractFbPostId, bumpOkDay, foPost, manualFtTick, manualRound, AMPUTEE_WC, NBA_AR, NBA_CARD_SUMMARY, NBA_CARD_MATCH, nbaFetchDay, nbaPhase, nbaSummaryTick, nbaGameTick, nbaCardUrl, nbaParseEvent, nbaSummaryCaption, nbaGameCaption, nbaSeriesLine, cleanTeamAr, gemName, cleanAr, wdLabels, lev, LR, feedJob, feedSplitTick, feedSplitStart, feedSplitFinish, feedSelfUrl, feedCallSelf, feedHasTransport, feedWatchdogStale, feedAuthOk, FEED_SPLIT_STALE_MS, FEED_SPLIT_TIMEOUT_MS, d1On, d1ClaimOne, d1ClaimMany, d1MarkGoal, d1MarkClaim, d1Unclaim, d1BlockDelete, d1BlockHas, d1ClaimGet, d1PostedTriples, d1PostedTriplesAll, d1ClaimGetAny, claimHeld, claimHeldFb, d1RoundGet, d1RoundPut, d1RoundPutSafe, d1RoundPosted, d1SnapGet, d1GuardInsert, d1GuardRead, d1GuardReadFm, guardFilterFm, d1Cleanup, d1Reconcile, d1Backfill, d1NoteFallback, d1NoteFallbackMany, d1FbAdd, d1FbAddMany, d1FbList, d1FbLock, d1FbUnlock, d1FbClear, d1FbRemove, d1CancelFallbacks, d1MirrorAdd, d1MirrorList, d1MirrorRemove, d1MirrorReconcile, D1_MIRROR_KEY, guardBufRestore, kcPrune, D1_FB_KEY, guardLogRows, GUARD_LOG_KEEP_ROWS, stNextRoundCheck, stWikiRowsFromText, ftSkippedMark, bannedDropLog, FEED_KO_MAX_AGE_MS, actorStaleCheck, COACH_OVERRIDES, coachOverrideFor, nameFits, skelH, nameOK, bareFirstName, FIRST_N, PLAYERS_TEAM, PLAYERS_AR_VALUES, bareNameOverride, BARE_NAME_OVERRIDES, plc, NM_W, NICK, f_isRepost, tsdbParseKo }
 export const getCard = () => CARD;
 export const getKvLvl = () => KV_LVL;
 export const setDoQPct = (v) => { DO_Q_PCT = +v || 0; DO_Q_AT = Date.now(); }; // DO RADICAL (2026-11-19): test hook — set the DO-usage signal directly

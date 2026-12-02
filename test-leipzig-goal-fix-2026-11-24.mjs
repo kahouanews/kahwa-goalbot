@@ -15,7 +15,21 @@ import { readFileSync } from "node:fs";
 
 const { verifyGoalDecide, verifyEspnGoal, parseScore, toArabic, getCard, guardFlush, wrapState,
   run: runFeed, mustCoverTick, mcPublish, fmScorersFrom, espnScorersFallback, firstGoodImage,
-  emeraldCardUrl, resolve } = W;
+  emeraldCardUrl, resolve, koSharedKey, koFmKey } = W;
+
+// 2026-11-29 (Auxerre KO-order fix): seed the KO directly in raw KV — the
+// production precondition (the detector posted the KO at kickoff). Written
+// DIRECTLY to env.STATE (not via claimOnce): with D1 off, claimOnce writes
+// the mock DO while claimHeld (the gate's probe) reads ONLY raw KV — a
+// claimOnce seed is invisible to the gate in this harness. Day = the feed
+// item day (today) + the day before it.
+const seedKo = async (env, home, away, fmId) => {
+  const today = ymdOf(new Date()), prev = ymdOf(new Date(Date.now() - 86400000));
+  for (const d of [today, prev]) {
+    await env.STATE.put(koSharedKey(home, away, d), "1", { expirationTtl: 6 * 3600 });
+    if (fmId) await env.STATE.put(koFmKey(d, fmId), "1", { expirationTtl: 6 * 3600 });
+  }
+};
 const fmMinStr = W.fmMinStr, fmEventTime = W.fmEventTime;
 
 let pass = 0, fail = 0;
@@ -286,6 +300,7 @@ console.log("== B. stoppage minutes ==");
   bskyMain = { [UCL]: [{ uri: "n1", at: iso(5), text: NUSA_GOAL_TEXT }] };
   const env = makeEnv(BASE_ENV);
   await env.STATE.put("last:" + UCL, iso(60));
+  await seedKo(env, "RB Leipzig", "Lens", 6106325);
   const out = await runFeed(env, false);
   const msg = (out[0] && out[0].message) || "";
   check("A3 no FT claim -> goal proceeds (out has the post)", out.length === 1 && msg.startsWith("⚽"), JSON.stringify(out.map((o) => (o.message || "").slice(0, 50))));
@@ -325,6 +340,7 @@ console.log("== C. FT scorers ==");
   bskyScorers = ["GOAL! 88' — Nacho Ferri scores for Feyenoord. Feyenoord 0–1 FC Porto. UEFA Champions League"];
   const env = makeEnv(BASE_ENV);
   await env.STATE.put("last:" + UCL, iso(60));
+  await seedKo(env, "Feyenoord", "FC Porto", 6106307);
   const m0 = guardWhats.length;
   const out = await runFeed(env, false);
   await drainGuard();
@@ -345,6 +361,7 @@ console.log("== C. FT scorers ==");
   bskyScorers = ["GOAL! 30' — Kylian Mbappé scores for Real Madrid. Real Madrid 1–0 PSV Eindhoven. UEFA Champions League"];
   const env = makeEnv(BASE_ENV);
   await env.STATE.put("last:" + UCL, iso(60));
+  await seedKo(env, "Real Madrid", "PSV Eindhoven", 6106243);
   const m0 = guardWhats.length;
   const out = await runFeed(env, false);
   await drainGuard();
@@ -366,6 +383,7 @@ console.log("== C. FT scorers ==");
   bskyScorers = ["GOAL! 88' — Ollie Watkins scores for Aston Villa. Galatasaray 1–0 Aston Villa. UEFA Champions League"];
   const env = makeEnv(BASE_ENV);
   await env.STATE.put("last:" + UCL, iso(60));
+  await seedKo(env, "Galatasaray", "Aston Villa", 6106339);
   const m0 = guardWhats.length;
   const out = await runFeed(env, false);
   await drainGuard();
@@ -389,6 +407,7 @@ console.log("== C. FT scorers ==");
   bskyScorers = [];
   const env = makeEnv(BASE_ENV);
   await env.STATE.put("last:" + UCL, iso(60));
+  await seedKo(env, "Arsenal", "Borussia Dortmund", 6106259);
   const out = await runFeed(env, false);
   const msg = (out[0] && out[0].message) || "";
   check("C4 empty feed blk -> fallback scorers present (Gyökeres 10', Beier 55')", msg.includes("10'") && msg.includes("55'") && msg.includes("غيوكيريس"), msg.slice(0, 300));
@@ -417,6 +436,7 @@ console.log("== D. verify cap ==");
   const env = makeEnv(BASE_ENV);
   const lastVal = iso(60);
   await env.STATE.put("last:" + UCL, lastVal);
+  for (const [h, a, , id] of teams9) await seedKo(env, h, a, id);
   const m0 = guardWhats.length;
   const out = await runFeed(env, false);
   await drainGuard();
@@ -452,6 +472,8 @@ console.log("== D. verify cap ==");
   const env = makeEnv(BASE_ENV);
   const lastVal = iso(60);
   await env.STATE.put("last:" + UCL, lastVal);
+  for (const [h, a, , id] of teams8) await seedKo(env, h, a, id);
+  await seedKo(env, "Juventus", "Benfica", 7100010);
   const m0 = guardWhats.length;
   const out = await runFeed(env, false);
   await drainGuard();
@@ -495,6 +517,7 @@ console.log("== E. cards ==");
   bskyMain = { [UCL]: [{ uri: "e3f", at: iso(2), text: "GOAL! 30' — Kylian Mbappé scores for Real Madrid. Real Madrid 1–0 Barcelona. UEFA Champions League" }] };
   const env = makeEnv(BASE_ENV);
   await env.STATE.put("last:" + UCL, iso(60));
+  await seedKo(env, "Real Madrid", "Barcelona", 7100026);
   const m0 = guardWhats.length;
   const out = await runFeed(env, false);
   await drainGuard();

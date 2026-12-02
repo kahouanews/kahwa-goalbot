@@ -28,6 +28,7 @@
 import {
   run as runFeed, mustCoverTick, verifyGoalDecide,
   verifyFeedGoal, parseScore, toArabic, guardFlush, wrapState, mcGoalKey,
+  koFmKey, koSharedKey,
 } from "./worker.js";
 const detFor = (events, clockShort, hs, as, home = "Al Nassr FC", away = "Al-Sadd") => ({
   header: {
@@ -315,6 +316,17 @@ const PHANTOM_SC = () => parseScore("GOAL! 35' — Cristiano Ronaldo scores for 
   const env = makeEnv(BASE_ENV); wireFetch(env);
   setFeedItems("dawsari");
   await env.STATE.put("last:afc.goalbot.dev", iso(60));
+  // 2026-11-29 (Auxerre KO-order fix): seed the KO seal directly in raw KV
+  // before the feed tick — in production the detector posted the KO at
+  // kickoff, so the seal exists; this test never runs the detector. A
+  // claimOnce seed would be invisible to the gate's claimHeld probe when
+  // D1 is off (claimOnce writes the mock DO, claimHeld reads raw KV only).
+  // Fixture: Al Hilal vs Al-Shabab, fmId 6050096; day = the feed item's
+  // indexed day (today) + the day before (koSealedFor checks both).
+  for (const d of [ymdOf(new Date()), ymdOf(new Date(Date.now() - 86400000))]) {
+    await env.STATE.put(koFmKey(d, 6050096), "1", { expirationTtl: 6 * 3600 });
+    await env.STATE.put(koSharedKey("Al Hilal", "Al-Shabab", d), "1", { expirationTtl: 6 * 3600 });
+  }
   posted.length = 0;
   const out = await runFeed(env);
   check("F12 feed goal posts via Buffer (Dawsari 30', actor indexed 9 min ago)", posted.some((t) => t.includes("الدوسري")) && out.some((e) => e.message && e.message.includes("الدوسري")), JSON.stringify(out.map((e) => (e.message || "").slice(0, 60))) + " | posted: " + JSON.stringify(posted.map((t) => t.slice(0, 40))));

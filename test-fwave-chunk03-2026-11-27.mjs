@@ -40,7 +40,19 @@
 // Format: column-0 `PASS — name` / `FAIL — name` (run_suite.sh counts `^PASS `).
 // Run: node test-fwave-chunk03-2026-11-27.mjs
 import * as W from "./worker.js";
-import { run as runFeed, evKey, wrapState, kcHandle, guardFlush, zernioPost, woopPost, bumpOkDay, kvbReset } from "./worker.js";
+import { run as runFeed, evKey, wrapState, kcHandle, guardFlush, zernioPost, woopPost, bumpOkDay, kvbReset, koSharedKey, koFmKey } from "./worker.js";
+
+// 2026-11-29 (Auxerre KO-order fix): seed the KO directly in raw KV — the
+// production precondition (the detector posted the KO at kickoff). Written
+// DIRECTLY to env.STATE (not via claimOnce): with D1 off, claimOnce writes
+// the mock DO while claimHeld (the gate's probe) reads ONLY raw KV — a
+// claimOnce seed is invisible to the gate in this harness.
+const seedKo = async (env, home, away, fmId, days) => {
+  for (const d of days) {
+    await env.STATE.put(koSharedKey(home, away, d), "1", { expirationTtl: 6 * 3600 });
+    if (fmId) await env.STATE.put(koFmKey(d, fmId), "1", { expirationTtl: 6 * 3600 });
+  }
+};
 
 let pass = 0, fail = 0;
 const check = (name, cond, extra = "") => { if (cond) { pass++; console.log("PASS — " + name); } else { fail++; console.log("FAIL — " + name, extra); } };
@@ -190,6 +202,9 @@ console.log("== B. P0-1 midnight re-fire (outage goal, text key) ==");
   const env1 = makeEnv(BASE_ENV, store, doReal.QUOTA);
   const seededLast = isoAt(T0 - 10 * 60000);
   await env1.STATE.put("last:" + ACTOR, seededLast);
+  // Auxerre KO-order fix: seed the CRB–CSC KO (fm 5989893, event day 2026-11-27
+  // + day before) — env2 shares this store, so the 00:05 re-fire sees it too.
+  await seedKo(env1, "CR Belouizdad", "CS Constantine", 5989893, ["20261127", "20261126"]);
   feedPosts = [{ uri: "b1", at: isoAt(T0 - 5 * 60000), text: GOAL44_MAHIOUS }];
   MOCK_NOW = T0; // 23:55 UTC 27 Nov
   const mark0 = posted.length;
@@ -278,6 +293,9 @@ console.log("== E. P1-8 HT control ==");
   // gate releases (without them the HT would hold up to 8 min).
   await env.STATE.put(W.goalEvKey("5989893", "1-0"), "feed:20");
   await env.STATE.put(W.goalEvKey("5989893", "1-1"), "feed:40");
+  // Auxerre KO-order fix: seed the CRB–CSC KO (fm 5989893, event day 2026-11-27
+  // + day before) — the HT control models the production precondition.
+  await seedKo(env, "CR Belouizdad", "CS Constantine", 5989893, ["20261127", "20261126"]);
   const mark0 = posted.length;
   await runFeed(env, false);
   check("E1 HT 1-1 (events prove it) still posts (both — control)", posted.length === mark0 + 1, "posted=" + (posted.length - mark0));

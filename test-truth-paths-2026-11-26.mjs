@@ -5,7 +5,9 @@
 //   * Step 5 — kickoffTick (detector): truth-first. Fires only when FotMob says "live".
 //     A postponed/cancelled/suspended/abandoned fixture parks as "dead" (terminal) +
 //     blocklist; a not-started/absent/unknown fixture is held (no state claim, retry
-//     next tick); a finished fixture is stale (skip). "dead" parking stays as a second
+//     next tick) UNLESS ESPN says "in" — the Auxerre live promotion (ko_truth_override,
+//     trio-designed, pre-Q6: ESPN live beats a FotMob soft hold, the KO fires); a
+//     finished fixture is stale (skip). "dead" parking stays as a second
 //     signal. System paths write the blocklist but do NOT decrement actor trust —
 //     trust quarantines feed actors, not the system's own recovery paths.
 //   * Step 6 — mustCoverTick: the FT/HT/live status reads go through fixtureTruthDecide
@@ -25,7 +27,7 @@
 //     (the lineup post itself stays — it was true when posted).
 //
 // Run: node test-truth-paths-2026-11-26.mjs (exit 1 on any FAIL)
-import { kickoffTick, koKey, mustCoverTick, manualFtTick, lineupKoWatch, fixtureTruthDecide, isBlocked, truthBlockKeyPair, guardFlush, wrapState, TRUTH_DROP_STATES } from "./worker.js";
+import { kickoffTick, koKey, mustCoverTick, manualFtTick, lineupKoWatch, fixtureTruthDecide, isBlocked, truthBlockKeyPair, guardFlush, wrapState, TRUTH_DROP_STATES, run as runFeed } from "./worker.js";
 
 const ymd = (d) => d.toISOString().slice(0, 10).replace(/-/g, "");
 const ymdOf = (ms) => ymd(new Date(ms));
@@ -36,8 +38,8 @@ const checkBool = (name, cond, extra = "") => { if (cond) { pass++; console.log(
 const summary = () => { console.log(`\ntruth-paths: ${pass} passed, ${fail} failed`); if (fail) process.exit(1); };
 
 // ---------- harness (Map KV, mock DO, Buffer + Cloudinary + ESPN + FotMob stubs) ----------
-function makeEnv(vars = {}) {
-  const store = new Map(); const putCalls = [];
+function makeEnv(vars = {}, sharedStore = null) {
+  const store = sharedStore || new Map(); const putCalls = [];
   const STATE = {
     get: async (k, _t) => { const v = store.has(k) ? store.get(k) : null; if (_t === "json" && v != null) { try { return JSON.parse(v); } catch { return null; } } return v; },
     put: async (k, v, opts) => { store.set(k, String(v)); putCalls.push([k, opts || null]); },
@@ -104,25 +106,25 @@ const LIVE_GOAL_DET = det(
   [{ type: "Goal", time: 32, overloadTime: 0, isHome: true, homeScore: 0, awayScore: 0, player: { name: "A. Player" } }]
 );
 const LIVE_GOAL3_DET = det(
-  { cancelled: false, started: true, finished: false, ongoing: true, liveTime: { short: "45'", long: "", maxTime: 90 } },
+  { cancelled: false, started: true, finished: false, ongoing: true, liveTime: { short: "45'", long: "", maxTime: 90 }, utcTime: new Date(Date.now() - 3000000).toISOString() },
   [{ name: "MC Alger", score: 1 }, { name: "JS Kabylie", score: 0 }],
   [{ type: "Goal", time: 45, overloadTime: 0, isHome: true, homeScore: 0, awayScore: 0, player: { name: "E. Player" } }]
-); // MC Alger vs JS Kabylie, fm 5989900 — B3's fixture (its own det + minute 45, so its keys do not collide with B2's sweep of the CRB/CSC 32'/65' goals in the same process)
+); // MC Alger vs JS Kabylie, fm 5989900 — B3's fixture (its own det + minute 45, so its keys do not collide with B2's sweep of the CRB/CSC 32'/65' goals in the same process). 2026-11-29: utcTime added — the mustCover KO gate reads det.header.status.utcTime; without it the age is NaN and the gate is SKIPPED entirely (no seal check, no release) — the det was incomplete (real FotMob matchDetails always carries utcTime). KO 50 min ago = inside the 90-min rescue window, so the gate checks the seal.
 const FINISHED_DET = det(
-  { cancelled: false, started: true, finished: true },
+  { cancelled: false, started: true, finished: true, utcTime: new Date(Date.now() - 7200000).toISOString() },
   [{ name: "CR Belouizdad", score: 1 }, { name: "CS Constantine", score: 1 }],
   [
     { type: "Goal", time: 32, overloadTime: 0, isHome: true, homeScore: 0, awayScore: 0, player: { name: "A. Player" } },
     { type: "Goal", time: 65, overloadTime: 0, isHome: false, homeScore: 1, awayScore: 0, player: { name: "B. Player" } },
   ]
-);
+); // 2026-11-29: utcTime added (KO 2h ago, past the 90-min rescue window -> ko_order_release + memoised "released") — the gate reads det.header.status.utcTime; without it the age is NaN and the gate is SKIPPED (real FotMob matchDetails always carries utcTime).
 const NOT_STARTED_DET = det(
   { cancelled: false, started: false, finished: false, utcTime: new Date(Date.now() + 3600000).toISOString() },
   [{ name: "CR Belouizdad", score: 0 }, { name: "CS Constantine", score: 0 }],
   []
 );
 const FINISHED_UCL_DET = det(
-  { cancelled: false, started: true, finished: true },
+  { cancelled: false, started: true, finished: true, utcTime: new Date(Date.now() - 7200000).toISOString() },
   [{ name: "Club Brugge", score: 0 }, { name: "Liverpool", score: 3 }],
   [
     { type: "Goal", time: 23, overloadTime: 0, isHome: false, homeScore: 0, awayScore: 0, player: { name: "M. Salah" } },
@@ -136,8 +138,10 @@ const FINISHED_UCL_DET = det(
 const ENG_BUNDLE = { leagues: [
   { name: "Premier League", ccode: "ENG", matches: [
     { id: 6000001, home: { name: "Arsenal" }, away: { name: "Chelsea" }, status: { started: true, finished: false } },
+    { id: 6000005, home: { name: "Tottenham Hotspur" }, away: { name: "Newcastle United" }, status: { started: false, finished: false } },
   ] },
-] };
+] }; // 2026-11-29: 6000005 added for A3 — A2 already claimed Arsenal–Chelsea's
+// shared KO key in-process, so A3 needs DIFFERENT teams to pin the override.
 const ALG_BUNDLE = { leagues: [
   { name: "Ligue 1", ccode: "ALG", matches: [
     { id: 5989893, home: { name: "CR Belouizdad" }, away: { name: "CS Constantine" }, status: { started: false, finished: false } },
@@ -178,8 +182,29 @@ globalThis.fetch = async (url, opts) => {
     return { ok: true, status: 200, headers: { get: () => null }, json: async () => ({ data: { createPost: { post: { id: "b1", status: "sent" } } } }) };
   }
   if (u.includes("res.cloudinary.com")) return { ok: true, status: 200, headers: { get: (h) => (String(h).toLowerCase() === "content-type" ? "image/jpeg" : null) }, json: async () => ({}), text: async () => "" };
-  if (u.includes("public.api.bsky.app")) return { ok: true, json: async () => ({ feed: [] }) };
+  if (u.includes("public.api.bsky.app")) return { ok: true, json: async () => bskyFeed(u) };
   return { ok: false, status: 404, headers: { get: () => null }, json: async () => ({}), text: async () => "" };
+};
+const KO_MCA = "⚽ KICKOFF — MC Alger 0–0 JS Kabylie. Ligue 1"; // B3's seal (feed KO, real source)
+let feedPosts = []; // feed items for the algeria actor (B3's KO seed); every other actor sees an empty feed
+const bskyFeed = (url) => {
+  const m = String(url).match(/actor=([^&]+)/);
+  const actor = m ? decodeURIComponent(m[1]) : "";
+  const feed = actor === "algeria.goalbot.dev" ? feedPosts.map((p) => ({ post: { uri: "at://x/" + p.uri, author: { handle: "algeria.goalbot.dev" }, indexedAt: p.at, record: { text: p.text } } })) : [];
+  return { feed };
+};
+// postKoFirst (2026-11-29): seed a KO through the REAL feed path (runFeed) into
+// a shared store — the withKoSealed route for B3. NEVER by writing the seal
+// record directly (trio Q6: the seal must come from a real source).
+const postKoFirst = async (store, koText) => {
+  bundleMode = "alg"; detailsMode = "livegoal3";
+  await Promise.resolve(store).then((s) => s.set("last:algeria.goalbot.dev", iso(30)));
+  feedPosts = [{ uri: "seed-ko", at: iso(20), text: koText }];
+  const env = makeEnv(BASE_ENV, store);
+  const mark0 = posted.length;
+  const out = await runFeed(env, false);
+  feedPosts = [];
+  return { koPosted: posted.length - mark0 === 1 };
 };
 const seedMcDay = async (env, fmId, lg = "alg", espnId = null) => {
   await env.STATE.put("mcday:" + ymdOf(Date.now()), JSON.stringify([{ espnId: espnId || String(fmId), fmId: String(fmId), lg, home: "CR Belouizdad", away: "CS Constantine", ko: iso(30), day: ymdOf(Date.now()) }]));
@@ -219,17 +244,30 @@ console.log("== A. kickoffTick truth-first (step 5) ==");
   checkBool("A2b state claimed as in", (await env.STATE.get(koStateKey("7000002", koMs))) === "in");
 }
 {
-  // A3: ESPN "in", FotMob NOT-STARTED (KO time in the future per FotMob) -> held, no state claim.
+  // A3: ESPN "in", FotMob NOT-STARTED (KO time in the future per FotMob) -> the KO
+  // FIRES: the trio-designed ESPN live promotion (ko_truth_override) — ESPN "in"
+  // beats a soft hold (not-started/absent/unknown). RE-PINNED 2026-11-29: the old
+  // "held, skip truth_not-started" expectation was a pre-Q6 premise — the override
+  // was already in the base commit (verified: git show 07457d1e has 7
+  // ko_truth_override refs). A2 already claimed Arsenal–Chelsea's shared KO key
+  // in-process, so A3 uses DIFFERENT teams (Tottenham–Newcastle, fm 6000005).
   bundleMode = "eng"; detailsMode = "notstarted";
-  const koMs = Date.now() - 5 * 60000;
-  espnEngEvents = [{ id: "7000003", home: "Arsenal", away: "Chelsea", koMs, st: "in" }];
+  // 2026-12-02 rebase: KO 9 min ago (was 5) — main's soft-hold override
+  // (Batch F Q2, trio 3/3) requires ESPN "in" for 8+ min past FotMob's lag;
+  // a 5-min KO holds under main's rule (ko_truth_hold), so the override pin
+  // needs the KO past the 8-min line. Intent unchanged: ESPN in beats a
+  // FotMob not-started soft hold via ko_truth_override.
+  const koMs = Date.now() - 9 * 60000;
+  espnEngEvents = [{ id: "7000003", home: "Tottenham Hotspur", away: "Newcastle United", koMs, st: "in" }];
   const env = makeEnv(BASE_ENV);
   await env.STATE.put(koStateKey("7000003", koMs), "pre");
   const mark0 = posted.length;
   const out = await kickoffTick(env, false);
   const row = out.find((o) => o.id === "7000003");
-  checkBool("A3 not-started detector KO: NOT posted, skip truth_not-started", row && row.skip === "truth_not-started" && posted.length === mark0, JSON.stringify(out.map((o) => [o.id, o.skip || o.posted])));
-  checkBool("A3b state NOT claimed (still pre — retry next tick)", (await env.STATE.get(koStateKey("7000003", koMs))) === "pre");
+  checkBool("A3 not-started detector KO, ESPN in: POSTED via ko_truth_override (live beats FotMob not-started)", row && row.posted === true && posted.length - mark0 === 1, JSON.stringify(out.map((o) => [o.id, o.skip || o.posted])));
+  checkBool("A3b state claimed as in", (await env.STATE.get(koStateKey("7000003", koMs))) === "in");
+  const gA3 = await readGuardLog();
+  checkBool("A3c guard log records ko_truth_override", gA3.some((x) => x.what === "ko_truth_override"), JSON.stringify(gA3.map((x) => x.what).slice(-6)));
 }
 {
   // A4: ESPN "in", FotMob FINISHED -> stale KO, skipped (truth_finished).
@@ -272,8 +310,16 @@ console.log("== B. mustCoverTick re-expression (step 6) ==");
   // B3: a LIVE record with a goal -> the goal posts (re-expression preserves the live loop).
   // A DIFFERENT fixture+minute from B2 (MC Alger vs JS Kabylie, 45', fm 5989900): B2's FT sweep
   // already claimed the CRB/CSC 32'/65' goal keys in the module-level CLAIM_MEM.
+  // 2026-11-29 (Auxerre KO-order gate): a live goal with an UNSEALED KO must HOLD —
+  // the KO is sealed FIRST through a REAL source (withKoSealed: the feed KO, posted
+  // via runFeed into the shared store — never by writing the seal record directly).
+  // The detector cannot seal this one (Algerian Ligue 1 has no ESPN slug by design),
+  // so the feed path is the real source here.
   bundleMode = "alg"; detailsMode = "livegoal3";
-  const env = makeEnv(BASE_ENV);
+  const store = new Map();
+  const seed = await postKoFirst(store, KO_MCA);
+  checkBool("B3 seed: the KO posts first (while live) via the feed", seed.koPosted, JSON.stringify(posted.slice(-1).map((t) => t.slice(0, 60))));
+  const env = makeEnv(BASE_ENV, store);
   await seedMcDay(env, 5989900, "alg");
   const mark0 = posted.length;
   const out = await mustCoverTick(env, false);
@@ -288,8 +334,8 @@ console.log("== B. mustCoverTick re-expression (step 6) ==");
   await env.STATE.put("mcday:" + ymdOf(Date.now() - 86400000), JSON.stringify([]));
   const mark0 = posted.length;
   const out = await mustCoverTick(env, false);
-  const ft = out.find((o) => o.kind === "ft" && String(o.fmId) === "6000002");
-  checkBool("B4 finished UCL match, NO lineup: FT posts via the sweep", ft && ft.posted === true, JSON.stringify(out.map((o) => [o.fmId, o.kind, o.skip || o.posted])));
+  const ft = out.find((o) => o.kind === "ft" && String(o.fmId) === "6000002" && o.posted === true);
+  checkBool("B4 finished UCL match, NO lineup: FT posts via the sweep", ft && ft.posted === true, JSON.stringify(out.map((o) => [o.fmId, o.kind, o.skip || o.posted]))); // 2026-11-29: find the POSTED row — the sweep processes both days; the yesterday iteration holds (the release memo is keyed by the EVENT day, which is today — a mock artifact: the date-agnostic bundle returns the same match for yesterday, while in production a match that finished today never appears in yesterday's finished records) and the today iteration posts.
 }
 
 // ---------- (C) Step 7: manualFtTick truth ----------

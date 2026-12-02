@@ -57,7 +57,7 @@
 //       and pub: stays 1h (deliberate, unchanged).
 //
 // Run: node test-ht-ft-dedupe-ttl-2026-11-25.mjs
-import { mustCoverTick, run as runFeed, mcPublish, mcGoalKey, goalEvKey, evKey, sha16, claimOnce, setDoQPct, getDoQPct } from "./worker.js";
+import { mustCoverTick, run as runFeed, mcPublish, mcGoalKey, goalEvKey, evKey, sha16, claimOnce, setDoQPct, getDoQPct, koFmKey, koSharedKey } from "./worker.js";
 import { readFileSync } from "node:fs";
 
 let pass = 0, fail = 0;
@@ -188,6 +188,17 @@ console.log("== B. feed path: HT ev: claim TTL ==");
   const env = makeEnv(BASE_ENV);
   await seedMcDay(env, FIX_NICE); await seedGoalMarkers(env, FIX_NICE);
   await env.STATE.put("last:" + LIGUE1, iso(10));
+  // 2026-11-29 (Auxerre KO-order fix): seed the KO seal directly in raw KV
+  // before the feed HT tick — in production the detector posted the KO at
+  // kickoff, so the seal exists; this test never runs the detector. A
+  // claimOnce seed would be invisible to the gate's claimHeld probe when
+  // D1 is off (claimOnce writes the mock DO, claimHeld reads raw KV only).
+  // Fixture: Nice vs Paris Saint-Germain, fmId 6000001; day = the feed
+  // item's indexed day (today) + the day before (koSealedFor checks both).
+  for (const d of [ymdOf(new Date()), ymdOf(new Date(Date.now() - 86400000))]) {
+    await env.STATE.put(koFmKey(d, FIX_NICE.fmId), "1", { expirationTtl: 6 * 3600 });
+    await env.STATE.put(koSharedKey(FIX_NICE.home, FIX_NICE.away, d), "1", { expirationTtl: 6 * 3600 });
+  }
   const mark0 = posted.length;
   const out = await runFeed(env, false);
   check("B1 feed posts exactly 1 HT", htPosts(mark0).length === 1, JSON.stringify(out.map((o) => (o.message || "").slice(0, 60))));

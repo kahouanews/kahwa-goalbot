@@ -298,7 +298,15 @@ console.log("== I. kickoff cold burst still fits under the new reserve ==");
   const out = await kickoffTick(env);
   check("cold kickoff: no KO posts on empty boards", out.length, 0);
   check("cold kickoff: 30 ESPN scoreboards (M4 pin, by category)", cat.scoreboard, 30);
-  check("cold kickoff: 2 FotMob bundles (M4 pin, by category)", cat.bundle, 2);
+  // 2026-12-02 rebase: midnight straddle — fmStartedSet loads the UTC days
+  // [yesterday, today] while fotmobDay loads the Algiers days [today,
+  // yesterday] (Africa/Algiers is UTC+1, no DST). When CET and UTC share a
+  // calendar day the union is 2 bundles; during 00:00-01:00 CET the Algiers
+  // day is one ahead, so the union is 3 (one extra fetch, subN +1, budget
+  // -1). The worker.js behaviour is identical to main — only the pins were
+  // written for the evening case. straddle is 1 exactly in that window.
+  const straddle = ymd(new Date(Date.now() + 3600000)) !== ymd(new Date()) ? 1 : 0;
+  check("cold kickoff: 2 FotMob bundles (M4 pin, by category)", cat.bundle, 2 + straddle);
   // True total is 38, not the budget test's 32: its stub THROWS (uncounted) on the
   // 6 src-leg fetches (365Scores/TSDB/FotMob-fixtures for alg/sau/egy KO detection).
   // 4 of those 6 are counted, so cold-tick subN lands at 36 — 1 past the 35 reserve
@@ -307,9 +315,9 @@ console.log("== I. kickoff cold burst still fits under the new reserve ==");
   // still starts a cold tick with 9 left, and the wrapper's loud crossing log +
   // the rescue leg's hard refusal are the backstop if a busier tick spends more.
   // No assertion on the reserve here beyond the constant pin in block A + the burst pins above.
-  check("cold kickoff: true total fetches incl. src legs", fetchCalls, 38);
-  check("cold kickoff: subN is 36 (pre-existing, same on pristine)", subCount(env), 36);
-  check("cold kickoff: budget left is 9", mcBudgetLeft(env), 9);
+  check("cold kickoff: true total fetches incl. src legs", fetchCalls, 38 + straddle);
+  check("cold kickoff: subN is 36 (pre-existing, same on pristine)", subCount(env), 36 + straddle);
+  check("cold kickoff: budget left is 9", mcBudgetLeft(env), 9 - straddle);
 }
 
 console.log("== J. rescue resolves by team names when the record has no real ESPN id ==");

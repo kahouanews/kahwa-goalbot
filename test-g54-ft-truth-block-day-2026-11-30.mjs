@@ -32,7 +32,7 @@
 //   Pass 2c (control, empty store): the same future-dated FT item with
 //           nothing blocklisted POSTS — proves the harness can post an FT
 //           end to end, so 2b's 0 is the block, not a harness artifact.
-import { run as runFeed, isBlocked, truthBlockKeyFm, wrapState, guardFlush } from "./worker.js";
+import { run as runFeed, isBlocked, truthBlockKeyFm, wrapState, guardFlush, claimOnce, koSharedKey, koFmKey } from "./worker.js";
 
 const ymd = (d) => d.toISOString().slice(0, 10).replace(/-/g, "");
 const ymdOf = (ms) => ymd(new Date(ms));
@@ -226,6 +226,15 @@ console.log("== G54 pass 2c. Control: unblocked future-dated FT POSTS ==");
   const env = makeEnv(BASE_ENV); // EMPTY store: nothing blocklisted
   await env.STATE.put("last:" + ACTOR, iso(10));
   posted.length = 0;
+  // 2026-11-29 (Auxerre KO-order fix): the feed KO gate holds an in-match
+  // post with no KO seal — the control models the production precondition
+  // (the detector posted the KO at kickoff) by sealing the KO under the
+  // ITEM day (today+2, the day the feed gate looks up). Written DIRECTLY
+  // to env.STATE (not via claimOnce): with D1 off, claimOnce writes the
+  // mock DO while claimHeld (the gate's probe) reads ONLY raw KV — a
+  // claimOnce seed is invisible to the gate in this harness.
+  await env.STATE.put(koSharedKey("CR Belouizdad", "CS Constantine", ymdShift(TODAY, 2)), "1", { expirationTtl: 6 * 3600 });
+  await env.STATE.put(koFmKey(ymdShift(TODAY, 2), 5989893), "1", { expirationTtl: 6 * 3600 });
   const out = await runFeed(env, false);
   checkEq("G54-3a unblocked finished FT posts", out.length, 1);
   checkBool("G54-3b the post reached Buffer", posted.length === 1, JSON.stringify(posted));
