@@ -4175,35 +4175,40 @@ async function cardImageFor(env, kind, card, actor, dry, merged, ar = "") {
     return image;
   }
   if (kind !== "goal" && kind !== "ht" && kind !== "red" && kind !== "ko" && kind !== "ft" && kind !== "var" && kind !== "potw" && kind !== "totw") { await guardLog(env, "emerald_card_fail", ar, [actor, kind, "no-emerald-template"]); return ""; }
-  if (kind === "var") { // 2026-11-26 (VAR card slot): its own branch so a missing template logs var_card_missing, never emerald_card_fail — and never the goal card, never legacy, never a broken image
-    const image = varCardUrl(card);
-    if (!image) { await guardLog(env, "var_card_missing", ar, [actor, kind]); return ""; }
-    if (dry) return image;
-    const plain = { ...card }; delete plain.hcr; delete plain.acr;
-    const noCrest = varCardUrl(plain);
-    let good;
-    try { good = await firstGoodImage([image, noCrest], env); }
-    catch (e) { if (isPreSendErr(e)) { await guardLog(env, "card_validate_budget", ar, [actor, kind]); return image; } throw e; } // same budget rule as the goal path: an unrun check posts WITH the (unvalidated) card instead of text-only
-    if (!good) { await guardLog(env, "var_card_missing", ar, [actor, kind, "firstGoodImage-empty"]); return ""; }
-    if ((card.hcr || card.acr) && good && !good.includes("l_fetch:")) { try { const retry = await firstGoodImage([image], env); if (retry) good = retry; } catch (e) { if (isPreSendErr(e)) await guardLog(env, "card_validate_budget", ar, [actor, kind]); } }
-    if ((card.hcr || card.acr) && !good.includes("l_fetch:")) await guardLog(env, "emerald_crest_fail", ar, [actor, kind]);
-    return good;
-  }
-  if (kind === "potw" || kind === "totw") { // 2026-11-26 (weekly awards): own branch so a missing template logs potw/totw_card_missing, never emerald_card_fail — and never a legacy card, never a broken image (mirror of the "var" branch above)
-    const image = kind === "potw" ? potwCardUrl(card) : totwCardUrl(card);
-    if (!image) { await guardLog(env, kind + "_card_missing", ar, [actor, kind]); return ""; }
-    if (dry) return image;
-    const plain = { ...card }; delete plain.hcr; delete plain.acr;
-    const noCrest = kind === "potw" ? potwCardUrl(plain) : totwCardUrl(plain);
-    let good;
-    try { good = await firstGoodImage([image, noCrest], env); }
-    catch (e) { if (isPreSendErr(e)) { await guardLog(env, "card_validate_budget", ar, [actor, kind]); return image; } throw e; } // same budget rule as the goal path: an unrun check posts WITH the (unvalidated) card instead of text-only
-    if (!good) { await guardLog(env, kind + "_card_missing", ar, [actor, kind, "firstGoodImage-empty"]); return ""; }
-    if ((card.hcr || card.acr) && good && !good.includes("l_fetch:")) { try { const retry = await firstGoodImage([image], env); if (retry) good = retry; } catch (e) { if (isPreSendErr(e)) await guardLog(env, "card_validate_budget", ar, [actor, kind]); } }
-    if ((card.hcr || card.acr) && !good.includes("l_fetch:")) await guardLog(env, "emerald_crest_fail", ar, [actor, kind]);
-    return good;
-  }
+  // 2026-11-28 (3b-i-1 P0): the var + potw/totw branches used to sit OUTSIDE
+  // this try and rethrew non-budget errors (`throw e`) out of cardImageFor — a
+  // non-budget error crashed the caller instead of degrading to text-only like
+  // the generic branch. They share the outer catch now; the budget path is
+  // untouched (the inner catches still return the unvalidated image).
   try {
+    if (kind === "var") { // 2026-11-26 (VAR card slot): its own branch so a missing template logs var_card_missing, never emerald_card_fail — and never the goal card, never legacy, never a broken image
+      const image = varCardUrl(card);
+      if (!image) { await guardLog(env, "var_card_missing", ar, [actor, kind]); return ""; }
+      if (dry) return image;
+      const plain = { ...card }; delete plain.hcr; delete plain.acr;
+      const noCrest = varCardUrl(plain);
+      let good;
+      try { good = await firstGoodImage([image, noCrest], env); }
+      catch (e) { if (isPreSendErr(e)) { await guardLog(env, "card_validate_budget", ar, [actor, kind]); return image; } throw e; } // same budget rule as the goal path: an unrun check posts WITH the (unvalidated) card instead of text-only
+      if (!good) { await guardLog(env, "var_card_missing", ar, [actor, kind, "firstGoodImage-empty"]); return ""; }
+      if ((card.hcr || card.acr) && good && !good.includes("l_fetch:")) { try { const retry = await firstGoodImage([image], env); if (retry) good = retry; } catch (e) { if (isPreSendErr(e)) await guardLog(env, "card_validate_budget", ar, [actor, kind]); } }
+      if ((card.hcr || card.acr) && !good.includes("l_fetch:")) await guardLog(env, "emerald_crest_fail", ar, [actor, kind]);
+      return good;
+    }
+    if (kind === "potw" || kind === "totw") { // 2026-11-26 (weekly awards): own branch so a missing template logs potw/totw_card_missing, never emerald_card_fail — and never a legacy card, never a broken image (mirror of the "var" branch above)
+      const image = kind === "potw" ? potwCardUrl(card) : totwCardUrl(card);
+      if (!image) { await guardLog(env, kind + "_card_missing", ar, [actor, kind]); return ""; }
+      if (dry) return image;
+      const plain = { ...card }; delete plain.hcr; delete plain.acr;
+      const noCrest = kind === "potw" ? potwCardUrl(plain) : totwCardUrl(plain);
+      let good;
+      try { good = await firstGoodImage([image, noCrest], env); }
+      catch (e) { if (isPreSendErr(e)) { await guardLog(env, "card_validate_budget", ar, [actor, kind]); return image; } throw e; } // same budget rule as the goal path: an unrun check posts WITH the (unvalidated) card instead of text-only
+      if (!good) { await guardLog(env, kind + "_card_missing", ar, [actor, kind, "firstGoodImage-empty"]); return ""; }
+      if ((card.hcr || card.acr) && good && !good.includes("l_fetch:")) { try { const retry = await firstGoodImage([image], env); if (retry) good = retry; } catch (e) { if (isPreSendErr(e)) await guardLog(env, "card_validate_budget", ar, [actor, kind]); } }
+      if ((card.hcr || card.acr) && !good.includes("l_fetch:")) await guardLog(env, "emerald_crest_fail", ar, [actor, kind]);
+      return good;
+    }
     const stats = (card && card.stats) || null; // set by the call site's merged-stats gate (same fetch as legacy); a pre-set card.stats is used directly (tests)
     const image = (stats && (kind === "ht" || kind === "ft")) ? emeraldStatsCardUrl(kind, card) : emeraldCardUrl(kind, card);
     if (dry) return image;
