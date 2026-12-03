@@ -6740,7 +6740,7 @@ async function run__0(env, dry = false) {
         if (n >= cap) { await capUndo(env, capRes && capRes.dayKey); if (evK) await unclaim(env, evK); await unclaimAll(env, evgK); if (skK) await unclaim(env, skK); if (skFmK) await unclaim(env, skFmK); await guardLog(env, "make_cap_release", ar, [actor]); blockedAny = true; unpush(); continue; } // 2026-11-17 v78: a Make-cap block must release every dedupe claim so the next tick can retry — the Libya KO + Tunisia goal were poisoned here (claimed, never posted, swallowed for 6h)
         await env.STATE.put(mon, String(n + 1), { expirationTtl: 3456000 });
         let mkRes = { accepted: false, postId: null }; try { mkRes = await makeAccept(env, env.MAKE_WEBHOOK, { message: ar, image, source: p.uri }); } catch { mkRes = { accepted: false, postId: null }; }
-        if (!mkRes.accepted) { await env.STATE.put(mon, String(n), { expirationTtl: 3456000 }); await capUndo(env, capRes && capRes.dayKey); if (evK) await unclaim(env, evK); await unclaimAll(env, evgK); if (skK) await unclaim(env, skK); if (skFmK) await unclaim(env, skFmK); await guardLog(env, "make_failed_release", ar, [actor]); blockedAny = true; unpush(); continue; } // 2026-11-17 v78: a failed Make post refunds the monthly count and releases every dedupe claim so the next tick can retry
+        if (!mkRes.accepted) { const cur = parseInt((await env.STATE.get(mon)) || "0") || 0; await env.STATE.put(mon, String(Math.max(0, cur - 1)), { expirationTtl: 3456000 }); await capUndo(env, capRes && capRes.dayKey); if (evK) await unclaim(env, evK); await unclaimAll(env, evgK); if (skK) await unclaim(env, skK); if (skFmK) await unclaim(env, skFmK); await guardLog(env, "make_failed_release", ar, [actor]); blockedAny = true; unpush(); continue; } // 2026-11-17 v78: a failed Make post refunds the monthly count and releases every dedupe claim so the next tick can retry — 2026-12-03 (Wave 6 G3-F4): the refund re-reads the counter first (max(0, cur-1)); the old stale write-back (String(n)) clobbered a concurrent tick's increment
         await guardLog(env, "make_accepted_unverified", ar, [actor]); // Make took the payload (webhook 2xx only) — Facebook delivery NOT verified; the item is still consumed (no retry, to avoid a duplicate if Make did post). lastOk / success counters are NOT touched.
         try { const psc = parseScore(ar); await postFixtureRecord(env, { fmId: kind === "goal" ? goalMid : kind === "ft" ? ftMid : kind === "ht" ? htMid : kind === "ko" ? koMid : null, home: (card && card.homeEn) || (psc && psc.home) || "", away: (card && card.awayEn) || (psc && psc.away) || "", day: ymd(new Date(p.indexedAt)), league: (card && card.lgEn) || (psc && psc.league) || "", kind, score: psc ? psc.hs + "-" + psc.as : "", postId: mkRes.postId || "", actor, via: "feed:make_accepted" }); } catch {} // P1-6: handed-off posts are recorded too (best-effort post id), flagged via feed:make_accepted so the audit knows delivery is unverified
         if ((kind === "ht" && !htMid) || (kind === "ft" && !ftMid)) { try { await guardLog(env, kind + "_text_key_only", ar, [actor, "no-fm-id"]); } catch {} } if (kind === "goal") { await feedGoalMark(env, goalMid, goalSc, goalGtV, goalScore); if (postAgeMin > GOAL_LATE_SLA_MIN + 3) await guardLog(env, "goal_late_post", ar, [actor, "age_min=" + Math.round(postAgeMin)]); }
@@ -7044,7 +7044,7 @@ async function storyPublish(env, kind, key, item) {
   if (!story) { await spDO(env, { op: "sp_release", key, dropKey: true }); return { ok: false, why: "no_story_image" }; }
   SP_TOKEN++; const tok = SP_TOKEN;
   let res = false; try { res = await bufferPost(env, tgRetag(item.text, "story"), story, "", "story", { planned: tok }); } catch { res = false; }
-  if (res !== true) await spDO(env, { op: "sp_release", key, dropKey: res === false }); // not published -> give the day slot back (quota_skip keeps the card marked)
+  if (res !== true) await spDO(env, { op: "sp_release", key, dropKey: res === false || res === "budget" }); // not published -> give the day slot back (quota_skip keeps the card marked) — 2026-12-03 (Wave 6 G3-F5): "budget" (subrequest limit) also drops the key, like false: the story never went out and the key must not stay marked as posted, or the next sp_check calls it a duplicate
   return { ok: res === true, via: LAST_VIA, res };
 }
 async function storyDrain(env) { // minute cron: publish at most one queued story whose spacing is now satisfied
@@ -7360,12 +7360,15 @@ function wrapState(env) {
       } catch { return false; }
     },
     async delete(k) { // 2026-12-01 (g65 F02): reports durability like put() (B1 F2) — true only when the DO tombstone or the raw-KV delete lands; false on a level-2 shed (guard-logged as delete_shed), a budget refuse, a KV throw, or a memory-only path. All 17 live callers are fire-and-forget, so the boolean is purely additive.
+      // 2026-12-03 (Wave 6 G3-F3): mirror g64 F1 dropIfUnbacked — a failed durable delete must not leave a phantom memo tombstone. memo is set to null above BEFORE durability is known; on every false return the tombstone is dropped (unless isolate memory still holds the null tombstone — dmemSet in the kvb path — where DMEM is the store of record and fill() re-serves it), so an in-tick re-read re-reads the store instead of seeing "deleted" for a value the store still holds. NOTE: this supersedes the F02-A pin ("in-tick re-read is still null") in test-perfile-g65-f02 — that pin recorded the buggy behaviour; the updated check expects the surviving value.
+      const dropTombstone = () => { if (dmemGet(k) !== null && memo.get(k) === null) memo.delete(k); };
       memo.set(k, null); putBatch.delete(k); // a delete supersedes any queued batch for this key
-      if (KV_ONLY.test(k)) return kvDel(k);
+      if (KV_ONLY.test(k)) { const ok = await kvDel(k); if (!ok) dropTombstone(); return ok; }
       if (!doDown) { try { await DO({ op: "kc_del", k }); return true; } catch { doDown = true; } }
-      if (kvb) { if (NO_FALLBACK.test(k) || KVB_MEM.test(k)) { DMEM.delete(k); return false; } dmemSet(k, null, 3600); if (!(await kvbAllow(env, k))) return false; }
-      if ((await lvl()) < 2) { KV_STATS.d++; try { await kv.delete(k); } catch (e) { kvErr(e); return false; } return true; }
+      if (kvb) { if (NO_FALLBACK.test(k) || KVB_MEM.test(k)) { DMEM.delete(k); dropTombstone(); return false; } dmemSet(k, null, 3600); if (!(await kvbAllow(env, k))) return false; }
+      if ((await lvl()) < 2) { KV_STATS.d++; try { await kv.delete(k); } catch (e) { kvErr(e); dropTombstone(); return false; } return true; }
       try { await guardLog(env, "delete_shed", k, []); } catch {}
+      dropTombstone();
       return false;
     },
     async list(o) { // never needed by goalbot code; guarded so a future caller can't burn the 1k/day list cap
@@ -9036,10 +9039,13 @@ async function htGoalGate(env, fmId, htScore, postAgeMin, pending = true) { // 2
     if (!m || !fmId) return { hold: false, released: false };
     const H = +m[1], A = +m[2], total = H + A;
     if (total === 0) return { hold: false, released: false };
+    const grid = [];
+    for (let h = 0; h <= H; h++) for (let a = 0; a <= A; a++) { if (h === 0 && a === 0) continue; grid.push(goalEvKey(fmId, h + "-" + a)); }
+    grid.push("mcgoalidx:" + fmId); // postedGoalMinutes reads this index right after the grid loop — warming it here saves its separate fill (one kc_mget for the whole set)
+    if (grid.length && env.STATE && typeof env.STATE.prefetch === "function") { try { await env.STATE.prefetch(grid); } catch {} } // 2026-12-03 (Wave 6 G3-F6): one kc_mget for the whole score grid (a 4-3 grid is 19 cells) instead of one DO round-trip per probe — the claimHeld loop below then reads from the warmed memo
     let held = 0;
-    for (let h = 0; h <= H; h++) for (let a = 0; a <= A; a++) {
-      if (h === 0 && a === 0) continue;
-      const p = await claimHeld(env, goalEvKey(fmId, h + "-" + a));
+    for (const k of grid) {
+      const p = await claimHeld(env, k);
       if (p && p.held) held++;
     }
     if (held >= total) return { hold: false, released: false };
@@ -9084,13 +9090,20 @@ async function koSealedFor(env, o) { // 2026-11-29 (Auxerre KO-order fix, trio 3
 async function hasInMatchPost(env, fmId, hs, as) { // 2026-11-29 (Auxerre KO-order fix, trio Q6: Fable's index_prior_post, Opus's order): did this fixture already have an in-match post? Three probes, any one seals — (1) the posted-goals index (d1PostedTriplesAll: D1 posted_goals UNION the KV mcgoalidx) — the OLD minute-format triples a pre-deploy post holds ([min, teamKey, pk]); (2) the score-key grid (goalEvKey fm<id>:<h>-<a> for h<=H, a<=A, the htGoalGate pattern) — the NEW s<h>-<a> keys a post-deploy goal claims; (3) the ev:ht / ev:ft claim probes — an HT or FT already posted claims those keys but never touches the goal index. A fixture with no fmId never seals here. Never throws: any store error reads as "no prior post" — the caller holds (fail-closed on ordering, same as koSealedFor's "unknown").
   try {
     if (!fmId) return false;
-    try { const triples = await d1PostedTriplesAll(env, String(fmId)); if (triples && triples.length) return true; } catch { return false; }
+    if (!fmId) return false;
     const H = parseInt(hs, 10), A = parseInt(as, 10);
+    const scoreGrid = [];
     if (!Number.isNaN(H) && !Number.isNaN(A) && H + A > 0) {
       for (let h = 0; h <= H; h++) for (let a = 0; a <= A; a++) {
         if (h === 0 && a === 0) continue;
-        try { const p = await claimHeld(env, goalEvKey(fmId, h + "-" + a)); if (p && p.held) return true; } catch { return false; }
+        scoreGrid.push(goalEvKey(fmId, h + "-" + a));
       }
+    }
+    const probes = [...scoreGrid, "ev:ht:fm" + fmId, "ev:ft:fm" + fmId, "mcgoalidx:" + fmId];
+    if (probes.length && env.STATE && typeof env.STATE.prefetch === "function") { try { await env.STATE.prefetch(probes); } catch {} } // 2026-12-03 (Wave 6 G3-F6): one kc_mget for the whole probe set (score grid + ev:ht/ev:ft + the mcgoalidx the triples probe reads below) BEFORE any probe runs — the same single call when the index seals (its own fill would have been that call), one call saved when it doesn't. Prefetch never throws, so the fail-closed triples probe below is unchanged.
+    try { const triples = await d1PostedTriplesAll(env, String(fmId)); if (triples && triples.length) return true; } catch { return false; }
+    for (const k of scoreGrid) {
+      try { const p = await claimHeld(env, k); if (p && p.held) return true; } catch { return false; }
     }
     for (const k of ["ev:ht:fm" + fmId, "ev:ft:fm" + fmId]) {
       try { const p = await claimHeld(env, k); if (p && p.held) return true; } catch { return false; }
@@ -9116,8 +9129,7 @@ async function koSealSource(env, fx, truth, ctx) { // 2026-11-29 (Auxerre KO-ord
       if (t.source === "espn-live" || t.why === "ko_truth_override") src = "espn_in";
       else if (t.why === "C3-espn-final") src = "espn_final";
       else if (t.source === "live") src = "live_fotmob";
-      else if (ctx && ctx.espnPost) src = "espn_post";
-    }
+    } // 2026-12-03 (Wave 6 G3-F2): the old `ctx.espnPost -> "espn_post"` branch was dead — zero setters of ctx.espnPost exist anywhere in the file, so it could never fire, and its own trio-agreed header comment (Q6) never listed it. Deleted; a bare ESPN post is NOT a seal (see (3) above).
     if (!src && await hasInMatchPost(env, o.fmId ? String(o.fmId) : null, o.hs, o.as)) src = "index_prior_post";
     if (src) env.__koSealMemo.set(memoK, src);
     return src;
@@ -9602,7 +9614,7 @@ async function koPublish(env, ar, image, top, ev, kind = "ko", via = "detector")
   if (n >= (parseInt(env.MONTHLY_CAP || "480") || 480)) return { via: "make_cap" }; // Make free = 1000 ops/month, 2 ops per post (perfile g86, 2026-11-30: a non-numeric MONTHLY_CAP used to parse to NaN and bypass the cap the same way as a corrupt count — fall back to the 480 default)
   await env.STATE.put(mon, String(n + 1), { expirationTtl: 3456000 });
   let mkRes = { accepted: false, postId: null }; try { mkRes = await makeAccept(env, env.MAKE_WEBHOOK, { message: ar, image, source: "espn:" + ev.id }); } catch { mkRes = { accepted: false, postId: null }; }
-  if (!mkRes.accepted) { await env.STATE.put(mon, String(n), { expirationTtl: 3456000 }); return { via: "make_failed" }; } // webhook refused: refund the monthly count, do NOT claim a post
+  if (!mkRes.accepted) { const cur = parseInt((await env.STATE.get(mon)) || "0") || 0; await env.STATE.put(mon, String(Math.max(0, cur - 1)), { expirationTtl: 3456000 }); return { via: "make_failed" }; } // webhook refused: refund the monthly count, do NOT claim a post — 2026-12-03 (Wave 6 G3-F4): the refund re-reads the counter first; the old stale write-back (String(n)) clobbered a concurrent tick's increment (same shape as the AP refund above)
   await guardLog(env, "ko_make_accepted", ar, ["ko"]); // Make took the payload (webhook 2xx only) — Facebook delivery NOT verified; the KO is recorded as handed off, not posted
   await rec(mkRes.postId, "make_accepted");
   if (top) { try { await postStory(env, { kind: "ko", big: true }, ar.split("\n")[0], image); } catch {} }
