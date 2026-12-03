@@ -8,7 +8,7 @@
 // control) and PASSES on the patched worker — except the checks marked GUARD,
 // which pin behaviour that is identical before/after (documented in the
 // comment above each one).
-import { rankingCaption, rankingTick, espnScorersFallback, espnStatsFor,
+import { rankingCaption, rankingTick, fifaRankingFetch, espnScorersFallback, espnStatsFor,
   fmStatsFrom, afGoalDecide, afFetch, setAfViaRelay, uefaPotwParse,
   awardsRound, awardsTick, potwCaption, emeraldEndroundCard,
   cardImageFor, crestList, crestMatch, fmBadgeId, cardUrl, toArabic,
@@ -51,6 +51,17 @@ async function drainGuards() {
   try { return JSON.parse((await env.STATE.get("guard:log")) || "[]"); } catch { return []; }
 }
 const hasGuard = (rows, what) => rows.some((r) => r && r.what === what);
+
+// F3 (2026-12-03, fix-2c): rankingTick now holds a first sight in
+// ranking:pending until a second read >=45 min later returns the same
+// fingerprint. The P0-3 blocks below pin claim/seal behaviour AFTER the
+// gate, so they seed a confirmed pending (hash from the live wiki leg,
+// firstSeen 50 min ago) before calling rankingTick.
+async function seedConfirmedPending(env) {
+  const d0 = await fifaRankingFetch(env);
+  await env.STATE.put("ranking:pending", JSON.stringify({ iso: d0.updated.iso, hash: d0.rowsHash, firstSeen: Date.now() - 50 * 60 * 1000 }));
+  return d0;
+}
 
 // ---------- fetch stub: modes switched per section ----------
 let bufferMode = "ok"; // "ok" | "fail"
@@ -203,6 +214,7 @@ const pdayKey = "pday:" + new Date().toISOString().slice(0, 10);
   const origPut = sealEnv.STATE.put;
   sealEnv.STATE.put = async (k, v, o) => { if (k === "ranking:last") throw new Error("seal put fail (simulated)"); return origPut(k, v, o); };
   await drainGuards();
+  await seedConfirmedPending(sealEnv); // F3: gate first — seed a confirmed pending so the tick reaches the seal write
   let threw = null, out = null;
   try { out = await rankingTick(sealEnv, {}); } catch (e) { threw = e; }
   ok("P0-3 seal: rankingTick does not throw when the seal write fails", threw === null, String(threw));
@@ -215,6 +227,7 @@ const pdayKey = "pday:" + new Date().toISOString().slice(0, 10);
 {
   wikiDay = 20;
   const env = makeEnv({});
+  await seedConfirmedPending(env); // F3: gate first — seed a confirmed pending so the tick reaches the claim
   const out = await rankingTick(env, {});
   ok("P0-3 order: post ok", out && out.ok === true, JSON.stringify(out));
   const claimIdx = opIdx(env, "put:ranking:2026-11-20");
@@ -226,6 +239,7 @@ const pdayKey = "pday:" + new Date().toISOString().slice(0, 10);
   wikiDay = 21;
   const env = makeEnv({});
   await env.STATE.put("ranking:2026-11-21", "1");
+  await seedConfirmedPending(env); // F3: gate first — seed a confirmed pending so the tick reaches the claim check
   const out = await rankingTick(env, {});
   ok("P0-3 dup: second tick for same release is dup", out && out.dup === true, JSON.stringify(out));
 }
