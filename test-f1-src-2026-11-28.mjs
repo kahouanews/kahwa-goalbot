@@ -296,12 +296,15 @@ async function allGuardLines(env) { // every flushed guard:log line (all puts, n
   ok("T7 f1Tick flag '0' -> via off, 0/0, zero fetches", s.ok === false && s.via === "off" && s.results === 0 && s.standings === 0 && mock.calls.length === 0 && subCount() === 0, JSON.stringify(s) + " calls=" + mock.calls.length);
 }
 
-// ---------- (11) round derivation: o.round > KV src:f1:current-round > fallback 22 ----------
+// ---------- (11) round derivation: o.round > KV src:f1:current-round > fallback 23 ----------
+// 2026-12-03 (Wave 6 G2-P2-2): fallback moved 22 -> 23 — Qatar (r22) ran
+// 29-30 Nov (Jolpica: 22 results, winner Antonelli), so the stale r22
+// fallback would re-serve a finished round; Abu Dhabi (r23) runs 6 Dec.
 {
   resetMock();
   const env = fakeEnv();
-  const s = await f1Tick(env, { season: "2026" }); // no round, no KV -> fallback 22
-  ok("D1 f1Tick no round + no KV -> fallback round 22 (Qatar, Jolpica-verified)", s.round === "22" && mock.calls.some((u) => u.includes("/2026/22/results.json")), JSON.stringify(s) + " " + mock.calls.join("|"));
+  const s = await f1Tick(env, { season: "2026" }); // no round, no KV -> fallback 23
+  ok("D1 f1Tick no round + no KV -> fallback round 23 (Abu Dhabi, Qatar r22 already run)", s.round === "23" && mock.calls.some((u) => u.includes("/2026/23/results.json")), JSON.stringify(s) + " " + mock.calls.join("|"));
 }
 {
   resetMock();
