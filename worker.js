@@ -4286,7 +4286,7 @@ function emeraldLineupLayers(d) { // PURE: d = {lg, home:{en,ar,formation,coach,
     let r = 0, prevGi = -1; // y(r) = 522 + 37r + 12*gi(r); label on each group's first player
     for (const p of xi) {
       const gi = POSRANK[p.pos] ?? 3, y = 522 + 37 * r + 12 * gi;
-      emT(L, String(p.j), 24, EM_PAL.AC, x2 - 34, y, H, 52, EM_LAT_F);
+      emT(L, String(p.j || 99), 24, EM_PAL.AC, x2 - 34, y, H, 52, EM_LAT_F); // 2026-12-03 (wave6 G2-P1): a missing jersey renders 99, never the literal text "undefined"
       emTR(L, p.n, 25, EM_PAL.WH, x2 - 74, y, H, 279);
       if (gi !== prevGi) emT(L, POSGRP_AR[gi], 19, EM_PAL.SUB, x1 + 47, y, H, 80);
       prevGi = gi; r++;
@@ -12623,7 +12623,7 @@ async function lineupRun__0(env, dry = false) {
           eid = String(e.id);
         } else {
           let j; try { j = await (await fetch(`https://site.api.espn.com/apis/site/v2/sports/soccer/${L.k}/summary?event=${eid}`, EH)).json(); } catch { out.push({ kind: "lineup_skip", home: e.home, away: e.away, lg: luLg, fmId: e.id, skip: "espn_fetch" }); continue; } // 2026-11-26 (lineup radical fix): was a silent continue
-          ro = (j.rosters || []).map((r) => ({ team: r.team?.displayName, home: r.homeAway === "home", f: r.formation, xi: (r.roster || []).filter((p) => p.starter).map((p) => ({ n: p.athlete?.displayName, j: p.jersey, pos: ESPN_POS[(p.athlete?.position || {}).abbreviation] || (p.athlete?.position || {}).abbreviation || "" })) }));
+          ro = (j.rosters || []).map((r) => ({ team: r.team?.displayName, home: r.homeAway === "home", f: r.formation, xi: (r.roster || []).filter((p) => p.starter).map((p) => ({ n: p.athlete?.displayName, j: p.jersey || 99, /* 2026-12-03 (wave6 G2-P1): same || 99 the FotMob arm and the caption (g113-F3) already carry — a jersey-less ESPN starter used to render literal "undefined" on the emerald card and fall back to the raw English name */ pos: ESPN_POS[(p.athlete?.position || {}).abbreviation] || (p.athlete?.position || {}).abbreviation || "" })) }));
           fromEspn = ro.length === 2 && ro.every((r) => r.xi.length === 11);
           if (!fromEspn) { // 2026-11-16 (radical, Somalia-Ghana + Sudan-Senegal): ESPN's summary carries NO XI in the pre-match window for CAF qualifiers — the lineup was skipped entirely. FotMob HAS the full XI (11 starters + formation + coach). Fall back to it instead of skipping.
             ro = await fmXi();
@@ -12704,7 +12704,7 @@ async function lineupRun__0(env, dry = false) {
       let luFailWhy = ""; // 2026-11-28 (cards radical fix #4): stage of the lineup-card failure (chain_fail / budget / validate_fail / validate_empty / hedged_template) — persisted in the mc record + lineup_skip so the next failure's sub-cause is captured, not guessed
       if (EMERALD_ON(env)) {
         try {
-          const luXi = (src, lines) => { const byJ = new Map(); for (const ln of lines) { const m = ln.match(/^(\d+)\.\s*(.*)$/); if (m) byJ.set(Number(m[1]), m[2]); } return (src || []).map((p) => ({ n: byJ.get(p.j) ?? p.n, j: p.j, pos: p.pos })); }; // names mapped by jersey: the translated lines are in jersey-sorted order, the card takes the source order
+          const luXi = (src, lines) => { const byJ = new Map(); for (const ln of lines) { const m = ln.match(/^(\d+)\.\s*(.*)$/); if (m) byJ.set(Number(m[1]), m[2]); } return (src || []).map((p) => ({ n: byJ.get(p.j || 99) ?? p.n, j: p.j || 99, pos: p.pos })); }; // names mapped by jersey: the translated lines are in jersey-sorted order, the card takes the source order; 2026-12-03 (wave6 G2-P1): || 99 — the translated lines are keyed by p.j || 99, so an undefined jersey missed byJ and fell back to the raw English name
           const luData = { lg: L.ar, date: e.date, label: hedged ? "expected" : "official", // N-P1-8 Part D: the card must agree with the caption; unknown keys are ignored by a template that does not read it
             home: { en: ro[0].team, ar: im[0], formation: ro[0].f || "", coach: im[4] === "-" ? "" : im[4], xi: luXi(srcXi.get(ro[0].team), im[2].split("\n")) },
             away: { en: ro[1].team, ar: im[1], formation: ro[1].f || "", coach: im[5] === "-" ? "" : im[5], xi: luXi(srcXi.get(ro[1].team), im[3].split("\n")) } };
