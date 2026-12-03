@@ -31,9 +31,17 @@ function fakeEnv(seeds = {}, extra = {}) {
   globalThis.fetch = realFetch;
 }
 
-// (B) cupsTick order loop: comp 1 throws (corrupt cxg state), comp 2 must still post.
+// (B) cupsTick order loop: comp 1 throws (corrupt cxst standings cache), comp 2 must still post.
 // Two real group comps in-window on 2026-12-03 (cafcl, cafcc); the rotation
 // picks which runs first, so the corrupt seed follows the computed order.
+// 2026-12-03 (Wave 6 G5-F6 supersedes the old vehicle): the trigger used to
+// be a corrupt cxg: state, but G5-F6 guards that parse (corrupt cxg: reads
+// as empty, and the comp now posts its fresh round instead of dying — the
+// old behaviour permanently killed one competition's group posts on a single
+// corrupt value). The containment purpose is unchanged, so the vehicle is
+// now a corrupt cxst: standings cache: cxStandings' STATE.get(ck, "json")
+// still throws on it (unguarded parse, not a G5-F6 site), inside the loop,
+// and cupsTick's per-competition catch must contain it.
 {
   const NOW = Date.parse("2026-12-03T22:00:00Z");
   const KO = Date.parse("2026-12-03T19:00:00Z"); // lastKO = KO, now-lastKO = 3h: past the 118min gate, inside the 48h fresh window
@@ -46,7 +54,7 @@ function fakeEnv(seeds = {}, extra = {}) {
   const ev = [{ id: "e1", ko: KO, st: "post", done: true, name: "STATUS_FULL_TIME", teams: [] }];
   const seeds = {
     ["cxact:" + bucket]: JSON.stringify(["cafcl", "cafcc"]),
-    ["cxg:" + firstId]: "{corrupt", // corrupt state JSON: cxGroupTick__0 throws on JSON.parse
+    ["cxst:" + LG[firstId]]: "{corrupt", // corrupt standings cache JSON: cxStandings throws on STATE.get(ck, "json")
     ["t2sb:" + LG.cafcl + ":20261203"]: JSON.stringify(ev),
     ["t2sb:" + LG.cafcl + ":20261202"]: JSON.stringify(ev),
     ["t2sb:" + LG.cafcc + ":20261203"]: JSON.stringify(ev),

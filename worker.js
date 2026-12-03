@@ -13770,7 +13770,7 @@ async function t2Standings(env, C) { // -> {rows, sig, psig, n} with clean Arabi
 // all-completed behaviour is kept, so T2 leagues are unaffected.
 async function t2Form(env, C, T, o = {}) {
   if (C.uefa) return { fetched: 0, bad: [] };
-  const key = `t2form:${C.lg}`, cache = JSON.parse((await env.STATE.get(key)) || "{}"), max = o.max ?? 20;
+  const key = `t2form:${C.lg}`; let cache; try { cache = JSON.parse((await env.STATE.get(key)) || "{}"); } catch { cache = {}; } if (!cache || typeof cache !== "object") cache = {}; const max = o.max ?? 20; // 2026-12-03 (Wave 6 G5-F6): a corrupt form cache reads as empty, never throws (wg43-F02 pattern)
   const need = T.rows.filter((r) => o.all || !cache[r.id] || cache[r.id].n !== r.P).slice(0, max);
   let fetched = 0;
   for (let i = 0; i < need.length; i += 6) await Promise.all(need.slice(i, i + 6).map(async (r) => {
@@ -13902,9 +13902,11 @@ async function t2Publish(env, C, T, kind, dry, out, why, sim = false, now = Date
     if (!send2Ok(t2Res)) { out.push({ lg: C.lg, kind, skip: t2Res && t2Res.why && t2Res.why !== "refused" ? "send2 refused (" + t2Res.why + ")" : "send2 refused (banned word or daily cap)" }); return false; } // 2026-11-27 (N-P0-4): judge by send2's delivery outcome — a budget/Make failure must not write history/snapshot
     Object.assign(out[out.length - 1], { lg: C.lg, t2kind: kind, why, story: "", round: T.n, emerald_endround: image ? "card" : "text-only" });
     if (!dry || sim) {
-      const hist = JSON.parse((await env.STATE.get(`t2hist:${C.lg}`)) || "[]"); hist.unshift({ t: now, sig: T.sig, psig: T.psig, n: T.n, kind });
-      await env.STATE.put(`t2hist:${C.lg}`, JSON.stringify(hist.slice(0, 12)), { expirationTtl: 86400 * 300 });
-      await env.STATE.put(`t2snap:${C.lg}`, JSON.stringify(Object.fromEntries(T.rows.map((r) => [r.id, r.P]))), { expirationTtl: 86400 * 300 });
+      try {
+        const hist = JSON.parse((await env.STATE.get(`t2hist:${C.lg}`)) || "[]"); hist.unshift({ t: now, sig: T.sig, psig: T.psig, n: T.n, kind });
+        await env.STATE.put(`t2hist:${C.lg}`, JSON.stringify(hist.slice(0, 12)), { expirationTtl: 86400 * 300 });
+        await env.STATE.put(`t2snap:${C.lg}`, JSON.stringify(Object.fromEntries(T.rows.map((r) => [r.id, r.P]))), { expirationTtl: 86400 * 300 });
+      } catch (e) { try { await guardLog(env, "t2_hist_fail", C.lg + " :: " + String((e && e.message) || e).slice(0, 80), [C.lg, kind, "round " + T.n]); } catch {} } // 2026-12-03 (Wave 6 G5-F5): the post already went out — a corrupt history or a failing snapshot write must not throw after send2 (the tick aborts, the dayKey stays unsealed, the 30-day t2Claim never releases, and the round table is lost for up to 30 days). Return true below: the caller seals the dayKey and the claim stays as dedupe.
     }
     return true;
   }
@@ -13922,9 +13924,11 @@ async function t2Publish(env, C, T, kind, dry, out, why, sim = false, now = Date
   } // story plan (prio 4) -> quota gate (30/24h), never Make. 2026-11-30 (B1 follow-up F3): pubOff, not ENABLED2 — this is a SECOND publisher, reached after send2 returns, so the send2 gate alone would not have silenced it during the 30 Nov stop.
   Object.assign(out[out.length - 1], { storyOk, storyWhy });
   if (!dry || sim) {
-    const hist = JSON.parse((await env.STATE.get(`t2hist:${C.lg}`)) || "[]"); hist.unshift({ t: now, sig: T.sig, psig: T.psig, n: T.n, kind });
-    await env.STATE.put(`t2hist:${C.lg}`, JSON.stringify(hist.slice(0, 12)), { expirationTtl: 86400 * 300 });
-    await env.STATE.put(`t2snap:${C.lg}`, JSON.stringify(Object.fromEntries(T.rows.map((r) => [r.id, r.P]))), { expirationTtl: 86400 * 300 });
+    try {
+      const hist = JSON.parse((await env.STATE.get(`t2hist:${C.lg}`)) || "[]"); hist.unshift({ t: now, sig: T.sig, psig: T.psig, n: T.n, kind });
+      await env.STATE.put(`t2hist:${C.lg}`, JSON.stringify(hist.slice(0, 12)), { expirationTtl: 86400 * 300 });
+      await env.STATE.put(`t2snap:${C.lg}`, JSON.stringify(Object.fromEntries(T.rows.map((r) => [r.id, r.P]))), { expirationTtl: 86400 * 300 });
+    } catch (e) { try { await guardLog(env, "t2_hist_fail", C.lg + " :: " + String((e && e.message) || e).slice(0, 80), [C.lg, kind, "round " + T.n]); } catch {} } // 2026-12-03 (Wave 6 G5-F5): same guard as the emerald branch above — the post already went out, a history/snapshot failure must not throw after send2
   }
   return true;
 }
@@ -14008,7 +14012,7 @@ async function table2Tick(env, o = {}) {
       // 2026-11-26 (UECL 52-min delay): a stale FotMob "in" must not veto the round — corroborate with ESPN's scoreboard (independent source, only when something still looks live; null = unreachable = old behaviour)
       let espnDone = null;
       if (evT.some((e) => e.ko <= now && !t2Terminal(e))) { try { espnDone = await t2EspnDone(env, C.lg, today); } catch { espnDone = null; } }
-      const hist = JSON.parse((await env.STATE.get(`t2hist:${C.lg}`)) || "[]"), last = hist[0];
+      let hist; try { hist = JSON.parse((await env.STATE.get(`t2hist:${C.lg}`)) || "[]"); } catch { hist = []; } if (!Array.isArray(hist)) hist = []; const last = hist[0]; // 2026-12-03 (Wave 6 G5-F6): a corrupt history reads as empty, never throws — the data branch below then reports "data-no-history" (same as a first sighting)
       const { allT, doneT, live } = t2RoundOver(evT, espnDone);
       // P2-8 (2026-11-27): log the ESPN corroboration hit/miss for this tick — a silent name-mismatch (FotMob/ESPN spelling drift) used to disable the PR #55 fix with no trace. "corr=h/t" + the missed pairs, rendered by t2TickSummary.
       if (espnDone) { const pend = evT.filter((e) => e.ko <= now && !t2Terminal(e)); const miss = pend.filter((e) => !espnDone.has(t2EspnKey(e))); out.push({ lg: C.lg, kind: "espn-corr", corr: `${pend.length - miss.length}/${pend.length}` + (miss.length ? " miss=" + miss.map((e) => `${e.home || "?"}-${e.away || "?"}`).join(",") : "") }); }
@@ -14018,7 +14022,7 @@ async function table2Tick(env, o = {}) {
         const lastKO = Math.max(...doneT.map((e) => e.ko));
         if (now - lastKO > 14 * 3600000) { if (!dry || o.sim) await env.STATE.put(dayKey, "stale", { expirationTtl: 172800 }); out.push({ lg: C.lg, skip: "stale (>14h after last kickoff), not posted" }); continue; }
         const seenK = `t2seen:${C.lg}:${today}`, seen = +(await env.STATE.get(seenK) || 0);
-        const snap = JSON.parse((await env.STATE.get(`t2snap:${C.lg}`)) || "null"); // moved up: decides the settle (t2Stale guards the table when a snap exists, so the wait is pure delay for UEFA)
+        let snap; try { snap = JSON.parse((await env.STATE.get(`t2snap:${C.lg}`)) || "null"); } catch { snap = null; } // moved up: decides the settle (t2Stale guards the table when a snap exists, so the wait is pure delay for UEFA) — 2026-12-03 (Wave 6 G5-F6): a corrupt snapshot reads as absent, never throws
         if (!seen) { if (!dry || o.sim) await env.STATE.put(seenK, String(now), { expirationTtl: 172800 }); // settle: wait one more tick
           if (!C.uefa && !o.sim && !o._pf) { o._pf = 1; const T0 = await t2Standings(env, C); if (!T0.err) await t2Form(env, C, T0, { all: true }); } // prefetch (one league per tick: 50-subrequest limit) last-5 form (20 requests) so the posting tick stays light
           out.push({ lg: C.lg, wait: "settle-start" });
@@ -14067,10 +14071,10 @@ async function table2Tick(env, o = {}) {
       const T = await t2Standings(env, C);
       if (T.err) { out.push({ lg: C.lg, skip: T.err }); continue; }
       if (T.psig === last.psig || hist.some((h) => h.psig === T.psig)) { out.push({ lg: C.lg, skip: "data-psig-unchanged" }); continue; }
-      { const snap = JSON.parse((await env.STATE.get(`t2snap:${C.lg}`)) || "null"); // a change caused by games (played count moved) is never a "data" post: those belong to a match day (14 h rule)
+      { let snap; try { snap = JSON.parse((await env.STATE.get(`t2snap:${C.lg}`)) || "null"); } catch { snap = null; } // a change caused by games (played count moved) is never a "data" post: those belong to a match day (14 h rule) — 2026-12-03 (Wave 6 G5-F6): a corrupt snapshot reads as absent, never throws (then "data-no-snap" below)
         if (!snap) { out.push({ lg: C.lg, skip: "data-no-snap" }); continue; }
         if (T.rows.some((r) => snap[r.id] !== r.P)) { out.push({ lg: C.lg, skip: "data-game-change" }); continue; } }
-      const pend = JSON.parse((await env.STATE.get(`t2pend:${C.lg}`)) || "null");
+      let pend; try { pend = JSON.parse((await env.STATE.get(`t2pend:${C.lg}`)) || "null"); } catch { pend = null; } // 2026-12-03 (Wave 6 G5-F6): a corrupt pending marker reads as absent, never throws (then "data-pend" below)
       if (!pend || pend.psig !== T.psig) { if (!dry || o.sim) await env.STATE.put(`t2pend:${C.lg}`, JSON.stringify({ psig: T.psig, t: now }), { expirationTtl: 86400 }); out.push({ lg: C.lg, wait: "data-pend" }); continue; } // must be seen twice
       if (now - last.t < 12 * 3600000 && now - last.t > 8 * 3600000) { out.push({ lg: C.lg, wait: "data-cooldown" }); continue; } // cooldown window
       if ((!dry || o.sim) && env.STATE.doDown) { try { await guardLog(env, "t2_state_unreadable", "doDown: hist/snap/t2pend reads fell back to legacy KV", [C.lg, "data"]); } catch {} out.push({ lg: C.lg, skip: "state-unreadable (doDown — fail closed, no data post)" }); continue; } // B1-Q3: this branch's whole dedupe (last, psig history, snap, t2pend, t2chk) is read through fill() — unreadable state must stop it, not pass it
@@ -14357,7 +14361,7 @@ function cxClinched(C, g) {
   return cand.filter((r, i) => allDone ? i < spots : cand.filter((o) => o.id !== r.id && o.PTS + 3 * Math.max(0, G - o.P) >= r.PTS).length < spots);
 }
 async function cxGroupTick__0(env, C, now, dry, out, doPost) { // -> "posted" | "" ; light unless doPost
-  const st = JSON.parse((await env.STATE.get("cxg:" + C.id)) || "{}"); st.k = st.k || {}; st.q = st.q || {};
+  let st; try { st = JSON.parse((await env.STATE.get("cxg:" + C.id)) || "{}"); } catch { st = {}; } if (!st || typeof st !== "object") st = {}; st.k = st.k || {}; st.q = st.q || {}; // 2026-12-03 (Wave 6 G5-F6): a corrupt group state reads as empty, never throws (wg43-F02 pattern) — the baselines below then re-derive from the standings
   const today = t2ymdDZ(now), yest = t2ymdDZ(now - 86400000), tom = t2ymdDZ(now + 86400000);
   let evT = await t2Day(env, C.lg, today, 900), evY = await t2Day(env, C.lg, yest, 3600); if (!evT || !evY) { out.push({ id: C.id, skip: "t2day null" }); return ""; }
   if (evT.some((e) => e.ko <= now && !t2Terminal(e))) evT = (await t2Day(env, C.lg, today, 0)) || evT; // 2026-11-16: the t2sb cache can show a finished match as still live (stale while the 17:00Z games were in progress) and block the standings tick all evening — refresh today when anything looks live (same mitigation as table2Tick)
@@ -14397,7 +14401,7 @@ async function cxGroupTick__0(env, C, now, dry, out, doPost) { // -> "posted" | 
             const aMsg = await resolveCheap(`📊 ترتيب ${C.ar} بعد الجولة ${akk}\n\n${aLines}\n\n#[[${C.ar}]] #الترتيب`, env);
             const aRes = await publishAlbum(env, { key: `cxg:${C.id}:${akk}:${akey}`, images: aImgs, message: aMsg, story: aStory, storyKind: "cxgroup", tier: "R", dry });
             out.push({ id: C.id, kind: "cxgroup_album", groups: akey, round: akk, images: aImgs, ...aRes });
-            if (!dry && (aRes.via === "chain" || aRes.via === "make_first_card")) { st.k[akey] = aHi; await env.STATE.put("cxg:" + C.id, JSON.stringify(st), { expirationTtl: 400 * 86400 }); return "posted"; }
+            if (!dry && (aRes.via === "chain" || aRes.via === "make_first_card" || aRes.via === "dup" || aRes.via === "dup_block")) { st.k[akey] = aHi; await env.STATE.put("cxg:" + C.id, JSON.stringify(st), { expirationTtl: 400 * 86400 }); return "posted"; } // 2026-12-03 (Wave 6 G5-F2): "dup"/"dup_block" count as delivered — the album IS out (publishAlbum deduped it), so the baseline seals; the old condition retried the album every tick for up to 48 h. Same set as ALB_DELIVERED (albDrain) and t2RoundAlbum.
           }
         }
       }
@@ -14766,6 +14770,7 @@ async function publishAlbum(env, o) { // o: {key, images[], message, story?, sto
       await env.STATE.put(mon, String(c + 1), { expirationTtl: 3456000 });
       const r = await fetch(env.MAKE_WEBHOOK3, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ message: msg, link: "", image: images[0] }) }).catch(() => null);
       via = r && r.ok ? "make_first_card" : "fail"; provider = "make";
+      if (!(r && r.ok)) { const cur = parseInt((await env.STATE.get(mon)) || "0") || 0; await env.STATE.put(mon, String(Math.max(0, cur - 1)), { expirationTtl: 3456000 }); } // 2026-12-03 (Wave 6 G5-F8): refund the monthly-cap slot when the Make fetch fails (throw or non-2xx) — the old code burned one of the 450 slots per failed attempt; the re-read shape mirrors the G3-F4 Make refunds, and only runs when the increment above actually happened (never on the cap-reached path)
     } else via = "fail";
   } else via = "fail";
   const out = via === "chain" || via === "make_first_card";
@@ -14784,7 +14789,7 @@ function holdUntil(now = Date.now(), to = HOLD_TO) { // Algiers 00:30-10:30 -> 1
   const m = dzHM(now); if (m < 30 || m >= to) return 0;
   const d = new Date(now + 3600000); d.setUTCHours(Math.floor(to / 60), to % 60, 0, 0); return d.getTime() - 3600000;
 }
-async function albQueue(env, item) { const q = JSON.parse((await env.STATE.get("albq")) || "[]"); if (!q.some((x) => x.key === item.key)) q.push(item); await env.STATE.put("albq", JSON.stringify(q.slice(-12)), { expirationTtl: 3 * 86400 }); }
+async function albQueue(env, item) { let q; try { q = JSON.parse((await env.STATE.get("albq")) || "[]"); } catch { q = []; } if (!Array.isArray(q)) q = []; if (!q.some((x) => x.key === item.key)) q.push(item); await env.STATE.put("albq", JSON.stringify(q.slice(-12)), { expirationTtl: 3 * 86400 }); } // 2026-12-03 (Wave 6 G5-F6): a corrupt queue reads as empty, never throws (wg44-F01 pattern)
 // N-P0-5 (2026-11-27): a failed queued album is RETAINED until publishAlbum
 // returns success/duplicate — the old code spliced + persisted the shortened
 // queue BEFORE publishing, so a cap/fail/guard_block loss was permanent (the
@@ -14800,7 +14805,7 @@ const ALB_RETRY_MS = 15 * 60000; // backoff step: +15m, +30m, +45m
 const ALB_DELIVERED = new Set(["chain", "make_first_card", "dup", "dup_block", "dry"]);
 const ALB_PERMANENT = new Set(["banned", "three_clock_missing", "bad_images"]);
 async function albDrain(env, now = Date.now(), dry = false) { // at most one due album per call
-  const q = JSON.parse((await env.STATE.get("albq")) || "[]"); if (!q.length) return null;
+  let q; try { q = JSON.parse((await env.STATE.get("albq")) || "[]"); } catch { q = []; } if (!Array.isArray(q)) q = []; if (!q.length) return null; // 2026-12-03 (Wave 6 G5-F6): a corrupt queue reads as empty, never throws (wg44-F01 pattern)
   const i = q.findIndex((x) => (x.due || 0) <= now); if (i < 0) return null;
   const it = q[i];
   const saveQ = async () => { if (!dry) await env.STATE.put("albq", JSON.stringify(q), { expirationTtl: 3 * 86400 }); };
@@ -15219,9 +15224,14 @@ const GOALBOT = {
       try { await phantomAudit(env); res.phantom = "ok"; } catch (e) { res.phantom = "throw"; try { await guardLog(env, "daily_06_throw", "phantom :: " + String((e && e.message) || e).slice(0, 120), []); } catch {} }
       try { await guardLog(env, "daily_06", `fixtures=${res.fixtures} mapping=${res.mapping} phantom=${res.phantom}`, []); } catch {}
     })()); return; } // DESIGN §7.2: the phantom audit runs on the existing 06:00 tick (no new cron slot — cron triggers are at 5/5 free)
-    if (c === "0 9 * * *" || (daily && hU === 9)) { ctx.waitUntil(standingsRun(env).then(() => bracketRun(env))); return; }
+    if (c === "0 9 * * *" || (daily && hU === 9)) { ctx.waitUntil((async () => { // 2026-12-03 (Wave 6 G5-F3): per-step try/catch, 06:00 pattern — a standingsRun throw used to silently skip bracketRun for the day with no guard line
+      const res = {};
+      try { await standingsRun(env); res.standings = "ok"; } catch (e) { res.standings = "throw"; try { await guardLog(env, "daily_09_throw", "standings :: " + String((e && e.message) || e).slice(0, 120), []); } catch {} }
+      try { await bracketRun(env); res.bracket = "ok"; } catch (e) { res.bracket = "throw"; try { await guardLog(env, "daily_09_throw", "bracket :: " + String((e && e.message) || e).slice(0, 120), []); } catch {} }
+      try { await guardLog(env, "daily_09", `standings=${res.standings} bracket=${res.bracket}`, []); } catch {}
+    })()); return; }
     if (daily && hU === 8) { ctx.waitUntil(nbaSummaryTick(env).then(async (out) => { const r = (out || [])[0] || {}; await guardLog(env, "nba_summary", r.posted ? `posted ${r.games} games via ${r.via}` : `skip=${r.skip || "?"}`, [r.day || ""]); }).catch(async (e) => { await guardLog(env, "nba_summary_throw", String((e && e.message) || e).slice(0, 200), []).catch(() => null); })); return; } // NBA nightly summary 09:00 CET (08:00 UTC) — regular season + Round 1 only; 0 games = no post. 2026-11-25: the tick outcome is guard-logged (one nba_summary line/day) — before this fix the branch swallowed the result, so the 25 Nov miss was silent (zero NBA guard entries). 2026-11-27 (P2-2): a throw inside the tick is now logged as nba_summary_throw (like table2_throw) instead of swallowed.
-    if ((tU.getUTCDay() === 4 || tU.getUTCDay() === 5 || tU.getUTCDay() === 6) && hU === 17 && mU === 0) { ctx.waitUntil(awardsTick(env).then(async (out) => { const p = out && out.potw, t = out && out.totw; await guardLog(env, "awards_tick", `md${(out && out.round) || "?"} potw=${p ? (p.posted ? "posted" : p.dup ? "dup" : p.err || "skip") : "?"} totw=${t ? (t.posted ? "posted" : t.dup ? "dup" : t.err || "skip") : "?"}`, []).catch(() => null); }).catch(() => null)); return; } // 2026-11-26 (weekly awards): UCL POTW + TOTW, Thu 17:00 UTC primary, Fri/Sat 17:00 UTC catch-up for the lagging UEFA hub; fail-closed, never a stale week
+    if ((tU.getUTCDay() === 4 || tU.getUTCDay() === 5 || tU.getUTCDay() === 6) && hU === 17 && mU === 0) { ctx.waitUntil(awardsTick(env).then(async (out) => { const p = out && out.potw, t = out && out.totw; await guardLog(env, "awards_tick", `md${(out && out.round) || "?"} potw=${p ? (p.posted ? "posted" : p.dup ? "dup" : p.err || "skip") : "?"} totw=${t ? (t.posted ? "posted" : t.dup ? "dup" : t.err || "skip") : "?"}`, []).catch(() => null); }).catch(async (e) => { await guardLog(env, "awards_throw", String((e && e.message) || e).slice(0, 200), []).catch(() => null); })); return; } // 2026-11-26 (weekly awards): UCL POTW + TOTW, Thu 17:00 UTC primary, Fri/Sat 17:00 UTC catch-up for the lagging UEFA hub; fail-closed, never a stale week — 2026-12-03 (Wave 6 G5-F4): the old .catch(() => null) swallowed a tick throw silently; same pattern as nba_summary_throw above
     if (daily && hU !== 10) return;
     if (c === "0 10 * * *" || daily) { ctx.waitUntil(onThisDayRun(env).then(() => cxPrep(env))); return; } // weekly scorersRun replaced by per-league scorersCard after each round (2026-10-26)
     if ((c === "*/5 * * * *" || m5) && env.TABLE_V2 === "true" && env.TABLE_V2_CRON === "slot" && mU % 15 === 10) { ctx.waitUntil(table2Tick(env).then(async (out) => { const s = t2TickSummary(out); if (s) await guardLog(env, "table2_tick", s, []).catch(() => null); }).catch(async (e) => { await guardLog(env, "table2_throw", String((e && e.message) || e).slice(0, 200), []).catch(() => null); }).finally(() => fpFlush(env))); return; } // 2026-11-26 (UECL table "missing" ~50 min, zero trace): the slot discarded table2Tick's out[] and swallowed throws — now one table2_tick line per non-empty tick + table2_throw on failure (same pattern as the NBA/awards slots)
@@ -15386,7 +15396,7 @@ const GOALBOT = {
       const q = new URL(req.url).searchParams;
       if (!env.BULLETIN_TOKEN || q.get("t") !== env.BULLETIN_TOKEN) return new Response("no", { status: 403 });
       if (q.get("check") === "1") { const d = await fifaRankingFetch(env); if (d.err) return Response.json({ ok: false, err: d.err }); let last = null; try { last = JSON.parse((await env.STATE.get("ranking:last")) || "null"); } catch { last = null; } return Response.json({ ok: true, current: d.updated, next: d.next, stored: last, dup: !!(last && last.updated === d.updated.iso), top1: d.rows[0], alg: d.alg, src: d.via, card: rankingCardUrl(d.rows, d.updated) }); }
-      if (q.get("clear") === "1") { await env.STATE.delete("ranking:last"); const c = JSON.parse((await env.STATE.get("ranking:last")) || "null"); return Response.json({ ok: true, cleared: true, stored: c }); } // 2026-11-18 FIFA re-trigger: delete the DO+KV dup guard (ranking:last lives in the QuotaDO, not KV — API deletes cannot reach it)
+      if (q.get("clear") === "1") { const before = await env.STATE.get("ranking:last"); await env.STATE.delete("ranking:last"); let c = null; try { c = JSON.parse((await env.STATE.get("ranking:last")) || "null"); } catch { c = null; } return Response.json({ ok: true, cleared: before != null, stored: c }); } // 2026-11-18 FIFA re-trigger: delete the DO+KV dup guard (ranking:last lives in the QuotaDO, not KV — API deletes cannot reach it) — 2026-12-03 (Wave 6 G5-F7): cleared reports whether a value EXISTED before the delete (a delete of a missing key also returns true, so the re-read alone cannot distinguish); the re-read parse is guarded like the check route
       if (q.get("seed") === "1") { const r = await rankingSeed(env, q.get("force") === "1"); return Response.json(r, { status: r.ok ? 200 : 409 }); } // one-time deploy step: seed ranking:last with the current official release (7 Oct) so the first cron run does not re-post it — re-seed needs force=1
       return Response.json(await rankingTick(env, { dry: q.get("dry") === "1" }));
     }
