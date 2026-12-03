@@ -57,7 +57,11 @@ const shedLines = () => getGuardBuf().filter((l) => l.what === "delete_shed");
   check("F02-A shed reports failure (false)", r === false, "got " + JSON.stringify(r));
   check("F02-A shed is guard-logged", shedLines().length === 1 && shedLines()[0].text === "t2del:a", JSON.stringify(getGuardBuf()));
   check("F02-A KV row survives the shed (resurrects)", store.has("t2del:a"));
-  check("F02-A in-tick re-read is still null (memo)", (await env.STATE.get("t2del:a")) === null);
+  // 2026-12-03 (Wave 6 G3-F3): supersedes the old pin ("in-tick re-read is
+  // still null") — a failed durable delete must not leave a phantom memo
+  // tombstone; the in-tick re-read re-reads the store and sees the value
+  // the shed left behind.
+  check("F02-A in-tick re-read sees the surviving value (no phantom null)", (await env.STATE.get("t2del:a")) === "V-A");
 }
 // F02-B — DO accepts the tombstone -> true.
 {
