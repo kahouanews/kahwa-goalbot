@@ -8564,11 +8564,13 @@ async function tsdbEvents(env, dates, ttl = 3600) { // Algerian Ligue 1 via TheS
   for (let t = d0; t <= d1 && out.length < 40; t += 86400000) {
     const ds = new Date(t).toISOString().slice(0, 10), key = "tsdb:" + ds;
     let ev = await env.STATE.get(key, "json");
-    if (!ev) {
+    if (!ev || !ev.length) { // 2026-12-03 (wave6 G3-F1): a cached [] is a MISS, not a confirmed empty day — [] is truthy, so one soft-empty upstream body ({"events": null}, seen live) poisoned the Algeria leg for the full TTL. Same rule as espnEvents / koFetchDay / the tennis leg.
       try {
-        const j = await (await fetch(`https://www.thesportsdb.com/api/v1/json/123/eventsday.php?d=${ds}&l=4753`, EH)).json();
+        const r = await fetch(`https://www.thesportsdb.com/api/v1/json/123/eventsday.php?d=${ds}&l=4753`, EH);
+        if (!r.ok) throw new Error("tsdb http " + r.status);
+        const j = await r.json();
         ev = (j.events || []).map((e) => ({ id: "t" + e.idEvent, date: `${e.dateEvent}T${(e.strTime || "00:00:00").slice(0, 8)}Z`, st: e.intHomeScore != null && e.intHomeScore !== "" ? "post" : "pre", home: e.strHomeTeam, away: e.strAwayTeam, pop: 1 }));
-        try { await env.STATE.put(key, JSON.stringify(ev), { expirationTtl: ttl }); } catch {} // g77-resume F1: put failure must not void fetched events (cf. srcFbFetch365/srcFbFetchFotmob/koFetchDay); uncached data is re-fetched next tick
+        if (ev.length) { try { await env.STATE.put(key, JSON.stringify(ev), { expirationTtl: ttl }); } catch {} } // g77-resume F1: put failure must not void fetched events (cf. srcFbFetch365/srcFbFetchFotmob/koFetchDay); uncached data is re-fetched next tick — and an empty day is never cached, so the next tick re-fetches instead of serving the poisoned []
       } catch { ev = []; }
     }
     out.push(...ev);
