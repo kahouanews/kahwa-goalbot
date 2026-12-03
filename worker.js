@@ -8027,8 +8027,9 @@ async function bufferPost(env, text, image = "", video = "", fbType = "post", op
     // TEXT guard above still blocks (mangled names / Latin caption).
     // 2026-11-28 (Yanga–MCA follow-up, Opus Fix 3 second half): the degrade line says WHAT failed; lineup_name_unresolved says WHOSE name is untranslated — the dictionary gap (Bangoura / Naidji) gets fixed instead of papered over. Only for lineups: other kinds degrade on bad layers for other reasons (bad crest, dead URL).
     if (bi.length) { const good = urls.filter((_, i) => !perUrl[i].length); await guardLog(env, (opts && opts.imgDegradedWhat) || "img_degraded", text, bi.map((x) => "img:" + x)); if ((opts && opts.imgDegradedWhat) === "lineup_img_degraded") { try { await guardLog(env, "lineup_name_unresolved", text, bi.map((x) => "img:" + x)); } catch {} } image = good.length === 1 && !Array.isArray(image) ? good[0] : good.length ? good : ""; } }
-  const pubK = env.PUB_DEDUPE === "false" ? "" : "pub:" + (await sha16([fbType, TAGS_V2_ON ? tgSplit(text)[0] : text, image, video].join("|"))); // hashtag v2: body only
-  if (pubK && !(await claimOnce(env, pubK, 3600))) { await guardLog(env, "dup_publish", text, [fbType]); return "dup_block"; } // truthy: callers never fall back to Make. 2026-11-20 (duplicate Ronaldo goal): TTL 12h -> 1h — an orphaned pub: claim (tick killed between claim and release) blocked Galeno's true equalizer for 12h; 1h bounds the orphan window while still deduping same-tick retries. The claim is released on EVERY non-publish return via the try/finally below (quota_skip was the only orphan path; guard_block/plan_block happen before the claim).
+  const dedupKey = opts && opts.dedupKey ? String(opts.dedupKey) : ""; // G4-01 (2026-12-03): the NBA path passes its canonical cid here — the backstop keys on the GAME, not the caption text, so a drifted caption cannot slip past it. 12h TTL matches the 12h freshness window; the finally below still releases on every non-publish return, so the orphan window stays bounded (the 2026-11-20 12h->1h lesson stands for the text-derived key only).
+  const pubK = env.PUB_DEDUPE === "false" ? "" : dedupKey ? "pub:" + dedupKey : "pub:" + (await sha16([fbType, TAGS_V2_ON ? tgSplit(text)[0] : text, image, video].join("|"))); // hashtag v2: body only
+  if (pubK && !(await claimOnce(env, pubK, dedupKey ? 12 * 3600 : 3600))) { await guardLog(env, "dup_publish", text, [fbType]); return "dup_block"; } // truthy: callers never fall back to Make. 2026-11-20 (duplicate Ronaldo goal): TTL 12h -> 1h — an orphaned pub: claim (tick killed between claim and release) blocked Galeno's true equalizer for 12h; 1h bounds the orphan window while still deduping same-tick retries. The claim is released on EVERY non-publish return via the try/finally below (quota_skip was the only orphan path; guard_block/plan_block happen before the claim).
   let published = false; // set true only when a leg really posted; the finally below releases pubK on EVERY non-publish path (quota_skip, throw, all legs failed) — 2026-11-20 (duplicate Ronaldo goal): the orphaned pub: claim blocked Galeno's true equalizer
   try {
   const g = await publishGate(env, fbType, text.slice(0, 80)); // daily quota gate (story/reel)
@@ -9637,7 +9638,8 @@ async function koPublish(env, ar, image, top, ev, kind = "ko", via = "detector")
   const rec = async (postId, handed) => { // P1-6 (audit 2026-11-27): every delivered post gets a posted-fixture row — chain posts (postId "" — bufferPost returns no id) AND Make/AP hand-offs (best-effort post id from makeAccept). koPublish is the shared tail for detector KOs and for mustCover/manual (via mcPublish), so one recorder here covers all three.
     try { const psc = kind === "ko" ? null : parseScore(ar); await postFixtureRecord(env, { fmId: (ev && (ev.detFm || ev.fmId)) || (ev && String(ev.id || "").startsWith("fm") ? String(ev.id).slice(2) : null), home: ev?.home || "", away: ev?.away || "", day: (ev && ev.koDay && /^\d{8}$/.test(ev.koDay)) ? ev.koDay : (ev?.date ? ymd(new Date(ev.date)) : ymd(new Date())), league: ev?.lgName || "", kind, score: psc ? psc.hs + "-" + psc.as : "", postId: postId || "", actor: via, via: handed ? via + ":" + handed : via }); } catch {} // F-WAVE P0-2 (2026-11-27): a manual KO's ev carries koDay, not date — the row must land on the event day like the claim does (kickoffTick evs have no koDay, so their date path is untouched) // (chunk04 P1-16) fmId from the already-resolved detFm (kickoffTick resolves it before calling); a KO caption has no score, so parseScore is skipped entirely for kind "ko"
   };
-  const okb = await bufferPost(env, ar, image, "", "post", { imgDegradedWhat: kind + "_img_degraded" }); // 2026-11-28 (Yanga–MCA, Fix 5): the kind rides through so a degraded card logs <kind>_img_degraded (ko / goal / ft / ...)
+  const bpOpts = { imgDegradedWhat: kind + "_img_degraded" }; if (ev && ev.dedupKey) bpOpts.dedupKey = ev.dedupKey; // G4-01 (2026-12-03): the NBA path passes its canonical cid as ev.dedupKey (via nbaPost) so bufferPost's backstop keys on the game, not the caption text. Every other caller passes no dedupKey and is unchanged.
+  const okb = await bufferPost(env, ar, image, "", "post", bpOpts); // 2026-11-28 (Yanga–MCA, Fix 5): the kind rides through so a degraded card logs <kind>_img_degraded (ko / goal / ft / ...)
   if (okb === true) { await rec("", ""); if (top) { try { await postStory(env, { kind: "ko", big: true }, ar.split("\n")[0], image); } catch {} } return { via: "chain:" + (LAST_VIA || "?"), postId: null }; }
   if (okb) return { via: String(okb) }; // guard_block / dup_block / quota_skip: nothing went out, no Make fallback
   const mon = "count:" + new Date().toISOString().slice(0, 7);
@@ -9898,6 +9900,127 @@ async function kickoffTick(env, dry = false, token = null) { // poll today's pop
 // the single slot; while EM_BASE has no nba_* entry it returns "" and the tick
 // posts text-only + guardLog "nba_card_missing". NEVER a legacy football card.
 const NBA_AR = { "Atlanta Hawks": "أتلانتا هوكس", "Boston Celtics": "بوسطن سيلتيكس", "Brooklyn Nets": "بروكلين نتس", "Charlotte Hornets": "تشارلوت هورنتس", "Chicago Bulls": "شيكاغو بولز", "Cleveland Cavaliers": "كليفلاند كافالييرز", "Dallas Mavericks": "دالاس مافريكس", "Denver Nuggets": "دنفر ناغتس", "Detroit Pistons": "ديترويت بيستونز", "Golden State Warriors": "غولدن ستايت ووريورز", "Houston Rockets": "هيوستن روكتس", "Indiana Pacers": "إنديانا بيسرز", "LA Clippers": "لوس أنجلوس كليبرز", "Los Angeles Lakers": "لوس أنجلوس ليكرز", "Memphis Grizzlies": "ممفيس غريزليز", "Miami Heat": "ميامي هيت", "Milwaukee Bucks": "ميلووكي باكس", "Minnesota Timberwolves": "مينيسوتا تمبروولفز", "New Orleans Pelicans": "نيو أورليانز بيليكانز", "New York Knicks": "نيويورك نيكس", "Oklahoma City Thunder": "أوكلاهوما سيتي ثاندر", "Orlando Magic": "أورلاندو ماجيك", "Philadelphia 76ers": "فيلادلفيا سفنتي سيكسرز", "Phoenix Suns": "فينيكس صنز", "Portland Trail Blazers": "بورتلاند تريل بليزرز", "Sacramento Kings": "ساكرامنتو كينغز", "San Antonio Spurs": "سان أنطونيو سبيرز", "Toronto Raptors": "تورونتو رابتورز", "Utah Jazz": "يوتا جاز", "Washington Wizards": "واشنطن ويزاردز" };
+// G4-01 (2026-12-03, Wave 6): canonical NBA identity. The per-game claim used
+// to be keyed by the leg's ephemeral game id (nba:ft:<legId>) — an S3 -> ESPN
+// leg flip (or any silent game-key change) left a posted final unsealed, so a
+// duplicate could go out. The canonical key is now derived, never leg-assigned:
+//   nba:ft:v1:<YYYYMMDD>:<AAA>-<BBB>   (ET date + alphabetically sorted tricodes)
+// Resolution order: leg id -> tricode -> normalised name -> nickname (trio 3/3
+// on the derived-key core; format per the reconciled verdict, comparison §4.1).
+// Alias table: one 30-row table, all three legs. 365 competitor ids are included
+// ONLY where live-verified (live comp-103 excerpt 30 Nov 2026: SAS 1316, BOS 1300,
+// CHA 1311, WAS 1304) — the other 26 are NOT guessed; 365 resolves via its
+// symbolicName tricode + name instead. Arabic names are in the table; 365
+// resolution prefers the competitor id over the Arabic string (Fable's point:
+// Arabic strings are the least reliable match key).
+const NBA_TEAMS = [
+  { tri: "ATL", name: "Atlanta Hawks", nick: "Hawks", espn: "1", s3: "1610612737" },
+  { tri: "BOS", name: "Boston Celtics", nick: "Celtics", espn: "2", s3: "1610612738", b365: "1300" },
+  { tri: "BKN", name: "Brooklyn Nets", nick: "Nets", espn: "17", s3: "1610612751" },
+  { tri: "CHA", name: "Charlotte Hornets", nick: "Hornets", espn: "30", s3: "1610612766", b365: "1311" },
+  { tri: "CHI", name: "Chicago Bulls", nick: "Bulls", espn: "4", s3: "1610612741" },
+  { tri: "CLE", name: "Cleveland Cavaliers", nick: "Cavaliers", espn: "5", s3: "1610612739" },
+  { tri: "DAL", name: "Dallas Mavericks", nick: "Mavericks", espn: "6", s3: "1610612742" },
+  { tri: "DEN", name: "Denver Nuggets", nick: "Nuggets", espn: "7", s3: "1610612743" },
+  { tri: "DET", name: "Detroit Pistons", nick: "Pistons", espn: "8", s3: "1610612765" },
+  { tri: "GSW", name: "Golden State Warriors", nick: "Warriors", espn: "9", s3: "1610612744" },
+  { tri: "HOU", name: "Houston Rockets", nick: "Rockets", espn: "10", s3: "1610612745" },
+  { tri: "IND", name: "Indiana Pacers", nick: "Pacers", espn: "11", s3: "1610612754" },
+  { tri: "LAC", name: "LA Clippers", nick: "Clippers", espn: "12", s3: "1610612746" },
+  { tri: "LAL", name: "Los Angeles Lakers", nick: "Lakers", espn: "13", s3: "1610612747" },
+  { tri: "MEM", name: "Memphis Grizzlies", nick: "Grizzlies", espn: "29", s3: "1610612763" },
+  { tri: "MIA", name: "Miami Heat", nick: "Heat", espn: "14", s3: "1610612748" },
+  { tri: "MIL", name: "Milwaukee Bucks", nick: "Bucks", espn: "15", s3: "1610612749" },
+  { tri: "MIN", name: "Minnesota Timberwolves", nick: "Timberwolves", espn: "16", s3: "1610612750" },
+  { tri: "NOP", name: "New Orleans Pelicans", nick: "Pelicans", espn: "3", s3: "1610612740" },
+  { tri: "NYK", name: "New York Knicks", nick: "Knicks", espn: "18", s3: "1610612752" },
+  { tri: "OKC", name: "Oklahoma City Thunder", nick: "Thunder", espn: "25", s3: "1610612760" },
+  { tri: "ORL", name: "Orlando Magic", nick: "Magic", espn: "19", s3: "1610612753" },
+  { tri: "PHI", name: "Philadelphia 76ers", nick: "76ers", espn: "20", s3: "1610612755" },
+  { tri: "PHX", name: "Phoenix Suns", nick: "Suns", espn: "21", s3: "1610612756" },
+  { tri: "POR", name: "Portland Trail Blazers", nick: "Trail Blazers", espn: "22", s3: "1610612757" },
+  { tri: "SAC", name: "Sacramento Kings", nick: "Kings", espn: "23", s3: "1610612758" },
+  { tri: "SAS", name: "San Antonio Spurs", nick: "Spurs", espn: "24", s3: "1610612759", b365: "1316" },
+  { tri: "TOR", name: "Toronto Raptors", nick: "Raptors", espn: "28", s3: "1610612761" },
+  { tri: "UTA", name: "Utah Jazz", nick: "Jazz", espn: "26", s3: "1610612762" },
+  { tri: "WAS", name: "Washington Wizards", nick: "Wizards", espn: "27", s3: "1610612764", b365: "1304" },
+];
+const NBA_TRI_SET = new Set(NBA_TEAMS.map((t) => t.tri));
+const NBA_TRI_BY_ID = new Map(); // leg id (any leg) -> tricode
+const NBA_TRI_BY_NAME = new Map(); // normalised name/nickname/Arabic -> tricode
+for (const t of NBA_TEAMS) {
+  for (const id of [t.espn, t.s3, t.b365]) if (id) NBA_TRI_BY_ID.set(String(id), t.tri);
+  NBA_TRI_BY_NAME.set(nbaNormName(t.name), t.tri);
+  NBA_TRI_BY_NAME.set(nbaNormName(t.nick), t.tri);
+  NBA_TRI_BY_NAME.set(nbaNormName(NBA_AR[t.name] || ""), t.tri);
+}
+NBA_TRI_BY_NAME.set("los angeles clippers", "LAC"); // 365 spells it so; the parser normalises it, this is the belt-and-braces copy
+for (const [alt, tri] of [["gs", "GSW"], ["no", "NOP"], ["ny", "NYK"], ["sa", "SAS"], ["utah", "UTA"], ["wash", "WAS"]]) NBA_TRI_BY_NAME.set(alt, tri); // ESPN short abbreviations, not standard tricodes
+function nbaNormName(s) { return String(s || "").toLowerCase().replace(/[^a-z0-9\u0600-\u06ff ]/g, "").replace(/\s+/g, " ").trim(); }
+function nbaResolveTri(t) { // one team -> tricode or "" (id -> tricode -> name -> nickname); never throws
+  try {
+    if (!t) return "";
+    if (typeof t === "object") {
+      if (t.id != null && String(t.id) !== "") { const byId = NBA_TRI_BY_ID.get(String(t.id).trim()); if (byId) return byId; }
+      if (t.tri) { const tri = String(t.tri).trim().toUpperCase(); if (NBA_TRI_SET.has(tri)) return tri; const alt = NBA_TRI_BY_NAME.get(nbaNormName(tri)); if (alt) return alt; }
+      return nbaResolveTri(t.name) || nbaResolveTri(t.nick) || "";
+    }
+    const s = String(t).trim(); if (!s) return "";
+    if (NBA_TRI_SET.has(s.toUpperCase())) return s.toUpperCase();
+    return NBA_TRI_BY_NAME.get(nbaNormName(s)) || "";
+  } catch { return ""; }
+}
+function nbaEtDate(tipMs) { // tip ms -> { et: "YYYYMMDD" (America/New_York), fromTip } — Intl first (already used in the worker, three-clock helper L4255-4256), fixed -8h shift as the documented fallback (sound for real tip windows: no NBA game tips 05:00-06:00 UTC)
+  if (!Number.isFinite(tipMs)) return { et: "", fromTip: false };
+  try {
+    const parts = new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York", year: "numeric", month: "2-digit", day: "2-digit" }).formatToParts(new Date(tipMs));
+    const y = (parts.find((p) => p.type === "year") || {}).value, m = (parts.find((p) => p.type === "month") || {}).value, d = (parts.find((p) => p.type === "day") || {}).value;
+    if (y && m && d) return { et: y + m + d, fromTip: true };
+  } catch {}
+  return { et: ymd(new Date(tipMs - 8 * 3600000)), fromTip: true };
+}
+function nbaCanonicalId(g, dayHint) { // flat game record -> { cid, confidence, homeTri, awayTri, etDate, reason }; cid null when unresolvable (fail closed, never a leg-id fallback)
+  try {
+    const homeTri = nbaResolveTri({ id: g.homeId, tri: g.homeTri, name: g.home });
+    const awayTri = nbaResolveTri({ id: g.awayId, tri: g.awayTri, name: g.away });
+    if (!homeTri || !awayTri) return { cid: null, confidence: "none", homeTri, awayTri, etDate: "", reason: !homeTri ? "home_unresolved" : "away_unresolved" };
+    const tipMs = Date.parse((g && g.date) || "");
+    const { et, fromTip } = nbaEtDate(Number.isFinite(tipMs) ? tipMs : NaN);
+    const etDate = et || nbaDayStr(dayHint || "");
+    if (!etDate) return { cid: null, confidence: "none", homeTri, awayTri, etDate: "", reason: "date_unresolved" };
+    const pair = [homeTri, awayTri].sort().join("-");
+    return { cid: "nba:ft:v1:" + etDate + ":" + pair, confidence: fromTip ? "high" : "low", homeTri, awayTri, etDate, reason: "" };
+  } catch { return { cid: null, confidence: "none", homeTri: "", awayTri: "", etDate: "", reason: "throw" }; }
+}
+function nbaSameGame(a, b) { // two flat records, same real game? same sorted pair AND (tip gap <= 6h OR equal final scores). No tip AND no score evidence -> false (fail closed: the collision path blocks instead of merging blindly)
+  try {
+    if (!a || !b) return false;
+    const aH = nbaResolveTri({ id: a.homeId, tri: a.homeTri, name: a.home }), aA = nbaResolveTri({ id: a.awayId, tri: a.awayTri, name: a.away });
+    const bH = nbaResolveTri({ id: b.homeId, tri: b.homeTri, name: b.home }), bA = nbaResolveTri({ id: b.awayId, tri: b.awayTri, name: b.away });
+    if (!aH || !aA || !bH || !bA) return false;
+    if ([aH, aA].sort().join("-") !== [bH, bA].sort().join("-")) return false;
+    const tA = Date.parse(a.date || ""), tB = Date.parse(b.date || "");
+    if (Number.isFinite(tA) && Number.isFinite(tB) && Math.abs(tA - tB) <= 6 * 3600000) return true;
+    // a leg that mis-reports the tip by hours still describes the same game
+    // when the final score matches exactly — the score is the adjudicator
+    if (Number.isFinite(a.hs) && Number.isFinite(a.as) && Number.isFinite(b.hs) && Number.isFinite(b.as)) return a.hs === b.hs && a.as === b.as;
+    return false;
+  } catch { return false; }
+}
+function nbaClaimLeg(v) { // claim value "legId@ms" -> { leg, at }; legacy "1" -> { leg: "", at: 0 }
+  const s = String(v || ""); const m = s.match(/^(.+)@(\d+)$/);
+  return m ? { leg: m[1], at: Number(m[2]) } : { leg: "", at: 0 };
+}
+const NBA_PRE_DISPATCH_VIA = new Set(["guard_block", "quota_skip", "make_cap", "disabled", "budget"]); // publish failures provably BEFORE anything was sent (Opus's conditional release, §4.3): only these release the seal. Anything else (make_failed, ap_failed, dup_block, publish_fail, chain:*) may have dispatched -> keep the seal + write the orphan marker.
+function nbaPreDispatchFailure(via) { return NBA_PRE_DISPATCH_VIA.has(String(via || "")); }
+const NBA_SERIES_PHASES = new Set(["conf-semi", "conf-final", "finals"]); // only series phases write series records (Fable §4.2, grounded: the old gate was only `if (!g.series)`, so Cup games got series records)
+const NBA_ID_LEGACY_UNTIL = "20261209"; // deploy 2026-12-03 + 6 days (G4-01 §4.5): inside the window, probe the legacy nba:ft:<legId> key + dual-write it after a post. After this date the legacy path is dead code — delete it. Pre-deploy listing expects zero live nba:ft:* keys (Sports stopped 30 Nov, 5d TTL expired), so the window is a formality.
+function nbaLegacyActive(dayYmd) { return String(dayYmd || "") <= NBA_ID_LEGACY_UNTIL; }
+async function nbaCount(env, name, dayYmd) { try { await kcIncr(env, name + ":" + (dayYmd || ymd(new Date()))); } catch {} } // daily-bucketed counters (Fable's nba:dup:<ETDATE> shape, kept as the counter's key): nba_dup_suppressed / nba_id_unmapped / nba_series_conflict
+async function nbaFlipGuard(env, cid, postedLeg, currentLeg, ageMs) { // guard row + loud log for the flip event itself (§4.7)
+  try { await env.STATE.put("nba_leg_flip:" + cid, JSON.stringify({ cid, postedLeg: postedLeg || "", currentLeg: currentLeg || "", legId: currentLeg || "", ageMs: ageMs || 0, t: new Date().toISOString() }), { expirationTtl: 30 * 86400 }); } catch {}
+  try { await guardLog(env, "nba_leg_flip", `NBA_ID_FLIP ${cid} postedLeg=${postedLeg || "?"} currentLeg=${currentLeg || "?"} ageMs=${ageMs || 0}`, ["nba"]); } catch {}
+}
 const NBA_CARD_SUMMARY = "kahwa_emerald_nba_summary"; // summary template slot (other AI delivers)
 const NBA_CARD_MATCH = "kahwa_emerald_nba_match"; // match template slot (other AI delivers)
 const NBA_PHASE_AR = { "cup-qf": "ربع نهائي الكأس", "cup-sf": "نصف نهائي الكأس", "cup-f": "نهائي الكأس", "playin": "البلاي إن", "conf-semi": "نصف نهائي المؤتمر", "conf-final": "نهائي المؤتمر", "finals": "النهائي الكبير" }; // Arabic-only: guardText() blocks ANY Latin letter, so no "NBA" anywhere in caption text
@@ -9947,7 +10070,7 @@ function nbaParseEvent(e) { // ESPN scoreboard event -> flat game record; null w
     const stName = e.status?.type?.name || c.status?.type?.name || "", stDetail = e.status?.type?.detail || c.status?.type?.detail || "";
     if (KO_DEAD_RE.test(stName) || KO_DEAD_RE.test(stDetail)) return null; // (chunk04 P0-5) a postponed/cancelled/abandoned/suspended game never enters a tick — its empty scores used to parse as 0-0 and post the away team as winner
     const completed = !!(e.status?.type?.completed || c.status?.type?.completed);
-    return { id: String(e.id), date: e.date || "", st: e.status?.type?.state || c.status?.type?.state || "", stName, stDetail, completed, home: h.team?.displayName || "", away: a.team?.displayName || "", homeId: String(h.team?.id || ""), awayId: String(a.team?.id || ""), hs: parseInt(h.score, 10), as: parseInt(a.score, 10), ot: /OT/i.test(c.status?.type?.detail || ""), seasonType: e.season?.type ?? null, top, topDropped: dropped.length ? dropped : null, series: sr ? { summary: sr.summary || "", completed: !!sr.completed, total: sr.totalCompetitions || 7, wins: (sr.competitors || []).map((x) => ({ id: String(x.id), wins: Number(x.wins) || 0 })) } : null };
+    return { id: String(e.id), date: e.date || "", st: e.status?.type?.state || c.status?.type?.state || "", stName, stDetail, completed, home: h.team?.displayName || "", away: a.team?.displayName || "", homeId: String(h.team?.id || ""), awayId: String(a.team?.id || ""), homeTri: h.team?.abbreviation || "", awayTri: a.team?.abbreviation || "", hs: parseInt(h.score, 10), as: parseInt(a.score, 10), ot: /OT/i.test(c.status?.type?.detail || ""), seasonType: e.season?.type ?? null, top, topDropped: dropped.length ? dropped : null, series: sr ? { summary: sr.summary || "", completed: !!sr.completed, total: sr.totalCompetitions || 7, wins: (sr.competitors || []).map((x) => ({ id: String(x.id), wins: Number(x.wins) || 0 })) } : null };
   } catch { return null; }
 }
 // ---------- NBA sources (Phase 2 wiring, 2026-11-28) ----------
@@ -10000,7 +10123,7 @@ function srcNbaParseS3Game(g) { // one S3 game -> flat nbaParseEvent-shaped reco
     const gl = g.gameLeaders || {};
     const lead = (x) => x && x.name ? { name: x.name, pts: Math.round(Number(x.points) || 0), tri: x.teamTricode || "" } : null;
     const { top, topDropped } = srcNbaTop(lead(gl.homeLeaders), lead(gl.awayLeaders), hName, aName, h.teamTricode, a.teamTricode);
-    return { id: String(g.gameId || ""), date: g.gameTimeUTC || g.gameEt || "", st, stName: txt, stDetail: txt, completed: g.gameStatus === 3, home: hName, away: aName, homeId: String(h.teamId ?? ""), awayId: String(a.teamId ?? ""), hs: srcNbaNum(h.score), as: srcNbaNum(a.score), ot: /OT/i.test(txt) || Number(g.period) > 4, seasonType: null, top, topDropped, series: null };
+    return { id: String(g.gameId || ""), date: g.gameTimeUTC || g.gameEt || "", st, stName: txt, stDetail: txt, completed: g.gameStatus === 3, home: hName, away: aName, homeId: String(h.teamId ?? ""), awayId: String(a.teamId ?? ""), homeTri: h.teamTricode || "", awayTri: a.teamTricode || "", hs: srcNbaNum(h.score), as: srcNbaNum(a.score), ot: /OT/i.test(txt) || Number(g.period) > 4, seasonType: null, top, topDropped, series: null };
   } catch { return null; }
 }
 function srcNbaParseS3(json) { // S3 scoreboard payload -> flat game records; never throws
@@ -10031,7 +10154,7 @@ function srcNbaParse365Game(g) { // one 365Scores game -> flat record; null when
     // caught by the statusText check above (English text at langId=1).
     const st = sg === 4 ? "post" : sg === 3 ? "in" : "pre";
     const det = String(g.gameTimeDisplay || txt || "");
-    return { id: String(g.id ?? ""), date: g.startTime || "", st, stName: txt, stDetail: det, completed: sg === 4, home: hName, away: aName, homeId: String(h.id ?? ""), awayId: String(a.id ?? ""), hs: srcNbaNum(h.score), as: srcNbaNum(a.score), ot: /OT/i.test(txt + " " + det), seasonType: null, top: null, topDropped: null, series: null };
+    return { id: String(g.id ?? ""), date: g.startTime || "", st, stName: txt, stDetail: det, completed: sg === 4, home: hName, away: aName, homeId: String(h.id ?? ""), awayId: String(a.id ?? ""), homeTri: h.symbolicName || "", awayTri: a.symbolicName || "", hs: srcNbaNum(h.score), as: srcNbaNum(a.score), ot: /OT/i.test(txt + " " + det), seasonType: null, top: null, topDropped: null, series: null };
   } catch { return null; }
 }
 function srcNbaParse365(json) { // 365Scores games/current payload -> flat game records; never throws
@@ -10116,7 +10239,13 @@ async function nbaFetchDay(env, day) { // ESPN NBA scoreboard for one US date (Y
   } catch {}
   return ev;
 }
-function nbaSeriesId(g) { if (!g.homeId || !g.awayId) return ""; return [g.homeId, g.awayId].sort().join("-"); }
+function nbaSeriesId(g) { // G4-01: the series key is canonical too (sorted tricodes) — a leg-id key has the same flip problem as the claim key. Falls back to leg ids only when no tri resolves (direct unit callers without resolved teams).
+  const hT = nbaResolveTri({ id: g.homeId, tri: g.homeTri, name: g.home });
+  const aT = nbaResolveTri({ id: g.awayId, tri: g.awayTri, name: g.away });
+  if (hT && aT) return [hT, aT].sort().join("-");
+  if (!g.homeId || !g.awayId) return "";
+  return [g.homeId, g.awayId].sort().join("-");
+}
 function nbaSeriesText(g, hw, aw, completed) { // Arabic series line from win counts; "" when unusable
   const hAr = NBA_AR[g.home] || "", aAr = NBA_AR[g.away] || ""; if (!hAr || !aAr) return "";
   if (completed && hw !== aw && Math.max(hw, aw) >= 4) { const wAr = hw > aw ? hAr : aAr; return `${wAr} يحسم السلسلة ${Math.max(hw, aw)}–${Math.min(hw, aw)}`; } // best-of-7 clinch needs a 4-win leader: a completed flag with a tie or a sub-4 leader is corrupt data, not a clinch — fall through to the tie/lead line instead of printing a false "يحسم السلسلة" (g91, 2026-11-30)
@@ -10131,21 +10260,38 @@ async function nbaSeriesLine(env, g, phase, includeThis) { // series standing: E
   }
   const sid = nbaSeriesId(g); if (!sid) return "";
   let rec = null; try { rec = JSON.parse((await env.STATE.get("nba:series:" + sid)) || "null"); } catch {}
-  let hw = (rec?.wins?.[g.homeId]) || 0, aw = (rec?.wins?.[g.awayId]) || 0;
-  if (includeThis && Number.isFinite(g.hs) && Number.isFinite(g.as) && g.hs !== g.as) { if (g.hs > g.as) hw++; else aw++; }
+  if (rec && rec.conflict) return ""; // G4-01: lead suppressed while a series conflict stands (first-kept winner in nbaSeriesRecord); the WARN line carries the details
+  let hw = 0, aw = 0;
+  if (rec && rec.byGame) { // G4-01: wins derived by counting the per-game map (canon -> winner tri), never a stored counter
+    const hT = nbaResolveTri({ id: g.homeId, tri: g.homeTri, name: g.home }), aT = nbaResolveTri({ id: g.awayId, tri: g.awayTri, name: g.away });
+    for (const w of Object.values(rec.byGame)) { if (w === hT) hw++; else if (w === aT) aw++; }
+  } else if (rec && rec.wins) { hw = (rec.wins[g.homeId]) || 0; aw = (rec.wins[g.awayId]) || 0; } // pre-G4-01 shape (leg-id keyed), read-only
+  if (includeThis && Number.isFinite(g.hs) && Number.isFinite(g.as) && g.hs !== g.as) {
+    const already = rec && rec.byGame && g.cid ? !!rec.byGame[g.cid] : rec && Array.isArray(rec.games) ? rec.games.includes(g.id) : false;
+    if (!already) { if (g.hs > g.as) hw++; else aw++; }
+  }
   if (!hw && !aw) return "";
   return nbaSeriesText(g, hw, aw, false);
 }
-async function nbaSeriesRecord(env, g) { // KV-counted fallback: record this FT win under nba:series:<idA-idB> (30d TTL). Called only after a successful post, only when ESPN gave no series.
+async function nbaSeriesRecord(env, g) { // G4-01: KV-counted fallback, rewritten — record this FT win under nba:series:<AAA>-<BBB> (30d TTL) as a byGame map (canonical cid -> winner tri); wins are derived by counting, never stored. Called only after a successful post, only when ESPN gave no series, only in series phases (the caller gates the phase). On a conflict (two legs disagree on a game's winner): keep the first, WARN + counter, suppress the lead (nbaSeriesLine returns "" while rec.conflict stands).
   const sid = nbaSeriesId(g); if (!sid) return;
   if (!Number.isFinite(g.hs) || !Number.isFinite(g.as) || g.hs === g.as) return;
+  const cid = g.cid || "";
+  if (!cid) return; // without a canonical id the game cannot be keyed in the map — the tick always sets g.cid; a direct caller that does not must resolve first
+  const wTri = nbaResolveTri({ id: g.hs > g.as ? g.homeId : g.awayId, tri: g.hs > g.as ? g.homeTri : g.awayTri, name: g.hs > g.as ? g.home : g.away });
+  if (!wTri) return;
   let rec = null; try { rec = JSON.parse((await env.STATE.get("nba:series:" + sid)) || "null"); } catch {}
-  rec = rec || { ids: [g.homeId, g.awayId].sort(), wins: {} };
-  rec.games = rec.games || []; // (chunk04 P1-13) counted game ids — the increment is idempotent per game, not per series
-  if (rec.games.includes(g.id)) return; // already counted (post succeeded, record write retried)
-  const wk = g.hs > g.as ? g.homeId : g.awayId;
-  rec.wins[wk] = (rec.wins[wk] || 0) + 1;
-  rec.games.push(g.id);
+  rec = rec || { ids: [g.homeTri || g.homeId, g.awayTri || g.awayId].sort(), byGame: {} };
+  rec.byGame = rec.byGame || {};
+  if (rec.byGame[cid] && rec.byGame[cid] !== wTri) {
+    rec.conflict = { cid, kept: rec.byGame[cid], dropped: wTri, t: new Date().toISOString() };
+    try { await guardLog(env, "nba_series_conflict", `NBA_SERIES_CONFLICT nba:series:${sid} ${cid} kept=${rec.byGame[cid]} dropped=${wTri}`, ["nba"]); } catch {}
+    await nbaCount(env, "nba_series_conflict", cid.split(":")[3] || "");
+    try { await env.STATE.put("nba:series:" + sid, JSON.stringify(rec), { expirationTtl: 30 * 86400 }); } catch {}
+    return;
+  }
+  if (rec.byGame[cid]) return; // already counted (post succeeded, record write retried) — idempotent per game, not per series
+  rec.byGame[cid] = wTri;
   try { await env.STATE.put("nba:series:" + sid, JSON.stringify(rec), { expirationTtl: 30 * 86400 }); } catch {}
 }
 function nbaScorerAr(g) { // top scorer name transliterated to Arabic; "" when unknown (caption omits the name, keeps the points only where the caller allows)
@@ -10199,7 +10345,7 @@ function nbaCardUrl(kind, card) { // the ONE card slot. Builds via the existing 
   if (!slot) return "";
   try { return emeraldCardUrl(kind === "summary" ? "nba_summary" : "nba_match", card || {}); } catch { return ""; }
 }
-async function nbaPost(env, caption, kind, card, evId, dry) { // publish via the existing koPublish chain (buffer > zernio > woop > hermoso > shapeless, then Make). Any card failure/missing template -> text-only + guardLog "nba_card_missing".
+async function nbaPost(env, caption, kind, card, evId, dry, opts = {}) { // publish via the existing koPublish chain (buffer > zernio > woop > hermoso > shapeless, then Make). Any card failure/missing template -> text-only + guardLog "nba_card_missing". G4-01: evId is the CANONICAL cid (the tick passes it); opts.dedupKey rides through koPublish to bufferPost's backstop so the second net keys on the game, not the caption text.
   let image = "";
   if (!dry) {
     try { const u = nbaCardUrl(kind, card); if (u) image = await firstGoodImage([u], env); } catch { image = ""; }
@@ -10207,7 +10353,7 @@ async function nbaPost(env, caption, kind, card, evId, dry) { // publish via the
   }
   if (dry) return { posted: false, dry: true, image, caption };
   let res = null;
-  try { res = await koPublish(env, caption, image, false, { id: evId || "nba" }); } catch { res = null; }
+  try { res = await koPublish(env, caption, image, false, { id: evId || "nba", dedupKey: (opts && opts.dedupKey) || "" }); } catch { res = null; }
   // 2026-11-27 P0-9: "budget" (subrequest budget exhausted — nothing went out) is a publish FAILURE, not a post. The old list omitted it, so a budget-exhausted NBA post was recorded posted:true and the nba:summary / nba:ft: claim stayed held with no retry. Callers already unclaim on !r.posted.
   if (!res || res.via === "guard_block" || res.via === "dup_block" || res.via === "quota_skip" || res.via === "make_cap" || res.via === "make_failed" || res.via === "ap_failed" || res.via === "budget" || res.via === "disabled") return { posted: false, via: res ? res.via : "publish_fail", image }; // (g91) "disabled" added: koPublish returns it when ENABLED flips to "false" mid-tick — the old list recorded posted:true with the claim held and no retry (same P0-9 family as "budget"; kickoffTick :9024 and mcPublish :10876 already list it)
   return { posted: true, via: res.via, image };
@@ -10237,9 +10383,23 @@ async function nbaSummaryTick(env, opts = {}) { // 09:00 CET summary (08:00 UTC 
     try { const r = await srcNbaDay(env, day); games = (r && r.games) || []; } catch { games = []; } // ACTIVATION 2026-11-28: S3 -> ESPN (nbaFetchDay) -> 365Scores via srcNbaDay; same flat shape, same tick logic below
     const finals = (games || []).filter((g) => g && g.st === "post" && Number.isFinite(g.hs) && Number.isFinite(g.as));
     if (!finals.length) { out.push({ day, phase, skip: "no_games" }); return; }
-    const fresh = [];
-    for (const g of finals) { const probe = await claimProbe(env, "nba:ft:" + g.id); if (!probe.claimed && !probe.unknown) fresh.push(g); } // (chunk04 P1-12) probe the PRIMARY store; a read error is unknown, never "fresh" — an already-posted game is skipped, not double-posted
-    if (!fresh.length) { out.push({ day, phase, skip: "all_posted_per_game" }); return; }
+    const fresh = []; let unmappedAny = false;
+    for (const g of finals) { // G4-01: probe the CANONICAL claim, not the leg id. An unresolvable game has no cid to probe — it is NOT silently dropped: it is logged + counted (nba_summary_fail_open) and stays in the summary flow (a redundant line is harmless, an omitted result is a silent loss). A line still cannot render for a name NBA_AR does not know (the bad_name guard stands), so "included" means surfaced + counted, not a fabricated line.
+      const res = nbaCanonicalId(g, day);
+      if (!res.cid) {
+        unmappedAny = true;
+        try { await guardLog(env, "nba_summary_fail_open", `NBA_SUMMARY_FAIL_OPEN ${g.home || "?"} vs ${g.away || "?"} leg=${g.id} reason=${res.reason} — unresolvable identity, kept in summary flow`, [day]); } catch {}
+        await nbaCount(env, "nba_id_unmapped", day);
+        if (NBA_AR[g.home] && NBA_AR[g.away]) fresh.push(g); // renderable despite no cid (names known): include the line, fail-open
+        continue;
+      }
+      g.cid = res.cid; g.homeTri = res.homeTri; g.awayTri = res.awayTri;
+      const probe = await claimProbe(env, res.cid);
+      if (!probe.claimed && !probe.unknown) { // (chunk04 P1-12) probe the PRIMARY store; a read error is unknown, never "fresh" — an already-posted game is skipped, not double-posted
+        if (nbaLegacyActive(ymd(new Date(now)))) { const lp = await claimProbe(env, "nba:ft:" + g.id); if (lp.claimed) continue; } // G4-01 §4.5: inside the window, a game posted under its legacy leg id is still skipped — a pre-deploy post must not re-list in the summary. After the window the legacy key is dead and never probed.
+        fresh.push(g);
+      } }
+    if (!fresh.length) { out.push({ day, phase, skip: "all_posted_per_game", ...(unmappedAny ? { unmapped: true } : {}) }); return; } // unmapped:true flags that the night had unresolvable games (logged + counted above) — the skip is not a silent drop
     const known = fresh.filter((g) => NBA_AR[g.home] && NBA_AR[g.away]);
     if (!known.length) { out.push({ day, phase, skip: "bad_name" }); return; }
     const lines = [];
@@ -10252,7 +10412,7 @@ async function nbaSummaryTick(env, opts = {}) { // 09:00 CET summary (08:00 UTC 
     if (!claimedSum) { out.push({ day, phase, skip: "dup_summary" }); return; }
     let capErr = null; const capRes = await dayCap(env, false).catch((e) => { capErr = e; return false; }); if (!capRes) { await unclaim(env, "nba:summary:" + day).catch(() => {}); if (capErr) { try { await guardLog(env, "cap_throw", "nba-summary :: " + capDayKey() + " :: " + String(capErr && capErr.message || capErr).slice(0, 80), [day]); } catch {} } out.push({ day, phase, skip: "cap" }); return; } // 2026-12-03 (Wave 6 G4-03): dayCap THROWS on a store failure (strict capReadN) — the unguarded call escaped nbaSummaryTick and killed the whole tick (kickoffTick g88 F1 / rankingTick H-2 pattern: .catch turns the throw falsy, the claim is released, cap_throw logged)
     for (const g of known) if (g.topDropped) { try { await guardLog(env, "nba_scorer_team_mismatch", `${g.home} vs ${g.away}: dropped scorer ${g.topDropped.map((x) => `${x.name} ${x.pts}`).join(", ")} (athlete team != game team)`, [day]); } catch {} } // 2026-11-26: one line per dropped scorer, post-time only
-    const r = await nbaPost(env, caption, "summary", { lg: "NBA", games: known.length, day }, "nba-summary-" + day, false);
+    const r = await nbaPost(env, caption, "summary", { lg: "NBA", games: known.length, day }, "nba-summary-" + day, false, { dedupKey: "nba:summary:" + day });
     if (!r.posted) { await capUndo(env, capRes && capRes.dayKey); await unclaim(env, "nba:summary:" + day).catch(() => {}); out.push({ day, phase, skip: r.via || "publish_fail", caption }); return; }
     out.push({ day, phase, posted: true, via: r.via, games: known.length, caption, image: r.image });
   };
@@ -10486,7 +10646,7 @@ async function handballTick(env, o = {}) { // activation tick (2026-11-28): fetc
     return { ok: false, via: "error", games: 0, live: 0, final: 0, ymd: ymdDZ };
   }
 }
-async function nbaGameTick(env, opts = {}) { // per-game FT trigger (Cup knockout / Play-In / conf semis / conf finals / Finals): Final status only, claimOnce "nba:ft:<id>", caption = result + series standing + top scorer. Runs on the per-minute tick; never posts live/quarter scores.
+async function nbaGameTick(env, opts = {}) { // per-game FT trigger (Cup knockout / Play-In / conf semis / conf finals / Finals): Final status only, claimOnce on the CANONICAL cid "nba:ft:v1:<ETDATE>:<AAA>-<BBB>", caption = result + series standing + top scorer. Runs on the per-minute tick; never posts live/quarter scores. G4-01 (2026-12-03): the tick collects + resolves all candidates first, clusters same-game copies (nbaSameGame), blocks same-pair collisions, then processes one representative per game — the leg id never keys a claim again.
   const out = [];
   const dry = !!opts.dry;
   const now = opts.now || Date.now();
@@ -10494,6 +10654,7 @@ async function nbaGameTick(env, opts = {}) { // per-game FT trigger (Cup knockou
   if (!dry && env.ENABLED !== "true") { out.push({ skip: "disabled" }); return out; }
   const days = opts.day ? [nbaDayStr(opts.day)] : [ymd(new Date(now - 86400000)), ymd(new Date(now))];
   const seen = new Set();
+  const cands = []; // { g, d, phase, base, res, tip } — resolved, final, fresh candidates
   for (const d of days) {
     let games = [];
     try { const r = await srcNbaDay(env, d); games = (r && r.games) || []; } catch { games = []; } // ACTIVATION 2026-11-28: S3 -> ESPN (nbaFetchDay) -> 365Scores via srcNbaDay; same flat shape, same tick logic below
@@ -10508,21 +10669,80 @@ async function nbaGameTick(env, opts = {}) { // per-game FT trigger (Cup knockou
       if (!Number.isFinite(g.hs) || !Number.isFinite(g.as)) { out.push({ ...base, skip: "no_score" }); continue; }
       const tip = Date.parse(g.date);
       if (!dry && !Number.isNaN(tip) && now - tip > 12 * 3600000) { out.push({ ...base, skip: "stale" }); continue; }
-      if (!NBA_AR[g.home] || !NBA_AR[g.away]) { out.push({ ...base, skip: "bad_name" }); continue; }
-      const seriesLine = await nbaSeriesLine(env, g, phase, true);
-      const caption = nbaGameCaption(g, phase, seriesLine);
-      if (!caption) { out.push({ ...base, skip: "bad_caption" }); continue; }
-      if (dry) { out.push({ ...base, dry: true, caption, series: seriesLine || "" }); continue; }
-      let claimed = false;
-      try { claimed = await claimOnce(env, "nba:ft:" + g.id, 5 * 86400, "1"); } catch { claimed = false; }
-      if (!claimed) { out.push({ ...base, skip: "dup" }); continue; }
-      let capErr = null; const capRes = await dayCap(env, false).catch((e) => { capErr = e; return false; }); if (!capRes) { await unclaim(env, "nba:ft:" + g.id).catch(() => {}); if (capErr) { try { await guardLog(env, "cap_throw", "nba-game :: " + capDayKey() + " :: " + String(capErr && capErr.message || capErr).slice(0, 80), [d]); } catch {} } out.push({ ...base, skip: "cap" }); continue; } // 2026-12-03 (Wave 6 G4-03): same dayCap-throw guard as nbaSummaryTick above (kickoffTick g88 F1 / rankingTick H-2 pattern)
-      if (g.topDropped) { try { await guardLog(env, "nba_scorer_team_mismatch", `${g.home} vs ${g.away}: dropped scorer ${g.topDropped.map((x) => `${x.name} ${x.pts}`).join(", ")} (athlete team != game team)`, [d]); } catch {} } // 2026-11-26: post-time only
-      const r = await nbaPost(env, caption, "match", { lg: NBA_PHASE_AR[phase] || "NBA", home: g.home, away: g.away, hs: g.hs, as: g.as }, g.id, false);
-      if (!r.posted) { await capUndo(env, capRes && capRes.dayKey); await unclaim(env, "nba:ft:" + g.id).catch(() => {}); out.push({ ...base, skip: r.via || "publish_fail", caption }); continue; }
-      if (!g.series) { try { await nbaSeriesRecord(env, g); } catch {} } // KV-counted fallback only when ESPN gave no series
-      out.push({ ...base, posted: true, via: r.via, caption, image: r.image, series: seriesLine || "" });
+      const res = nbaCanonicalId(g, d);
+      if (!res.cid) { // fail closed: no resolvable identity, no post — loud, counted, never silent
+        try { await guardLog(env, "nba_id_unmapped", `NBA_ID_UNMAPPED leg=${g.id} ${g.home || "?"} vs ${g.away || "?"} reason=${res.reason} day=${d}`, ["nba"]); } catch {}
+        await nbaCount(env, "nba_id_unmapped", d);
+        out.push({ ...base, skip: "unmapped" }); continue;
+      }
+      g.cid = res.cid; g.homeTri = res.homeTri; g.awayTri = res.awayTri;
+      cands.push({ g, d, phase, base, res, tip });
     }
+  }
+  // Cluster: same real game reported by several legs/days -> one representative (highest confidence, then earliest tip). The rest are dups of the representative.
+  const clusters = [];
+  for (const c of cands) {
+    let placed = false;
+    for (const cl of clusters) if (nbaSameGame(cl.rep.g, c.g)) { cl.members.push(c); placed = true; break; }
+    if (!placed) clusters.push({ rep: c, members: [c] });
+  }
+  const confRank = (c) => (c === "high" ? 0 : c === "medium" ? 1 : 2);
+  for (const cl of clusters) { cl.members.sort((a, b) => (confRank(a.res.confidence) - confRank(b.res.confidence)) || (a.tip - b.tip)); cl.rep = cl.members[0]; }
+  // Collision: two DIFFERENT games (not nbaSameGame) under one cid = the same pair twice on one ET date. The NBA never schedules it; it is a data fault — block both, log loudly, post neither.
+  const byCid = new Map();
+  for (const cl of clusters) { const k = cl.rep.res.cid; if (!byCid.has(k)) byCid.set(k, []); byCid.get(k).push(cl); }
+  const collided = new Set();
+  for (const [k, list] of byCid) if (list.length > 1) {
+    for (const cl of list) collided.add(cl);
+    try { await guardLog(env, "nba_id_collision", `NBA_ID_COLLISION ${k} ${list.length} distinct games, same pair, one ET date — all blocked`, ["nba"]); } catch {}
+  }
+  const legacyOn = nbaLegacyActive(ymd(new Date(now))); // legacy window is dated (deploy + 6d), not per-game
+  for (const cl of clusters) {
+    const { g, d, phase, base, res } = cl.rep;
+    if (collided.has(cl)) { for (const m of cl.members) out.push({ ...m.base, cid: m.res.cid, skip: "collision" }); continue; }
+    for (const m of cl.members.slice(1)) { out.push({ ...m.base, cid: m.res.cid, skip: "dup" }); await nbaCount(env, "nba_dup_suppressed", m.res.etDate); } // same game via another leg/day — suppressed by the canonical key
+    if (!NBA_AR[g.home] || !NBA_AR[g.away]) { out.push({ ...base, cid: res.cid, skip: "bad_name" }); continue; }
+    const seriesLine = await nbaSeriesLine(env, g, phase, true);
+    const caption = nbaGameCaption(g, phase, seriesLine);
+    if (!caption) { out.push({ ...base, cid: res.cid, skip: "bad_caption" }); continue; }
+    // Neighbour probe (confidence-gated, §4.2): only when the ET date is low-confidence (tip missing/unparseable, date from the leg-supplied day). A claim under the same pair on an adjacent ET date means this game already posted under a neighbouring date — dup. The probe is a read: on a read error (unknown) the canonical claim below is still the seal, so the tick proceeds.
+    let neighbourDup = false;
+    if (res.confidence !== "high") {
+      const pair = [res.homeTri, res.awayTri].sort().join("-");
+      for (const nb of [ymdShift(res.etDate, -1), ymdShift(res.etDate, 1)]) {
+        let p = null; try { p = await claimProbe(env, "nba:ft:v1:" + nb + ":" + pair); } catch { p = null; }
+        if (p && p.claimed) { neighbourDup = true; break; }
+      }
+    }
+    if (neighbourDup) { try { await nbaFlipGuard(env, res.cid, "", g.id, 0); } catch {} await nbaCount(env, "nba_dup_suppressed", res.etDate); out.push({ ...base, cid: res.cid, skip: "dup", via: "neighbour" }); continue; }
+    if (dry) { out.push({ ...base, cid: res.cid, dry: true, caption, series: seriesLine || "" }); continue; }
+    // Legacy probe (inside the window only): a game posted under its leg id must not take a second claim + post.
+    if (legacyOn) { let lp = null; try { lp = await claimProbe(env, "nba:ft:" + g.id); } catch { lp = null; } if (lp && lp.claimed) { try { await nbaFlipGuard(env, res.cid, "", g.id, 0); } catch {} await nbaCount(env, "nba_dup_suppressed", res.etDate); out.push({ ...base, cid: res.cid, skip: "dup", via: "legacy" }); continue; } }
+    let claimed = false;
+    try { claimed = await claimOnce(env, res.cid, 5 * 86400, g.id + "@" + now); } catch { claimed = false; } // claim value carries the posting leg id + time, so the flip guard can name it
+    if (!claimed) {
+      let posted = "", postedAt = 0;
+      try { const p = nbaClaimLeg(await d1ClaimGetAny(env, res.cid)); posted = p.leg; postedAt = p.at; } catch {}
+      await nbaFlipGuard(env, res.cid, posted, g.id, postedAt ? now - postedAt : 0);
+      await nbaCount(env, "nba_dup_suppressed", res.etDate);
+      out.push({ ...base, cid: res.cid, skip: "dup" }); continue;
+    }
+    let capErr = null; const capRes = await dayCap(env, false).catch((e) => { capErr = e; return false; }); if (!capRes) { await unclaim(env, res.cid).catch(() => {}); if (capErr) { try { await guardLog(env, "cap_throw", "nba-game :: " + capDayKey() + " :: " + String(capErr && capErr.message || capErr).slice(0, 80), [d]); } catch {} } out.push({ ...base, cid: res.cid, skip: "cap" }); continue; } // 2026-12-03 (Wave 6 G4-03): same dayCap-throw guard as nbaSummaryTick above (kickoffTick g88 F1 / rankingTick H-2 pattern) — the cap fails BEFORE dispatch, so the release is provably safe
+    if (g.topDropped) { try { await guardLog(env, "nba_scorer_team_mismatch", `${g.home} vs ${g.away}: dropped scorer ${g.topDropped.map((x) => `${x.name} ${x.pts}`).join(", ")} (athlete team != game team)`, [d]); } catch {} } // 2026-11-26: post-time only
+    const r = await nbaPost(env, caption, "match", { lg: NBA_PHASE_AR[phase] || "NBA", home: g.home, away: g.away, hs: g.hs, as: g.as }, res.cid, false, { dedupKey: res.cid });
+    if (!r.posted) {
+      await capUndo(env, capRes && capRes.dayKey);
+      if (nbaPreDispatchFailure(r.via)) { await unclaim(env, res.cid).catch(() => {}); out.push({ ...base, cid: res.cid, skip: r.via || "publish_fail", caption }); } // provably pre-dispatch: release, the next tick retries
+      else { // at/after dispatch (or unknown): the post may have gone out — keep the seal and write the orphan marker for a human to reconcile, never risk a repost
+        try { await env.STATE.put("nba:ft:orphan:" + res.cid, JSON.stringify({ cid: res.cid, leg: g.id, via: r.via || "publish_fail", t: new Date(now).toISOString() }), { expirationTtl: 5 * 86400 }); } catch {}
+        try { await guardLog(env, "nba_ft_orphan", `NBA_FT_ORPHAN ${res.cid} leg=${g.id} via=${r.via || "publish_fail"} — seal kept, human reconcile`, ["nba"]); } catch {}
+        out.push({ ...base, cid: res.cid, skip: r.via || "publish_fail", orphan: true, caption });
+      }
+      continue;
+    }
+    if (legacyOn) { try { await claimOnce(env, "nba:ft:" + g.id, 5 * 86400, "1"); } catch {} } // dual-write inside the window only; the legacy key dies with the window
+    if (!g.series && NBA_SERIES_PHASES.has(phase)) { try { await nbaSeriesRecord(env, g); } catch {} } // KV-counted fallback only when ESPN gave no series, only in series phases (Cup/Play-In write no series records)
+    out.push({ ...base, cid: res.cid, posted: true, via: r.via, caption, image: r.image, series: seriesLine || "" });
   }
   return out;
 }
@@ -16044,7 +16264,7 @@ async function fpReport(env) {
 
 export const setReach = (v) => { REACH_ON = !!v; };
 export const setAfViaRelay = (v) => { AF_VIA_RELAY = !!v; }; // test hook for the AF relay flip (2026-11-21) — live flip is the AF_VIA_RELAY const (flipped true 2026-11-23)
-export { tgNorm, tgChoose, tgRetag, tgSplit, tgIndex, tagsValidate, tagsSelftest, tagsLoad, tagsRoute, tagsState, tagsReset, tagsSet, TAGS_SEED, TG_LATIN_ALLOW, kvbReset, DIAG_DROPPED, luHoldLedger, luTally, kvbAllow, KVB_CRIT, KVB_HARD, KVB_SOFT, subReset, subCount, subBudgetOk, SUB_NONCRITICAL_STOP, runCtx, runReset, SUB_LIM, MC_BUDGET_RESERVE, mcBudgetLeft, mcBudgetGuard, mcCountedFetch, espnRescueGoals, espnRescueEvent, espnGoalFtRescue, hasBait, reachClean, kvFlush, kvFlushInner, guardFlush, guardLog, foRecord, foEvaluate, kvCacheClear, KV_LIMITS, KV_GW_RESERVE, CAF_LG, CAF_LG_NAMES, CAF_LOGO_KEYS, CAF_OFFICIAL, cafEmbL, cafMarkL, cafLayerId, cxLogoL, xl, xurlBig, csz, CARD_AR_F, CARD_COMP_F, isTopTeam, isTopMatch, isPopTeam, topLine, popular, leagueAr, capUndo, capDayKey, fpPlan, fpMegaFrom, fpFlush, fpNote, fpDaily, fpReport, fpQuiet, fpAlign, fpIsNU, FP, TOP_RE, send2, send2Ok, publishAlbum, albDrain, albQueue, ALB_MAX_TRIES, ALB_RETRY_MS, holdUntil, capAllowed, dayCap, threeClockOk, luKey, goalEvKey, goalEvKeyOld, claimGoalScoreKey, koPostedKey, koClaimKey, koClaimTake, koClaimRelease, koClaimMarkPosted, koSealedFor, koSealSource, hasInMatchPost, tickCommitOk, teamCanon, pruneClaimMem, t2Publish, t2Claim, t2SealOk, pubOff, t2RoundAlbum, scorersCapture, dzHM, asList, crestFor, crestWarm, crestMatch, crestList, crestInitials, crestFotmob, fmBadgeId, FM_BADGE_SEED, FM_BADGE_ALIAS, cardCrests, nmReview, crestLayers, NAT_ISO, sha16, canonJson, claimOnce, claimMany, unclaim, unclaimIf, unclaimAll, tickLockInfo, tickOutage, tickLockRead, TICK_LOCK_TTL_MS, renewLease, renewLeaseOrThrow, LEASE_LOST, TICK_LEASE_TTL, evKey, evClaimTtl, evGoalMinKey, evMinKey, minScorerKey, claimMinKeys, zernioFind, ytRun, ytParseTeams, fixturesRun, scorersRun, onThisDayRun, spHandle, spDecide, spFresh, postStory, storyDrain, ftStar, playerPk, ppLayers, portraitFor, getLastSc, SP, spDO, isBanned, uaeOk, uaeLive, uaeFor, wrapState, kcHandle, kvUsage, KV_ONLY, _setBanUae, run, bufferPost, bufferPost0, zernioPost, woopPost, shapelessPost, hermosoPost, classifyFbErr, pubHealth, cxSetBudget, cxFmCrest, cupsTick, cxCupJob, cxActive, cxGroupTick, cxRoundTick, cxFinalTick, cxFinalPost, cxRoundTies, cxMatchCard, cxMatchLayers, cxStandings, cxCards, cxGroupLayers, cxChain, cxNames, cxWikiBoxes, cxClinched, cxCrestPrep, cxPrep, cxPublish, cxComps, CX_SAUDI, CX_AFRICA, CX_GROUPS, CX_ROUNDS, CX_FINALS, CUPS_WIN, bracketRun, cupDay, cupRun, cupNote, cupSide, roundAr, table2Tick, standingsRun, stRoundGate, stTableSig, stPlayoffStage, stPlayoffKey, stPlayoffParseLeague, stPlayoffData, stZoneKey, t2Form, t2Standings, t2Layers, t2Render, t2Caption, t2EspnDone, t2RoundOver, t2TickSummary, t2Stale, t2StaleUnresolved, T2_COMPS, TEAMS, TEAMS_EXTRA, NM_DROP, teamKey, playerKey, toArabic, HT_RESUME_LINE, resolve, resolveCheap, EMERALD_ON, emeraldCardUrl, VAR_CARD, varCardUrl, emeraldStatsCardUrl, emeraldFixtureCard, emeraldLineupLayers, emeraldLineupsUrl, emeraldEndroundCard, endroundZonesFromNotes, endroundPayload, endroundPayloadFromT2, endroundArNames, endroundForm, endroundCrest, t2LeagueGames, ENDROUND_RENDER_URL, ENDROUND_ZONES, ENDROUND_BASE, cardImageFor, xurlSplit, cardUrl, firstGoodImage, scorersBlock, goalInfo, espnScorersFallback, espnFinalCheck, espnLiveCheck, fotmobScorersByTeams, verifyFeedGoal, verifyEspnGoal, espnPressMinute, espnPressMinuteX, feedGoalMark, verifyGoalDecide, goalScorerRewrite, verifyFtDecide, verifyFeedFt, verifyHtDecide, verifyFeedHt, htGoalGate, htGoalGateMc, verifyRedDecide, verifyPenDecide, verifyVarDecide, verifyFeedRed, verifyFeedPen, verifyFeedVar, redInfo, penInfo, varInfo, fmPlayerMatch, verifyFeedKo, verifyKoDecide, koDropKey, koDropMark, koDroppedFor, fixtureTruthDecide, fixtureTruth, liveTruthFor, koVerdict, mappingHealth, mappingHealthTick, COVERED_LG_PROBES, postFixtureRecord, phantomAudit, verifyAfGoal, afGoalDecide, afFindFixture, afLeagueForFm, afTeamMatch, afFetch, afFixtures, feedLeagueKey, fmFindMatch, fmClock, goalMin, fmMinStr, fmEventTime, parseScore, fmScorersFrom, fmShootout, tr, pl, teamLookup, playerLookup, guardText, guardImageUrl, translitName, phonOK, resolveNames, goodAr, NON_ARABIC_LETTERS, PLAYERS_AR, isBadScorer, tagify, bigTeam, coachOf, badCoachName, groupedLines, POSRANK, POSGRP_AR, ESPN_POS, koDtLine, espnStatsFor, fmStatsFrom, verifyFtStats, statsCardUrl, statsScorerLayout, fifaRankingFetch, fifaRankingFetchFifa, fifaRankingFetchWiki, fifaIsoDate, fotmobReferee, refereeLine, fmStartedSet, FM_LG, fmMatchLeagues, fmLgKey, fmLiveRecs, fmFinishedRecs, fmDetails, fmDayBundle, fmBundleFetchedAt, fmKoEvent, FM_FT_ONLY, fmMd5Hex, fmXmasFor, fmFetch, fmXmasConsts, fmXmasResetForTest, fmBundleFinished, rankingCardUrl, rankingCaption, rankingTick, rankingSeed, uefaPotwParse, uefaPotwFetch, fmTotwSlot, fmTotwPick, fmTotwFromDetails, awardsRound, AWARDS_CURSOR_KEY, AWARDS_BACKFILL_MAX, potwCaption, totwCaption, potwCardUrl, totwCardUrl, awardsTick, AWARDS_AR, fifaRowAr, fifaDateStr, kickoffTick, koDecide, koGatePass, koArgPlayoff, PLAYOFF_KO_MAX_AGE_MS, KO_TRUTH_RESCUE_MS, koHeldKey, logTickSkips, lineupKoWatch, gateDropReason, koCaption, koFetchDay, t2Day, espnEvents, espnIdFor, fotmobDay, fotmobEvents, koKey, koSharedKey, koFmKey, koPublish, fmFindByTeams, fmUnavailableHit, fmIsStaleLive, FM_STALE_LIVE_MS, fmLineupsFrom, fmLineupType, fmLineupTypeEx, xiIndex, sameXi, xiDelta, fmLineupsByTeams, fmUnavailableNames, lineupRun, lineupSkipOf, mustCoverTick, mcPublish, mcGoalKey, mcRedKey, isRedCard, isSecondYellow, postedGoalMinutes, applyPostedMinutes, goalMinRecheck, postedGoalKey, mcRetractCheck, mcGoalIdxAppend, mcGoalKeyParts, mcGoalScore, mcWrite, mcGet, mcDay, truthBlockKeyFm, truthBlockKeyPair, truthBlockWrite, isBlocked, trustGet, trustDec, trustBump, trustReset, TRUTH_BLOCK_TTL, TRUTH_TRUST_START, TRUTH_DROP_STATES, TRUTH_HOLD_STATES, concacafImportantNow, isSauDomestic, sauImportantMatch, isBraDomestic, braImportantMatch, isArgDomestic, argImportantMatch, isEgyDomestic, egyImportantMatch, isNewLeagueCup, isCupFinal, cupFinalRound, isEgyBig, isBraBig, isArgBig, isArgPlayoffRound, isAlgBig7, isSauBig, LG_EN, ESPN_LG, ESPN_FALLBACK_LG, makeAccept, extractFbPostId, bumpOkDay, foPost, manualFtTick, manualRound, AMPUTEE_WC, NBA_AR, NBA_CARD_SUMMARY, NBA_CARD_MATCH, nbaFetchDay, nbaPhase, nbaSummaryTick, nbaGameTick, nbaCardUrl, nbaParseEvent, nbaSummaryCaption, nbaGameCaption, nbaSeriesLine, cleanTeamAr, gemName, cleanAr, wdLabels, lev, LR, feedJob, feedSplitTick, feedSplitStart, feedSplitFinish, feedSelfUrl, feedCallSelf, feedHasTransport, feedWatchdogStale, feedAuthOk, FEED_SPLIT_STALE_MS, FEED_SPLIT_TIMEOUT_MS, d1On, d1ClaimOne, d1ClaimMany, d1MarkGoal, d1MarkClaim, d1Unclaim, d1BlockDelete, d1BlockHas, d1ClaimGet, d1PostedTriples, d1PostedTriplesAll, d1ClaimGetAny, claimHeld, claimHeldFb, d1RoundGet, d1RoundPut, d1RoundPutSafe, d1RoundPosted, d1SnapGet, d1GuardInsert, d1GuardRead, d1GuardReadFm, guardFilterFm, d1Cleanup, d1Reconcile, d1Backfill, d1NoteFallback, d1NoteFallbackMany, d1FbAdd, d1FbAddMany, d1FbList, d1FbLock, d1FbUnlock, d1FbClear, d1FbRemove, d1CancelFallbacks, d1MirrorAdd, d1MirrorList, d1MirrorRemove, d1MirrorReconcile, D1_MIRROR_KEY, guardBufRestore, kcPrune, D1_FB_KEY, guardLogRows, GUARD_LOG_KEEP_ROWS, stNextRoundCheck, stWikiRowsFromText, ftSkippedMark, bannedDropLog, FEED_KO_MAX_AGE_MS, actorStaleCheck, COACH_OVERRIDES, coachOverrideFor, nameFits, skelH, nameOK, bareFirstName, FIRST_N, PLAYERS_TEAM, PLAYERS_AR_VALUES, bareNameOverride, BARE_NAME_OVERRIDES, plc, NM_W, NICK, f_isRepost, tsdbParseKo }
+export { tgNorm, tgChoose, tgRetag, tgSplit, tgIndex, tagsValidate, tagsSelftest, tagsLoad, tagsRoute, tagsState, tagsReset, tagsSet, TAGS_SEED, TG_LATIN_ALLOW, kvbReset, DIAG_DROPPED, luHoldLedger, luTally, kvbAllow, KVB_CRIT, KVB_HARD, KVB_SOFT, subReset, subCount, subBudgetOk, SUB_NONCRITICAL_STOP, runCtx, runReset, SUB_LIM, MC_BUDGET_RESERVE, mcBudgetLeft, mcBudgetGuard, mcCountedFetch, espnRescueGoals, espnRescueEvent, espnGoalFtRescue, hasBait, reachClean, kvFlush, kvFlushInner, guardFlush, guardLog, foRecord, foEvaluate, kvCacheClear, KV_LIMITS, KV_GW_RESERVE, CAF_LG, CAF_LG_NAMES, CAF_LOGO_KEYS, CAF_OFFICIAL, cafEmbL, cafMarkL, cafLayerId, cxLogoL, xl, xurlBig, csz, CARD_AR_F, CARD_COMP_F, isTopTeam, isTopMatch, isPopTeam, topLine, popular, leagueAr, capUndo, capDayKey, fpPlan, fpMegaFrom, fpFlush, fpNote, fpDaily, fpReport, fpQuiet, fpAlign, fpIsNU, FP, TOP_RE, send2, send2Ok, publishAlbum, albDrain, albQueue, ALB_MAX_TRIES, ALB_RETRY_MS, holdUntil, capAllowed, dayCap, threeClockOk, luKey, goalEvKey, goalEvKeyOld, claimGoalScoreKey, koPostedKey, koClaimKey, koClaimTake, koClaimRelease, koClaimMarkPosted, koSealedFor, koSealSource, hasInMatchPost, tickCommitOk, teamCanon, pruneClaimMem, t2Publish, t2Claim, t2SealOk, pubOff, t2RoundAlbum, scorersCapture, dzHM, asList, crestFor, crestWarm, crestMatch, crestList, crestInitials, crestFotmob, fmBadgeId, FM_BADGE_SEED, FM_BADGE_ALIAS, cardCrests, nmReview, crestLayers, NAT_ISO, sha16, canonJson, claimOnce, claimMany, unclaim, unclaimIf, unclaimAll, tickLockInfo, tickOutage, tickLockRead, TICK_LOCK_TTL_MS, renewLease, renewLeaseOrThrow, LEASE_LOST, TICK_LEASE_TTL, evKey, evClaimTtl, evGoalMinKey, evMinKey, minScorerKey, claimMinKeys, zernioFind, ytRun, ytParseTeams, fixturesRun, scorersRun, onThisDayRun, spHandle, spDecide, spFresh, postStory, storyDrain, ftStar, playerPk, ppLayers, portraitFor, getLastSc, SP, spDO, isBanned, uaeOk, uaeLive, uaeFor, wrapState, kcHandle, kvUsage, KV_ONLY, _setBanUae, run, bufferPost, bufferPost0, zernioPost, woopPost, shapelessPost, hermosoPost, classifyFbErr, pubHealth, cxSetBudget, cxFmCrest, cupsTick, cxCupJob, cxActive, cxGroupTick, cxRoundTick, cxFinalTick, cxFinalPost, cxRoundTies, cxMatchCard, cxMatchLayers, cxStandings, cxCards, cxGroupLayers, cxChain, cxNames, cxWikiBoxes, cxClinched, cxCrestPrep, cxPrep, cxPublish, cxComps, CX_SAUDI, CX_AFRICA, CX_GROUPS, CX_ROUNDS, CX_FINALS, CUPS_WIN, bracketRun, cupDay, cupRun, cupNote, cupSide, roundAr, table2Tick, standingsRun, stRoundGate, stTableSig, stPlayoffStage, stPlayoffKey, stPlayoffParseLeague, stPlayoffData, stZoneKey, t2Form, t2Standings, t2Layers, t2Render, t2Caption, t2EspnDone, t2RoundOver, t2TickSummary, t2Stale, t2StaleUnresolved, T2_COMPS, TEAMS, TEAMS_EXTRA, NM_DROP, teamKey, playerKey, toArabic, HT_RESUME_LINE, resolve, resolveCheap, EMERALD_ON, emeraldCardUrl, VAR_CARD, varCardUrl, emeraldStatsCardUrl, emeraldFixtureCard, emeraldLineupLayers, emeraldLineupsUrl, emeraldEndroundCard, endroundZonesFromNotes, endroundPayload, endroundPayloadFromT2, endroundArNames, endroundForm, endroundCrest, t2LeagueGames, ENDROUND_RENDER_URL, ENDROUND_ZONES, ENDROUND_BASE, cardImageFor, xurlSplit, cardUrl, firstGoodImage, scorersBlock, goalInfo, espnScorersFallback, espnFinalCheck, espnLiveCheck, fotmobScorersByTeams, verifyFeedGoal, verifyEspnGoal, espnPressMinute, espnPressMinuteX, feedGoalMark, verifyGoalDecide, goalScorerRewrite, verifyFtDecide, verifyFeedFt, verifyHtDecide, verifyFeedHt, htGoalGate, htGoalGateMc, verifyRedDecide, verifyPenDecide, verifyVarDecide, verifyFeedRed, verifyFeedPen, verifyFeedVar, redInfo, penInfo, varInfo, fmPlayerMatch, verifyFeedKo, verifyKoDecide, koDropKey, koDropMark, koDroppedFor, fixtureTruthDecide, fixtureTruth, liveTruthFor, koVerdict, mappingHealth, mappingHealthTick, COVERED_LG_PROBES, postFixtureRecord, phantomAudit, verifyAfGoal, afGoalDecide, afFindFixture, afLeagueForFm, afTeamMatch, afFetch, afFixtures, feedLeagueKey, fmFindMatch, fmClock, goalMin, fmMinStr, fmEventTime, parseScore, fmScorersFrom, fmShootout, tr, pl, teamLookup, playerLookup, guardText, guardImageUrl, translitName, phonOK, resolveNames, goodAr, NON_ARABIC_LETTERS, PLAYERS_AR, isBadScorer, tagify, bigTeam, coachOf, badCoachName, groupedLines, POSRANK, POSGRP_AR, ESPN_POS, koDtLine, espnStatsFor, fmStatsFrom, verifyFtStats, statsCardUrl, statsScorerLayout, fifaRankingFetch, fifaRankingFetchFifa, fifaRankingFetchWiki, fifaIsoDate, fotmobReferee, refereeLine, fmStartedSet, FM_LG, fmMatchLeagues, fmLgKey, fmLiveRecs, fmFinishedRecs, fmDetails, fmDayBundle, fmBundleFetchedAt, fmKoEvent, FM_FT_ONLY, fmMd5Hex, fmXmasFor, fmFetch, fmXmasConsts, fmXmasResetForTest, fmBundleFinished, rankingCardUrl, rankingCaption, rankingTick, rankingSeed, uefaPotwParse, uefaPotwFetch, fmTotwSlot, fmTotwPick, fmTotwFromDetails, awardsRound, AWARDS_CURSOR_KEY, AWARDS_BACKFILL_MAX, potwCaption, totwCaption, potwCardUrl, totwCardUrl, awardsTick, AWARDS_AR, fifaRowAr, fifaDateStr, kickoffTick, koDecide, koGatePass, koArgPlayoff, PLAYOFF_KO_MAX_AGE_MS, KO_TRUTH_RESCUE_MS, koHeldKey, logTickSkips, lineupKoWatch, gateDropReason, koCaption, koFetchDay, t2Day, espnEvents, espnIdFor, fotmobDay, fotmobEvents, koKey, koSharedKey, koFmKey, koPublish, fmFindByTeams, fmUnavailableHit, fmIsStaleLive, FM_STALE_LIVE_MS, fmLineupsFrom, fmLineupType, fmLineupTypeEx, xiIndex, sameXi, xiDelta, fmLineupsByTeams, fmUnavailableNames, lineupRun, lineupSkipOf, mustCoverTick, mcPublish, mcGoalKey, mcRedKey, isRedCard, isSecondYellow, postedGoalMinutes, applyPostedMinutes, goalMinRecheck, postedGoalKey, mcRetractCheck, mcGoalIdxAppend, mcGoalKeyParts, mcGoalScore, mcWrite, mcGet, mcDay, truthBlockKeyFm, truthBlockKeyPair, truthBlockWrite, isBlocked, trustGet, trustDec, trustBump, trustReset, TRUTH_BLOCK_TTL, TRUTH_TRUST_START, TRUTH_DROP_STATES, TRUTH_HOLD_STATES, concacafImportantNow, isSauDomestic, sauImportantMatch, isBraDomestic, braImportantMatch, isArgDomestic, argImportantMatch, isEgyDomestic, egyImportantMatch, isNewLeagueCup, isCupFinal, cupFinalRound, isEgyBig, isBraBig, isArgBig, isArgPlayoffRound, isAlgBig7, isSauBig, LG_EN, ESPN_LG, ESPN_FALLBACK_LG, makeAccept, extractFbPostId, bumpOkDay, foPost, manualFtTick, manualRound, AMPUTEE_WC, NBA_AR, NBA_CARD_SUMMARY, NBA_CARD_MATCH, nbaFetchDay, nbaPhase, nbaSummaryTick, nbaGameTick, nbaCardUrl, nbaParseEvent, nbaSummaryCaption, nbaGameCaption, nbaSeriesLine, NBA_TEAMS, nbaResolveTri, nbaCanonicalId, nbaSameGame, nbaEtDate, nbaPreDispatchFailure, NBA_ID_LEGACY_UNTIL, NBA_SERIES_PHASES, nbaSeriesRecord, nbaPost, nbaClaimLeg, nbaSeriesId, cleanTeamAr, gemName, cleanAr, wdLabels, lev, LR, feedJob, feedSplitTick, feedSplitStart, feedSplitFinish, feedSelfUrl, feedCallSelf, feedHasTransport, feedWatchdogStale, feedAuthOk, FEED_SPLIT_STALE_MS, FEED_SPLIT_TIMEOUT_MS, d1On, d1ClaimOne, d1ClaimMany, d1MarkGoal, d1MarkClaim, d1Unclaim, d1BlockDelete, d1BlockHas, d1ClaimGet, d1PostedTriples, d1PostedTriplesAll, d1ClaimGetAny, claimHeld, claimHeldFb, d1RoundGet, d1RoundPut, d1RoundPutSafe, d1RoundPosted, d1SnapGet, d1GuardInsert, d1GuardRead, d1GuardReadFm, guardFilterFm, d1Cleanup, d1Reconcile, d1Backfill, d1NoteFallback, d1NoteFallbackMany, d1FbAdd, d1FbAddMany, d1FbList, d1FbLock, d1FbUnlock, d1FbClear, d1FbRemove, d1CancelFallbacks, d1MirrorAdd, d1MirrorList, d1MirrorRemove, d1MirrorReconcile, D1_MIRROR_KEY, guardBufRestore, kcPrune, D1_FB_KEY, guardLogRows, GUARD_LOG_KEEP_ROWS, stNextRoundCheck, stWikiRowsFromText, ftSkippedMark, bannedDropLog, FEED_KO_MAX_AGE_MS, actorStaleCheck, COACH_OVERRIDES, coachOverrideFor, nameFits, skelH, nameOK, bareFirstName, FIRST_N, PLAYERS_TEAM, PLAYERS_AR_VALUES, bareNameOverride, BARE_NAME_OVERRIDES, plc, NM_W, NICK, f_isRepost, tsdbParseKo }
 export const getCard = () => CARD;
 export const getKvLvl = () => KV_LVL;
 export const setDoQPct = (v) => { DO_Q_PCT = +v || 0; DO_Q_AT = Date.now(); }; // DO RADICAL (2026-11-19): test hook — set the DO-usage signal directly

@@ -485,33 +485,39 @@ console.log("== P1-12 nbaSummaryTick per-game skip ==");
 // ================= P1-13 — nbaSeriesRecord idempotent count =================
 console.log("== P1-13 nbaSeriesRecord idempotent ==");
 {
-  const finEv = mkEvent(401910940, { ...LAL, score: 117, star: "LeBron James", pts: 30 }, { ...BOS, score: 111, star: "Jayson Tatum", pts: 28 }, { date: "2026-12-04T18:30:00Z" });
-  // (a) A record written by the patched code (games array present) is not
+  // G4-01 (2026-12-03): the series record is now keyed by canonical tricodes
+  // ("nba:series:BOS-LAL") and counts per game in a byGame map (cid -> winner),
+  // and Cup games no longer write series records at all (series phases only).
+  // Both sub-cases therefore run in conf-semi (20270503-20270518), and the
+  // assertions read the canonical key + the byGame map, not the legacy
+  // "nba:series:13-2" shape.
+  const finEv = mkEvent(401910940, { ...LAL, score: 117, star: "LeBron James", pts: 30 }, { ...BOS, score: 111, star: "Jayson Tatum", pts: 28 }, { date: "2027-05-04T18:30:00Z" });
+  // (a) A record written by the patched code (byGame present) is not
   // counted twice when the post succeeds but the record write is retried.
   {
     const env = makeEnv({});
-    env._store.set("nba:series:13-2", JSON.stringify({ ids: ["13", "2"], wins: { "13": 1 }, games: ["401910940"] })); // prior successful post already counted this game
+    env._store.set("nba:series:BOS-LAL", JSON.stringify({ ids: ["BOS", "LAL"], byGame: { "nba:ft:v1:20270504:BOS-LAL": "LAL" } })); // prior successful post already counted this game
     globalThis.fetch = async (url) => {
       if (String(url).includes("api.buffer.com")) return bufferSent();
       return espnResp({ events: [finEv] });
     };
-    const out = await nbaGameTick(env, { day: "20261204", now: Date.parse("2026-12-04T19:00:00Z") });
+    const out = await nbaGameTick(env, { day: "20270504", now: Date.parse("2027-05-04T19:00:00Z") });
     globalThis.fetch = realFetch;
-    const rec = JSON.parse((await env.STATE.get("nba:series:13-2")) || "null");
-    ok("P1-13 live re-post of the same game: series win NOT counted twice", out.length === 1 && out[0].posted === true && rec !== null && rec.wins["13"] === 1, "out=" + JSON.stringify(out) + " rec=" + JSON.stringify(rec));
+    const rec = JSON.parse((await env.STATE.get("nba:series:BOS-LAL")) || "null");
+    ok("P1-13 live re-post of the same game: series win NOT counted twice", out.length === 1 && out[0].posted === true && rec !== null && Object.keys(rec.byGame || {}).length === 1 && rec.byGame["nba:ft:v1:20270504:BOS-LAL"] === "LAL", "out=" + JSON.stringify(out) + " rec=" + JSON.stringify(rec));
   }
-  // (b) A fresh post creates the games array (the idempotency token itself).
+  // (b) A fresh post creates the byGame record (the idempotency token itself).
   {
-    const freshEv = mkEvent(401910941, { ...LAL, score: 118, star: "LeBron James", pts: 31 }, { ...BOS, score: 111, star: "Jayson Tatum", pts: 28 }, { date: "2026-12-04T18:30:00Z" }); // distinct score/scorer from (a): the pub: claim is caption-keyed, so an identical caption would dup_block
+    const freshEv = mkEvent(401910941, { ...LAL, score: 118, star: "LeBron James", pts: 31 }, { ...BOS, score: 111, star: "Jayson Tatum", pts: 28 }, { date: "2027-05-06T18:30:00Z" }); // distinct tip date AND distinct score/scorer from (a): the canonical cid is pair + ET date, so the same pair on the same ET date would be a duplicate of (a); the pub: claim is caption-keyed, so an identical caption would dup_block
     const env = makeEnv({});
     globalThis.fetch = async (url) => {
       if (String(url).includes("api.buffer.com")) return bufferSent();
       return espnResp({ events: [freshEv] });
     };
-    const out = await nbaGameTick(env, { day: "20261204", now: Date.parse("2026-12-04T19:00:00Z") });
+    const out = await nbaGameTick(env, { day: "20270506", now: Date.parse("2027-05-06T19:00:00Z") });
     globalThis.fetch = realFetch;
-    const rec = JSON.parse((await env.STATE.get("nba:series:13-2")) || "null");
-    ok("P1-13 series record carries the counted game ids", out.length === 1 && out[0].posted === true && Array.isArray(rec && rec.games) && rec.games.includes("401910941"), JSON.stringify(rec));
+    const rec = JSON.parse((await env.STATE.get("nba:series:BOS-LAL")) || "null");
+    ok("P1-13 series record carries the counted game ids", out.length === 1 && out[0].posted === true && rec !== null && rec.byGame && rec.byGame["nba:ft:v1:20270506:BOS-LAL"] === "LAL" && (await env.STATE.get("nba:series:13-2")) === null, JSON.stringify(rec));
   }
 }
 

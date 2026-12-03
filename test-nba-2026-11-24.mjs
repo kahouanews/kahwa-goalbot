@@ -102,8 +102,8 @@ const MIXED = { events: [
 // Finals fixtures (Lakers vs Celtics) for the series-standing tests.
 const FIN_G1 = { events: [mkEvent(401910100, { ...T("13", "Los Angeles Lakers", "Lakers", "LAL"), score: 112, star: "Luka Doncic", pts: 31 }, { ...T("2", "Boston Celtics", "Celtics", "BOS"), score: 108, star: "Jayson Tatum", pts: 30 }, { date: "2027-06-03T00:00Z" })] };
 const FIN_G2 = { events: [mkEvent(401910101, { ...T("13", "Los Angeles Lakers", "Lakers", "LAL"), score: 105, star: "Luka Doncic", pts: 29 }, { ...T("2", "Boston Celtics", "Celtics", "BOS"), score: 101, star: "Jaylen Brown", pts: 27 }, { date: "2027-06-05T00:00Z" })] };
-const FIN_G2B = { events: [mkEvent(401910111, { ...T("13", "Los Angeles Lakers", "Lakers", "LAL"), score: 104, star: "Luka Doncic", pts: 30 }, { ...T("2", "Boston Celtics", "Celtics", "BOS"), score: 110, star: "Jayson Tatum", pts: 33 }, { date: "2027-06-05T00:00Z" })] };
-const FIN_G1B = { events: [mkEvent(401910110, { ...T("13", "Los Angeles Lakers", "Lakers", "LAL"), score: 118, star: "Luka Doncic", pts: 31 }, { ...T("2", "Boston Celtics", "Celtics", "BOS"), score: 107, star: "Jayson Tatum", pts: 30 }, { date: "2027-06-03T00:00Z" })] }; // NOTE: scores deliberately DIFFER from FIN_G1 (112-108): bufferPost dedupes on a caption hash (pub:<sha16>) held in module-level CLAIM_MEM across mock envs — an identical caption would be dup_blocked as a "duplicate" post and G1B would never record its series win, so G2B would show 1-0 instead of 1-1. Same game content under a new id is a test artifact; production never posts two identical captions for two different games.
+const FIN_G2B = { events: [mkEvent(401910111, { ...T("13", "Los Angeles Lakers", "Lakers", "LAL"), score: 104, star: "Luka Doncic", pts: 30 }, { ...T("2", "Boston Celtics", "Celtics", "BOS"), score: 110, star: "Jayson Tatum", pts: 33 }, { date: "2027-06-06T00:00Z" })] };
+const FIN_G1B = { events: [mkEvent(401910110, { ...T("13", "Los Angeles Lakers", "Lakers", "LAL"), score: 118, star: "Luka Doncic", pts: 31 }, { ...T("2", "Boston Celtics", "Celtics", "BOS"), score: 107, star: "Jayson Tatum", pts: 30 }, { date: "2027-06-04T00:00Z" })] }; // NOTE (G4-01 2026-12-03): G1B/G2B used to share FIN_G1/FIN_G2's tips (Jun 3/Jun 5) — under the canonical key that is the SAME pair twice on one ET date, which the collision rule blocks, so the second simulated series could never post. Moved to Jun 4/Jun 6 (still Finals window) so each game has its own cid. Scores deliberately DIFFER from FIN_G1 (112-108): bufferPost dedupes on a caption hash (pub:<sha16>) held in module-level CLAIM_MEM across mock envs — an identical caption would be dup_blocked as a "duplicate" post and G1B would never record its series win, so G2B would show 1-0 instead of 1-1. Same game content under a new id is a test artifact; production never posts two identical captions for two different games.
 
 // ---------- result normalizers (tolerant field names; strict values) ----------
 const gamesOf = (r) => Array.isArray(r) ? r : (r?.games || r?.finished || r?.events || []);
@@ -320,9 +320,9 @@ async function playFinalsGame(env, fixture, date, day) {
 }
 {
   const env = makeEnv({ ENABLED: "true", ZERNIO_ON: "true", ZERNIO_KEY: "test-key", KV_BUDGET: "false" });
-  const out1b = await playFinalsGame(env, FIN_G1B, "2027-06-03", "20270603");
+  const out1b = await playFinalsGame(env, FIN_G1B, "2027-06-04", "20270604");
   check("split series: G1 (LAL wins) posts", postedOf(out1b) === true, JSON.stringify(out1b));
-  const out2 = await playFinalsGame(env, FIN_G2B, "2027-06-05", "20270605");
+  const out2 = await playFinalsGame(env, FIN_G2B, "2027-06-06", "20270606");
   check("split series: G2 (BOS wins) posts", postedOf(out2) === true, JSON.stringify(out2));
   checkAny("split series caption has 1-1", seriesTextOf(out2), ["1-1", "1–1"]);
 }

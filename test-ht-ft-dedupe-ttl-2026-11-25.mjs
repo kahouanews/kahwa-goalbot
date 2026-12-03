@@ -306,7 +306,7 @@ console.log("== E. source-level ==");
   check("E6 no bare goal-only TTL conditional remains", !src.includes('kind === "goal" ? 6 * 3600 : 30 * 60'));
   check("E7 evClaimTtl is exported", src.includes("evClaimTtl") && (mod.evClaimTtl !== undefined || src.includes("evKey, evClaimTtl,")));
   check("E8 mc claimKey stays 30 min (in-flight guard only; 1-day marker after publish)", src.includes("claimOnce(env, claimKey, 30 * 60"));
-  check("E9 pub: stays 1h (deliberate, unchanged)", src.includes("claimOnce(env, pubK, 3600)"));
+  check("E9 pub: stays 1h (deliberate, unchanged) for the text-derived key", src.includes("claimOnce(env, pubK, dedupKey ? 12 * 3600 : 3600)")); // G4-01 (2026-12-03): the 1h text-derived key is UNCHANGED (else branch) — the 12h applies ONLY when a caller passes an explicit dedupKey (the NBA canonical cid). The 2026-11-25 Sabah-Barcelona lesson still holds for the caption-hash key.
   check("E10 the fix is dated 2026-11-25 in the code", src.includes("2026-11-25 (duplicate Sabah-Barcelona HT)"));
 }
 
