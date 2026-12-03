@@ -264,9 +264,10 @@ async function nmReview(env, n, kind, got, how) { // newly seen names for human 
 }
 const teamLatin = (raw) => { const w = String(raw).split(/\s+/).filter((x) => { const k = nmBase(x).replace(/[^a-z0-9]/g, ""); return k && !NM_DROP.has(k) && !NM_W.has(k) && !/^u(1[5-9]|2[0-3])$/.test(k); }); return (w.length ? w : [raw]).join(" "); };
 const WUA = { headers: { "user-agent": "KahwaSportsBot/1.0 (monobb558@gmail.com)" } };
+const WIKI_TIMEOUT_MS = 10000, ESPN_TIMEOUT_MS = 8000, FM_TIMEOUT_MS = 10000; // 2026-12-03 (Wave 6 G1-F5): every fetch in the name-resolution / ESPN-verify range carries a timeout — a hung upstream used to stall the whole tick until the subrequest budget died. Fresh AbortSignal.timeout per call (never mutate shared WUA/EH; never reuse a signal across retries).
 async function wdLabels(ids) { // Wikidata Arabic label / arwiki sitelink + description
   if (!ids.length) return {};
-  const j = await (await fetch("https://www.wikidata.org/w/api.php?action=wbgetentities&format=json&props=labels|sitelinks|descriptions&languages=ar|en&sitefilter=arwiki&ids=" + ids.join("|"), WUA)).json();
+  const j = await (await fetch("https://www.wikidata.org/w/api.php?action=wbgetentities&format=json&props=labels|sitelinks|descriptions&languages=ar|en&sitefilter=arwiki&ids=" + ids.join("|"), { ...WUA, signal: AbortSignal.timeout(WIKI_TIMEOUT_MS) })).json();
   const o = {}; for (const [q, e] of Object.entries(j.entities || {})) o[q] = { ar: cleanAr(e.sitelinks?.arwiki?.title || e.labels?.ar?.value || ""), lab: cleanAr(e.labels?.ar?.value || ""), desc: e.descriptions?.en?.value || "" };
   return o;
 }
@@ -366,7 +367,7 @@ async function resolveNames(names, env, budget = 6) {
   }).filter((x) => x.v.length);
   for (let c0 = 0; c0 < wq.length; c0 += 16) { const wqc = wq.slice(c0, c0 + 16); // 16 names x 3 variants <= 50 titles per request
     try {
-      const j = await (await fetch("https://en.wikipedia.org/w/api.php?action=query&format=json&formatversion=2&redirects=1&prop=langlinks|pageprops&lllang=ar&lllimit=max&titles=" + encodeURIComponent(wqc.flatMap((x) => x.v).join("|")), WUA)).json();
+      const j = await (await fetch("https://en.wikipedia.org/w/api.php?action=query&format=json&formatversion=2&redirects=1&prop=langlinks|pageprops&lllang=ar&lllimit=max&titles=" + encodeURIComponent(wqc.flatMap((x) => x.v).join("|")), { ...WUA, signal: AbortSignal.timeout(WIKI_TIMEOUT_MS) })).json();
       const map = {}; [...(j.query?.normalized || []), ...(j.query?.redirects || [])].forEach((r) => (map[r.from] = r.to));
       const pages = {}; (j.query?.pages || []).forEach((pg) => (pages[pg.title] = pg));
       const fin = (t) => { let x = t, k = 0; while (map[x] && k++ < 3) x = map[x]; return pages[x]; };
@@ -392,7 +393,7 @@ async function resolveNames(names, env, budget = 6) {
     if (budget <= 0 || runCtx(env).nmBudget <= 0) break;
     budget--; runCtx(env).nmBudget--;
     try { // Wikidata search
-      const s = await (await fetch(`https://www.wikidata.org/w/api.php?action=wbsearchentities&format=json&language=en&type=item&limit=7&search=${encodeURIComponent(latin)}`, WUA)).json();
+      const s = await (await fetch(`https://www.wikidata.org/w/api.php?action=wbsearchentities&format=json&language=en&type=item&limit=7&search=${encodeURIComponent(latin)}`, { ...WUA, signal: AbortSignal.timeout(WIKI_TIMEOUT_MS) })).json();
       const re = kind === "T" ? /football|soccer|national .*team/i : /football(?:er)?|soccer/i; // 2026-11-30 (B3, kind "C"): a coach's Wikidata description reads "football manager" — same person-class pattern as players
       const ids = (s.search || []).filter((x) => re.test(x.description || "") && (kind === "T" || !/club|team\b/i.test((x.description || "").replace(/footballer|national team player/ig, ""))) && (kind !== "T" || !/footballer|player|coach|manager|referee|born/i.test(x.description || ""))).map((x) => x.id).slice(0, 5); // 2026-11-30 (B3, kind "C"): a coach candidate's description must not be a club/team page — same exclusion as players
       if (ids.length) {
@@ -412,7 +413,7 @@ async function resolveNames(names, env, budget = 6) {
     } catch {}
     if (ini) continue; // initial form not verified above: no unverifiable guesses (arwiki/Gemini) -> surname-only transliteration below
     try { // Arabic Wikipedia full-text search for the Latin spelling (Arabic articles quote the Latin name in the lead)
-      const s = await (await fetch(`https://ar.wikipedia.org/w/api.php?action=query&format=json&list=search&srlimit=5&srsearch=${encodeURIComponent('"' + latin + '"' + (kind === "P" ? " كرة القدم" : kind === "C" ? " مدرب" : " نادي"))}`, WUA)).json(); // 2026-11-30 (B3, kind "C"): arwiki search for a coach uses " مدرب"
+      const s = await (await fetch(`https://ar.wikipedia.org/w/api.php?action=query&format=json&list=search&srlimit=5&srsearch=${encodeURIComponent('"' + latin + '"' + (kind === "P" ? " كرة القدم" : kind === "C" ? " مدرب" : " نادي"))}`, { ...WUA, signal: AbortSignal.timeout(WIKI_TIMEOUT_MS) })).json(); // 2026-11-30 (B3, kind "C"): arwiki search for a coach uses " مدرب"
       const cand = (s.query?.search || []).map((x) => cleanAr(x.title).replace(/^نادي\s+(?=\S)/, "")).find((a) => goodAr(a, latin, kind) && phonOK(latin, a, 0.65) && (kind !== "T" || a.split(/\s+/).length <= latin.split(/[\s-]+/).length)); // 2026-11-30 (gL1-R3): hyphen-aware count, same tokenization as goodAr
       if (cand) { save(tn, cand, "arwiki-search"); continue; }
     } catch {}
@@ -1093,9 +1094,9 @@ async function d1Backfill(env, cursor) {
 
 async function gtx(q) {
   const tries = [
-    async () => { const r = await fetch("https://translate.googleapis.com/translate_a/single?client=gtx&sl=en&tl=ar&dt=t&q=" + encodeURIComponent(q), { headers: { "user-agent": "Mozilla/5.0" } }); const j = await r.json(); return (j[0] || []).map((x) => x[0]).join("").trim(); },
-    async () => { const r = await fetch("https://clients5.google.com/translate_a/t?client=dict-chrome-ex&sl=en&tl=ar&q=" + encodeURIComponent(q), { headers: { "user-agent": "Mozilla/5.0" } }); const j = await r.json(); const v = Array.isArray(j) ? (Array.isArray(j[0]) ? j[0][0] : j[0]) : (j.sentences || []).map((x) => x.trans).join(""); return String(v || "").trim(); },
-    async () => { const r = await fetch("https://api.mymemory.translated.net/get?langpair=en|ar&q=" + encodeURIComponent(q)); const j = await r.json(); return (j.responseData?.translatedText || "").trim(); },
+    async () => { const r = await fetch("https://translate.googleapis.com/translate_a/single?client=gtx&sl=en&tl=ar&dt=t&q=" + encodeURIComponent(q), { headers: { "user-agent": "Mozilla/5.0" }, signal: AbortSignal.timeout(WIKI_TIMEOUT_MS) }); const j = await r.json(); return (j[0] || []).map((x) => x[0]).join("").trim(); },
+    async () => { const r = await fetch("https://clients5.google.com/translate_a/t?client=dict-chrome-ex&sl=en&tl=ar&q=" + encodeURIComponent(q), { headers: { "user-agent": "Mozilla/5.0" }, signal: AbortSignal.timeout(WIKI_TIMEOUT_MS) }); const j = await r.json(); const v = Array.isArray(j) ? (Array.isArray(j[0]) ? j[0][0] : j[0]) : (j.sentences || []).map((x) => x.trans).join(""); return String(v || "").trim(); },
+    async () => { const r = await fetch("https://api.mymemory.translated.net/get?langpair=en|ar&q=" + encodeURIComponent(q), { signal: AbortSignal.timeout(WIKI_TIMEOUT_MS) }); const j = await r.json(); return (j.responseData?.translatedText || "").trim(); },
   ];
   for (const t of tries) { try { const a = await t(); if (AR(a)) return a; } catch {} }
   return translit(q);
@@ -1105,7 +1106,7 @@ function translit(q) { // last resort: never leave Latin letters in a post
   return q.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().split(/\s+/).map((w) => { let o = "", i = 0; while (i < w.length) { const m = map.find(([k]) => w.startsWith(k, i)); if (m) { o += (i > 0 && m[1] === "ا" && false) ? "" : m[1]; i += m[0].length; } else i++; } return o; }).join(" ");
 }
 async function wpage(t) {
-  const r = await fetch("https://en.wikipedia.org/w/api.php?action=query&format=json&redirects=1&prop=langlinks|pageprops&lllang=ar&titles=" + encodeURIComponent(t), { headers: { "user-agent": "KahwaSportsBot/1.0 (monobb558@gmail.com)" } });
+  const r = await fetch("https://en.wikipedia.org/w/api.php?action=query&format=json&redirects=1&prop=langlinks|pageprops&lllang=ar&titles=" + encodeURIComponent(t), { headers: { "user-agent": "KahwaSportsBot/1.0 (monobb558@gmail.com)" }, signal: AbortSignal.timeout(WIKI_TIMEOUT_MS) });
   return Object.values((await r.json()).query?.pages || {})[0] || {};
 }
 async function wiki(full, team = "") { // common name of a footballer via English Wikipedia (redirects, then search)
@@ -1114,7 +1115,7 @@ async function wiki(full, team = "") { // common name of a footballer via Englis
   try {
     let p = n.includes(" ") && n === full ? await wpage(n) : { missing: "" };
     if ("missing" in p || !/football|soccer/i.test(p.pageprops?.["wikibase-shortdesc"] || "")) {
-      const r = await fetch("https://en.wikipedia.org/w/api.php?action=query&format=json&list=search&srlimit=1&srsearch=" + encodeURIComponent(n + " footballer " + team), { headers: { "user-agent": "KahwaSportsBot/1.0 (monobb558@gmail.com)" } });
+      const r = await fetch("https://en.wikipedia.org/w/api.php?action=query&format=json&list=search&srlimit=1&srsearch=" + encodeURIComponent(n + " footballer " + team), { headers: { "user-agent": "KahwaSportsBot/1.0 (monobb558@gmail.com)" }, signal: AbortSignal.timeout(WIKI_TIMEOUT_MS) });
       const t = (await r.json()).query?.search?.[0]?.title; const tt = (t || "").replace(/\s*\(.*?\)/g, ""), words = (x) => x.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().split(/[\s-]+/);
       if (!t || !words(n).includes(sur(tt))) return null;
       const ini = full.match(/^([A-Z])[a-z]?\./); if (ini && tt[0] !== ini[1]) return null;
@@ -1840,7 +1841,7 @@ function verifyGoalDecide(det, sc, min, team, scorer) { // PURE decision on fetc
 async function espnSbEvents(env, lg, d) { // 2026-12-01 g20-F04: one cached ESPN scoreboard fetch for a single UTC date (shared by verifyEspnGoal + espnPressMinuteX) — same cache-key shape and mapping as the inline blocks it replaces
   if (!env.__espnGoal) env.__espnGoal = new Map();
   const sbK = `espn:sb:${lg}:${d}`;
-  if (!env.__espnGoal.has(sbK)) env.__espnGoal.set(sbK, (async () => { try { runCtx(env).subN++; const j = await (await fetch(`https://site.api.espn.com/apis/site/v2/sports/soccer/${lg}/scoreboard?dates=${d}`, EH)).json(); return (j.events || []).map((ev) => { const cs = ev.competitions?.[0]?.competitors || []; const h = cs.find((x) => x.homeAway === "home"), a = cs.find((x) => x.homeAway === "away"); return { id: ev.id, home: h?.team?.displayName, away: a?.team?.displayName }; }); } catch { return null; } })());
+  if (!env.__espnGoal.has(sbK)) env.__espnGoal.set(sbK, (async () => { try { runCtx(env).subN++; const j = await (await fetch(`https://site.api.espn.com/apis/site/v2/sports/soccer/${lg}/scoreboard?dates=${d}`, { ...EH, signal: AbortSignal.timeout(ESPN_TIMEOUT_MS) })).json(); return (j.events || []).map((ev) => { const cs = ev.competitions?.[0]?.competitors || []; const h = cs.find((x) => x.homeAway === "home"), a = cs.find((x) => x.homeAway === "away"); return { id: ev.id, home: h?.team?.displayName, away: a?.team?.displayName }; }); } catch { return null; } })());
   return env.__espnGoal.get(sbK);
 }
 async function espnSbFindEvent(env, lg, sc) { // 2026-12-01 g20-F04: find the fixture on today's ESPN scoreboard, then yesterday's — a match kicking off late in the UTC evening is still live after 00:00 UTC and has left "today's" board (same two-date pattern as espnFinalCheck / fotmobScorersByTeams). Yesterday's board is fetched only when today's misses. Returns the {id, home, away} entry or null.
@@ -1856,7 +1857,7 @@ async function verifyEspnGoal(env, sc, min, team, scorer) { // SECOND SOURCE (20
     const e = await espnSbFindEvent(env, lg, sc); // 2026-12-01 g20-F04: today then yesterday (UTC-midnight straddle)
     if (!e || String(e.id || "").startsWith("fm")) return { v: "unknown", why: "U1-espn-nomatch" };
     const ck = `espn:goal:${lg}:${e.id}`;
-    if (!env.__espnGoal.has(ck)) env.__espnGoal.set(ck, (async () => { try { runCtx(env).subN++; const j = await (await fetch(`https://site.api.espn.com/apis/site/v2/sports/soccer/${lg}/summary?event=${e.id}`, EH)).json(); return ((j.header || {}).competitions || [{}])[0].details || []; } catch { return null; } })());
+    if (!env.__espnGoal.has(ck)) env.__espnGoal.set(ck, (async () => { try { runCtx(env).subN++; const j = await (await fetch(`https://site.api.espn.com/apis/site/v2/sports/soccer/${lg}/summary?event=${e.id}`, { ...EH, signal: AbortSignal.timeout(ESPN_TIMEOUT_MS) })).json(); return ((j.header || {}).competitions || [{}])[0].details || []; } catch { return null; } })());
     const det = await env.__espnGoal.get(ck);
     if (!det) return { v: "unknown", why: "U1-espn-down" };
     const teamKk = teamKey(team).k;
@@ -1907,7 +1908,7 @@ async function espnPressMinuteX(env, sc, fotmobMin, team) { // 2026-11-29 (audit
     const e = await espnSbFindEvent(env, lg, sc); // 2026-12-01 g20-F04: today then yesterday (UTC-midnight straddle)
     if (!e || String(e.id || "").startsWith("fm")) return { min: null, why: "fetch_fail" };
     const ck = `espn:goal:${lg}:${e.id}`;
-    if (!env.__espnGoal.has(ck)) env.__espnGoal.set(ck, (async () => { try { runCtx(env).subN++; const j = await (await fetch(`https://site.api.espn.com/apis/site/v2/sports/soccer/${lg}/summary?event=${e.id}`, EH)).json(); return ((j.header || {}).competitions || [{}])[0].details || []; } catch { return null; } })());
+    if (!env.__espnGoal.has(ck)) env.__espnGoal.set(ck, (async () => { try { runCtx(env).subN++; const j = await (await fetch(`https://site.api.espn.com/apis/site/v2/sports/soccer/${lg}/summary?event=${e.id}`, { ...EH, signal: AbortSignal.timeout(ESPN_TIMEOUT_MS) })).json(); return ((j.header || {}).competitions || [{}])[0].details || []; } catch { return null; } })());
     const det = await env.__espnGoal.get(ck);
     if (!det) return { min: null, why: "fetch_fail" };
     const teamKk = teamKey(team).k;
@@ -1989,8 +1990,8 @@ function verifyFtDecide(det, sc) { // PURE decision on fetched details (null = F
   if (ht.length === 2) {
     const h0 = teamKey(ht[0]?.name || "").k, a0 = teamKey(ht[1]?.name || "").k;
     let fh = null, fa = null;
-    if (h0 === homeK && a0 === awayK) { fh = +ht[0].score || 0; fa = +ht[1].score || 0; }
-    else if (h0 === awayK && a0 === homeK) { fh = +ht[1].score || 0; fa = +ht[0].score || 0; }
+    if (h0 === homeK && a0 === awayK) { if (ht[0].score != null && ht[1].score != null) { fh = +ht[0].score; fa = +ht[1].score; } } // 2026-12-03 (Wave 6 G1-F3): a missing header score is "unknown", not 0 — mirror verifyGoalDecide g18-F03: leave fh/fa null so the goal-count fallback below runs
+    else if (h0 === awayK && a0 === homeK) { if (ht[0].score != null && ht[1].score != null) { fh = +ht[1].score; fa = +ht[0].score; } }
     if (fh !== null) {
       if (fh === hs && fa === as) return { v: "confirmed", why: "C3-final-score" };
       return { v: "contradicted", why: "P4-score-mismatch" };
@@ -2095,7 +2096,7 @@ async function espnProofStats(env, sc, day) { // ESPN summary numbers for one fi
     const eid = await espnIdFor(env, lg, day, sc.home, sc.away);
     if (!eid || String(eid).startsWith("fm")) return null;
     runCtx(env).subN++;
-    const r = await fetch(`https://site.api.espn.com/apis/site/v2/sports/soccer/${lg}/summary?event=${eid}`, EH);
+    const r = await fetch(`https://site.api.espn.com/apis/site/v2/sports/soccer/${lg}/summary?event=${eid}`, { ...EH, signal: AbortSignal.timeout(ESPN_TIMEOUT_MS) });
     if (!r.ok) return null;
     let j; try { j = await r.json(); } catch { return null; }
     const teams = (j.boxscore || {}).teams || [];
@@ -12525,9 +12526,10 @@ async function fmXmasRederive() { // -> true if foo/buildTime/SALT were replaced
 }
 async function fmFetch(url, init) { // FotMob-aware fetch: adds a fresh per-request x-mas ONLY for https://www.fotmob.com/api/*; any other host passes through to plain fetch untouched (mcCountedFetch also serves ESPN). Transport errors propagate exactly like raw fetch; a 401 response is returned (never thrown) so callers keep their existing !ok handling.
   const u = String(url || "");
-  if (u.indexOf("https://www.fotmob.com/api/") !== 0) return await fetch(url, init);
+  const sig = (init && init.signal) || AbortSignal.timeout(FM_TIMEOUT_MS); // 2026-12-03 (Wave 6 G1-F5): a hung FotMob/ESPN fetch stalls the whole tick — 10 s, fresh per call; an explicit caller signal is preserved
+  if (u.indexOf("https://www.fotmob.com/api/") !== 0) return await fetch(url, { ...(init || {}), signal: sig });
   const rel = fmXmasRel(u);
-  const attempt = () => fetch(u, { ...(init || {}), headers: fmXmasHeaders(init, rel) });
+  const attempt = () => fetch(u, { ...(init || {}), headers: fmXmasHeaders(init, rel), signal: (init && init.signal) || AbortSignal.timeout(FM_TIMEOUT_MS) }); // fresh signal per attempt: a retried attempt must not inherit an already-aborted signal
   let res = await attempt();
   if (res && res.status === 401) {
     let reason = "";
