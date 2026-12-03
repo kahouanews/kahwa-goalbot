@@ -4320,7 +4320,7 @@ const ENDROUND_ZONES = {
 function endroundZonesFromNotes(rows, uefa) { // endpoint zones from ESPN note.description, mirroring t2Layers' contiguous-run rule (domestic: only the top non-relegation run + the bottom relegation run; UEFA: every contiguous run). Returns [{start, end, color, label}].
   const zid = rows.map((r) => T2_ZONES.find((z) => z[0].test(r.note || "")) || null);
   const N = rows.length, runs = [];
-  const collect = (from, to) => { for (let i = from; i <= to;) { const z = zid[i]; if (!z) { i++; continue; } let j = i; while (j + 1 <= to && zid[j + 1] && zid[j + 1][1] === z[1]) j++; runs.push({ start: i + 1, end: j + 1, color: "#" + z[3], label: z[2] }); i = j + 1; } };
+  const collect = (from, to) => { for (let i = from; i <= to;) { const z = zid[i]; if (!z) { i++; continue; } let j = i; while (j + 1 <= to && zid[j + 1] && zid[j + 1][1] === z[1]) j++; runs.push({ start: (rows[i] && rows[i].rank) || i + 1, end: (rows[j] && rows[j].rank) || j + 1, color: "#" + z[3], label: z[2] }); i = j + 1; } };
   if (uefa) collect(0, N - 1);
   else { // wg37-F02: same run rule as t2Layers (first non-relegation run + later runs >= 2 + bottom relegation run) — the old anchored scan wiped every zone below a missing leader note here too.
     const kr = []; let i = 0;
@@ -4395,7 +4395,9 @@ async function endroundPayloadFromT2(env, C, T) { // T2 (t2Standings-shape) rows
   const full = T.rows;
   const zonesFull = endroundZonesFromNotes(full, uefa);
   const zones = uefa ? zonesFull.filter((z) => z.start <= 12).map((z) => ({ ...z, end: Math.min(z.end, 12) })) : zonesFull;
-  const rows = (uefa ? full.slice(0, 12) : full).map((r) => ({ rank: r.rank, team: r.ar || r.en, played: r.P, W: r.W, D: r.D, L: r.L, GF: r.GF, GA: r.GA, GD: r.GD, pts: r.PTS,
+  const top = uefa ? full.filter((r) => (r.rank || 99) <= 12) : full;
+  if (uefa && top.length < 12) await guardLog(env, "endround_rank_gap", "shown " + top.length + " of 12 :: a top-12 row was dropped by the name filter", []).catch(() => null);
+  const rows = top.map((r) => ({ rank: r.rank, team: r.ar || r.en, played: r.P, W: r.W, D: r.D, L: r.L, GF: r.GF, GA: r.GA, GD: r.GD, pts: r.PTS,
     form: T.form && T.form[r.id] ? [...T.form[r.id]].reverse().join("") : null,
     ...(r.logo ? { crestUrl: T2_DARK.has(r.id) ? `https://a.espncdn.com/i/teamlogos/soccer/500-dark/${r.id}.png` : r.logo } : {}) }));
   return { league: C.lg, round: T.n, rows, zones };
