@@ -193,5 +193,19 @@ console.log("== C-INV-05 (static) ==");
   // the behavioural half (tickOutage decision table) is in remainder-a.
 }
 
+// ---------- C-EVK-02 (K1-F01 static): no goal-only sealScore ----------
+// Added 2026-12-03 (wave6 K1-F01, trio comparison §6): the seal probe must
+// take the card's hs/as for any kind that carries them. The old goal-only
+// form was `const sealScore = kind === "goal" && ...` at BOTH gates; the
+// new form starts from the card and keeps the goal score only as fallback.
+console.log("== C-EVK-02 (K1-F01 static) ==");
+{
+  check("K1-F01 static: no goal-only sealScore line remains", !src.includes('const sealScore = kind === "goal"'), "a goal-only sealScore line is still present");
+  check("K1-F01 static: feed gate takes the card hs/as first", src.includes('const sealScore = (card && card.hs != null && card.as != null)'));
+  check("K1-F01 static: mcPublish gate takes the card hs/as first", src.includes('const sealScore = (cardObj && cardObj.hs != null && cardObj.as != null)'));
+  check("K1-F01 static: seal-terminal counter exists", src.includes('"seal_terminal_would_fire"'));
+  check("K1-F01 static: ft_unsealed_ageout log exists", src.includes('"ft_unsealed_ageout"'));
+}
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
