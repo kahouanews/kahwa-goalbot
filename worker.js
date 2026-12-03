@@ -329,7 +329,7 @@ async function mcCountedFetch(env, url, init, tag, opts) { // 2026-12-01 (must-c
   if (!(await mcBudgetGuard(env, tag, soft))) return { ok: false, reason: "budget_exhausted", used: runCtx(env).subN, limit: SUB_LIM };
   try {
     runCtx(env).subN++;
-    const res = await fetch(url, init);
+    const res = await fmFetch(url, init); // 2026-12-03 (fotmob-401 fix): FotMob legs get a fresh per-request x-mas; ESPN legs pass through untouched
     return { ok: !!res.ok, status: res.status, res, reason: res.ok ? undefined : "http" };
   } catch (e) { return { ok: false, reason: "fetch_error", error: String(e && e.message || e).slice(0, 80) }; }
 }
@@ -5156,7 +5156,7 @@ const AWARDS_CURSOR_KEY = `awardsCursor:${AWARDS_SEASON}`; // NOTE: deliberately
 const AWARDS_BACKFILL_MAX = 2; // never chase a backlog older than 2 rounds
 async function awardsRound(env) { // -> {round} just-finished league-phase round, or {err}
   try {
-    const r = await fetch(FM_UCL_LEAGUE, typeof FMUA !== "undefined" ? FMUA : undefined);
+    const r = await fmFetch(FM_UCL_LEAGUE, typeof FMUA !== "undefined" ? FMUA : undefined); // 2026-12-03 (fotmob-401 fix): x-mas
     if (!r.ok) return { err: "awards_leagues_http_" + r.status };
     const j = await r.json();
     const active = +(j && j.fixtures && j.fixtures.fixtureInfo && j.fixtures.fixtureInfo.activeRound && j.fixtures.fixtureInfo.activeRound.roundId || 0);
@@ -9248,7 +9248,7 @@ async function srcFbFetchFotmob(env, ymd) { // never throws; null = leg failed, 
     try { const c = await env.STATE.get(key, "json"); if (Array.isArray(c)) return c; } catch {}
     if (runCtx(env).subN >= SUB_LIM) return null;
     runCtx(env).subN++;
-    const r = await fetch(SRCFB_FM_URL, { ...EH, signal: AbortSignal.timeout(10000) });
+    const r = await fmFetch(SRCFB_FM_URL, { ...EH, signal: AbortSignal.timeout(10000) }); // 2026-12-03 (fotmob-401 fix): x-mas (bare EH headers kept)
     if (!r.ok) return null;
     const games = srcFbParseFotmob(await r.json()).filter((g) => g.ko && t2ymdDZ(g.ko) === ymd);
     let details = 0;
@@ -9257,7 +9257,7 @@ async function srcFbFetchFotmob(env, ymd) { // never throws; null = leg failed, 
       if (details >= SRCFB_DETAILS_CAP || runCtx(env).subN >= SUB_LIM) break;
       try {
         runCtx(env).subN++; details++;
-        const dr = await fetch(SRCFB_FM_DETAILS_URL(String(g.id).replace("fm", "")), { ...EH, signal: AbortSignal.timeout(8000) });
+        const dr = await fmFetch(SRCFB_FM_DETAILS_URL(String(g.id).replace("fm", "")), { ...EH, signal: AbortSignal.timeout(8000) }); // 2026-12-03 (fotmob-401 fix): x-mas
         if (dr.ok) g.scorers = srcFbFotmobScorers(await dr.json(), g);
       } catch {}
     }
@@ -12366,6 +12366,147 @@ const POSRANK = { G: 0, D: 1, M: 2, F: 3 };
 const ESPN_POS = { GK: "G", DF: "D", MF: "M", FW: "F" }; // 2026-12-01 (fix-everything g37-F02): ESPN's summary carries two-letter position abbreviations — normalize to the single letters POSRANK knows, else every ESPN-path player groups as a forward ("هجوم") and the position sort is a no-op.
 const POSGRP_AR = ["حراسة", "دفاع", "وسط", "هجوم"];
 const groupedLines = (lines, xi) => { const out = []; let g = -1; lines.forEach((ln, i) => { const gi = POSRANK[xi[i].pos] ?? 3; if (gi !== g) { g = gi; out.push(`— ${POSGRP_AR[gi]} —`); } out.push(ln); }); return out.join("\n"); };
+// ---- FotMob x-mas (2026-12-03, fotmob-401 fix) ----
+// /api/data/* demands ONE per-request header, `x-mas`, computed from the wall
+// clock + three public constants baked into FotMob's shipped `_app` JS chunk
+// (recovered from static.fotmob.com/_next/static/chunks/_app-7d8e89d475e2893d.js,
+// module 45535; proven live 3 Dec 2026: header ON -> HTTP 200, header OFF ->
+// HTTP 401 `x-mas-rejected: missing`). WebCrypto has NO MD5, so a pure-JS MD5
+// ships inline below. `btoa` is available in Workers. A static header object
+// CANNOT carry x-mas (code = Date.now() per request), so every FotMob fetch
+// goes through fmFetch, which signs the exact relative path+query requested
+// (the server rejects a mismatched url with `url-mismatch`).
+// Retry (mirrors FotMob's own client, module 45535): on 401 `code-expired`,
+// retry once with the clock skew from the response `Date` header (adopted only
+// if drift > 1h); on 401 `build-too-old` / `bad-signature`, re-derive
+// foo/buildTime/SALT from the live `_app` chunk and retry once. Any other 401
+// (missing/malformed/url-mismatch) is returned as-is — no retry.
+const FM_XMAS_FOO0 = "production:2e6209295465638759b4e7bdbf103653b78d919c";
+const FM_XMAS_BUILDTIME0 = "1796219728594";
+const FM_XMAS_SALT0 = "7904890c1fc8d1be61e1f96b5de3c1c1516c8195448754e907086f5d4b5e10f4";
+const fmXmasConsts = { foo: FM_XMAS_FOO0, buildTime: FM_XMAS_BUILDTIME0, salt: FM_XMAS_SALT0 }; // live values; re-derived on build-too-old / bad-signature (fmXmasRederive)
+let fmXmasSkewMs = 0; // server-client clock-skew offset (ms), normally 0
+let fmXmasRederiveAt = 0; // last re-derive attempt (epoch ms); at most once per 10 min
+const FM_XMAS_REDERIVE_MIN_MS = 600000;
+const FM_MD5_S = [7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21];
+const FM_MD5_K = [ // RFC 1321 table (floor(abs(sin(i+1)) * 2^32)); K[0] = 0xd76aa478, K[63] = 0xeb86d391
+  0xd76aa478, 0xe8c7b756, 0x242070db, 0xc1bdceee,
+  0xf57c0faf, 0x4787c62a, 0xa8304613, 0xfd469501,
+  0x698098d8, 0x8b44f7af, 0xffff5bb1, 0x895cd7be,
+  0x6b901122, 0xfd987193, 0xa679438e, 0x49b40821,
+  0xf61e2562, 0xc040b340, 0x265e5a51, 0xe9b6c7aa,
+  0xd62f105d, 0x02441453, 0xd8a1e681, 0xe7d3fbc8,
+  0x21e1cde6, 0xc33707d6, 0xf4d50d87, 0x455a14ed,
+  0xa9e3e905, 0xfcefa3f8, 0x676f02d9, 0x8d2a4c8a,
+  0xfffa3942, 0x8771f681, 0x6d9d6122, 0xfde5380c,
+  0xa4beea44, 0x4bdecfa9, 0xf6bb4b60, 0xbebfbc70,
+  0x289b7ec6, 0xeaa127fa, 0xd4ef3085, 0x04881d05,
+  0xd9d4d039, 0xe6db99e5, 0x1fa27cf8, 0xc4ac5665,
+  0xf4292244, 0x432aff97, 0xab9423a7, 0xfc93a039,
+  0x655b59c3, 0x8f0ccc92, 0xffeff47d, 0x85845dd1,
+  0x6fa87e4f, 0xfe2ce6e0, 0xa3014314, 0x4e0811a1,
+  0xf7537e82, 0xbd3af235, 0x2ad7d2bb, 0xeb86d391
+];
+function fmMd5Hex(str) { // pure-JS MD5 (RFC 1321) over the UTF-8 bytes; -> lowercase hex. WebCrypto has no MD5.
+  const bytes = new TextEncoder().encode(str);
+  const bitLen = bytes.length * 8;
+  const paddedLen = (((bytes.length + 8) >> 6) + 1) << 6;
+  const msg = new Uint8Array(paddedLen);
+  msg.set(bytes);
+  msg[bytes.length] = 0x80;
+  const view = new DataView(msg.buffer);
+  view.setUint32(paddedLen - 8, bitLen >>> 0, true);
+  view.setUint32(paddedLen - 4, Math.floor(bitLen / 4294967296), true);
+  const rotl = (x, c) => (x << c) | (x >>> (32 - c));
+  let a0 = 0x67452301, b0 = 0xefcdab89, c0 = 0x98badcfe, d0 = 0x10325476;
+  for (let off = 0; off < paddedLen; off += 64) {
+    const M = new Array(16);
+    for (let i = 0; i < 16; i++) M[i] = view.getUint32(off + i * 4, true);
+    let A = a0, B = b0, C = c0, D = d0;
+    for (let i = 0; i < 64; i++) {
+      let F, g;
+      if (i < 16) { F = (B & C) | (~B & D); g = i; }
+      else if (i < 32) { F = (D & B) | (~D & C); g = (5 * i + 1) % 16; }
+      else if (i < 48) { F = B ^ C ^ D; g = (3 * i + 5) % 16; }
+      else { F = C ^ (B | ~D); g = (7 * i) % 16; }
+      F = (F + A + FM_MD5_K[i] + M[g]) | 0;
+      A = D; D = C; C = B;
+      B = (B + rotl(F, FM_MD5_S[i])) | 0;
+    }
+    a0 = (a0 + A) | 0; b0 = (b0 + B) | 0; c0 = (c0 + C) | 0; d0 = (d0 + D) | 0;
+  }
+  const hx = (x) => [x & 0xff, (x >>> 8) & 0xff, (x >>> 16) & 0xff, (x >>> 24) & 0xff].map((b) => b.toString(16).padStart(2, "0")).join("");
+  return hx(a0) + hx(b0) + hx(c0) + hx(d0);
+}
+function fmXmasFor(relUrl, nowMs) { // -> the x-mas header value for a RELATIVE url (path+query). code is a JSON number; buildTime a JSON string; keys in order url, code, foo, buildTime (body), body, signature (outer); no spaces.
+  const body = { url: relUrl, code: (nowMs ?? Date.now()) + fmXmasSkewMs, foo: fmXmasConsts.foo, buildTime: fmXmasConsts.buildTime };
+  const sig = fmMd5Hex(JSON.stringify(body) + fmXmasConsts.salt).toUpperCase();
+  return btoa(Array.from(new TextEncoder().encode(JSON.stringify({ body, signature: sig })), (e) => String.fromCharCode(e)).join(""));
+}
+function fmXmasRel(url) { // absolute FotMob URL -> relative path+query (the signed form); anything else passes through unchanged
+  const u = String(url || "");
+  const p = "https://www.fotmob.com";
+  return u.startsWith(p) ? u.slice(p.length) : u;
+}
+function fmXmasHeaders(init, relUrl) { // init.headers (object / array / Headers) + fresh x-mas; the caller's UA/Accept are kept, only x-mas is added
+  const h = {};
+  const src = (init && init.headers) || {};
+  try {
+    if (typeof Headers !== "undefined" && src instanceof Headers) src.forEach((v, k) => { h[k] = v; });
+    else if (Array.isArray(src)) for (const [k, v] of src) h[k] = v;
+    else if (src && typeof src === "object") for (const k of Object.keys(src)) h[k] = src[k];
+  } catch {}
+  h["x-mas"] = fmXmasFor(relUrl);
+  return h;
+}
+async function fmXmasRederive() { // -> true if foo/buildTime/SALT were replaced from the live _app chunk. At most once per 10 min; never throws; returns false when nothing new was found (a retry with identical constants cannot help).
+  try {
+    const now = Date.now();
+    if (now - fmXmasRederiveAt < FM_XMAS_REDERIVE_MIN_MS) return false;
+    fmXmasRederiveAt = now;
+    const home = await fetch("https://www.fotmob.com/", { headers: { "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36", "accept": "text/html" } });
+    if (!home.ok) return false;
+    const html = await home.text();
+    const mApp = html.match(/https:\/\/static\.fotmob\.com\/[^"' ]*_app-[0-9a-f]+\.js/) || html.match(/_app-([0-9a-f]+)\.js/);
+    if (!mApp) return false;
+    const chunkUrl = mApp[0].startsWith("http") ? mApp[0] : "https://static.fotmob.com/_next/static/chunks/pages/" + mApp[0];
+    const chunkRes = await fetch(chunkUrl);
+    if (!chunkRes.ok) return false;
+    const js = await chunkRes.text();
+    // Regexes derived from the saved bundle research/js/_app-7d8e89d475e2893d.js (module 45535):
+    //   foo:"production:<40hex>",buildTime:"<digits>"},o=u(`${JSON.stringify(n)}<64hex>`);
+    const mFoo = js.match(/foo:"(production:[0-9a-f]{40})"/);
+    const mBt = js.match(/buildTime:"(\d+)"/);
+    const mSalt = js.match(/\$\{JSON\.stringify\(n\)\}([0-9a-f]{64})`/);
+    if (!mFoo || !mBt || !mSalt) return false;
+    if (mFoo[1] === fmXmasConsts.foo && mBt[1] === fmXmasConsts.buildTime && mSalt[1] === fmXmasConsts.salt) return false;
+    fmXmasConsts.foo = mFoo[1]; fmXmasConsts.buildTime = mBt[1]; fmXmasConsts.salt = mSalt[1];
+    return true;
+  } catch { return false; }
+}
+async function fmFetch(url, init) { // FotMob-aware fetch: adds a fresh per-request x-mas ONLY for https://www.fotmob.com/api/*; any other host passes through to plain fetch untouched (mcCountedFetch also serves ESPN). Transport errors propagate exactly like raw fetch; a 401 response is returned (never thrown) so callers keep their existing !ok handling.
+  const u = String(url || "");
+  if (u.indexOf("https://www.fotmob.com/api/") !== 0) return await fetch(url, init);
+  const rel = fmXmasRel(u);
+  const attempt = () => fetch(u, { ...(init || {}), headers: fmXmasHeaders(init, rel) });
+  let res = await attempt();
+  if (res && res.status === 401) {
+    let reason = "";
+    try { reason = (res.headers && typeof res.headers.get === "function" ? res.headers.get("x-mas-rejected") : "") || ""; } catch { reason = ""; }
+    if (reason === "code-expired") {
+      try {
+        const d = res.headers && typeof res.headers.get === "function" ? Date.parse(res.headers.get("date") || "") : NaN;
+        const skew = Number.isFinite(d) ? d - Date.now() : NaN;
+        if (Number.isFinite(skew) && Math.abs(skew - fmXmasSkewMs) > 3600000) fmXmasSkewMs = skew;
+      } catch {}
+      res = await attempt();
+    } else if (reason === "build-too-old" || reason === "bad-signature") {
+      if (await fmXmasRederive()) res = await attempt();
+    }
+  }
+  return res;
+}
+function fmXmasResetForTest() { fmXmasSkewMs = 0; fmXmasRederiveAt = 0; fmXmasConsts.foo = FM_XMAS_FOO0; fmXmasConsts.buildTime = FM_XMAS_BUILDTIME0; fmXmasConsts.salt = FM_XMAS_SALT0; } // test hook: restores the shipped constants + zero skew + re-derive eligibility
 const FMUA = { headers: { "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36", "accept": "application/json" } };
 const ymdShift = (y, n) => ymd(new Date(Date.UTC(+y.slice(0, 4), +y.slice(4, 6) - 1, +y.slice(6, 8)) + n * 86400000));
 async function fotmobReferee(env, home, away, dateYmd) { // -> {name, country, cc} | null; FotMob (free, no key); cached per match in KV 48h; fail-closed null
@@ -12376,11 +12517,11 @@ async function fotmobReferee(env, home, away, dateYmd) { // -> {name, country, c
   let ref = null;
   try {
     for (const d of [dateYmd, ymdShift(dateYmd, 1), ymdShift(dateYmd, -1)]) {
-      const j = await (await fetch(`https://www.fotmob.com/api/data/matches?date=${d}`, FMUA)).json();
+      const j = await (await fmFetch(`https://www.fotmob.com/api/data/matches?date=${d}`, FMUA)).json(); // 2026-12-03 (fotmob-401 fix): x-mas
       let mid = null;
       for (const lg of (j?.leagues || [])) { for (const m of (lg.matches || [])) { const mh = teamKey(m.home?.name || "").k, ma = teamKey(m.away?.name || "").k; if ((mh === hk && ma === ak) || (mh === ak && ma === hk)) { mid = m.id; break; } } if (mid) break; } // either orientation (a source may list home/away swapped)
       if (!mid) continue;
-      const det = await (await fetch(`https://www.fotmob.com/api/data/matchDetails?matchId=${mid}`, FMUA)).json();
+      const det = await (await fmFetch(`https://www.fotmob.com/api/data/matchDetails?matchId=${mid}`, FMUA)).json(); // 2026-12-03 (fotmob-401 fix): x-mas
       const r = det?.content?.matchFacts?.infoBox?.Referee;
       if (r?.text) ref = { name: r.text, country: r.country || "", cc: r.countryCode || "" };
       break;
@@ -12761,7 +12902,7 @@ async function fmArgLeague(env) { // FotMob leagues payload (id 112, season 2026
   try {
     env = env || {};
     if (!env.__fmArgLeague) {
-      env.__fmArgLeague = (async () => { try { const r = await fetch("https://www.fotmob.com/api/data/leagues?id=112&season=2026", FMUA); if (!r.ok) return null; return await r.json(); } catch { return null; } })();
+      env.__fmArgLeague = (async () => { try { const r = await fmFetch("https://www.fotmob.com/api/data/leagues?id=112&season=2026", FMUA); /* 2026-12-03 (fotmob-401 fix): x-mas */ if (!r.ok) return null; return await r.json(); } catch { return null; } })();
     }
     return await env.__fmArgLeague;
   } catch { return null; }
@@ -13100,7 +13241,7 @@ function fmMatchLeagues(j, lg) { // FotMob leagues of one day bundle that belong
 }
 async function fmDayBundle(env, ymd) { // FotMob day bundle — 2026-11-17: NO CROSS-TICK CACHE. The 900s DO cache served a pre-match bundle (all finished:false) 12h after the games ended, which starved t2Day of done matches and blocked every standings post. The per-invocation memo lives in fmBundleCached (env.__fmBundle, dies with the tick) — callers MUST use fmBundleCached, never fmDayBundle directly, or the same 2 day-bundles are fetched ~8x per tick (2026-11-25 subrequest-budget fix). Always fetch fresh across ticks; FotMob is fast and this is only a few calls per tick.
   let j = null;
-  try { runCtx(env).subN++; const r = await fetch(`https://www.fotmob.com/api/data/matches?date=${ymd}`, FMUA); if (r.ok) j = await r.json(); } catch {} // 2026-11-28 (tick_overlap PR2): one live FotMob bundle fetch — counted (memoised per tick by fmBundleCached, so at most 2 day-bundles per tick; fotmobDay/fmStartedSet share the same memo, and fotmobDay itself does no fetch)
+  try { runCtx(env).subN++; const r = await fmFetch(`https://www.fotmob.com/api/data/matches?date=${ymd}`, FMUA); if (r.ok) j = await r.json(); } catch {} // 2026-12-03 (fotmob-401 fix): x-mas (fmFetch) // 2026-11-28 (tick_overlap PR2): one live FotMob bundle fetch — counted (memoised per tick by fmBundleCached, so at most 2 day-bundles per tick; fotmobDay/fmStartedSet share the same memo, and fotmobDay itself does no fetch)
   return j;
 }
 async function fmStartedSet(env, days) { // -> Set of "homeKey|awayKey" (both orientations) for matches FotMob says are started and not finished. 2026-11-17 v86 (Niger-Morocco KO 6 min late): ESPN's status flip lags ~3-5 min behind the whistle, so kickoffTick's rescue only fires late; FotMob's day bundle carries status.started which flips with the live clock (~1 min). Used as a SECOND KO detector in kickoffTick — an ESPN-"pre" match whose FotMob twin is started counts as "in". Fail-closed: an empty/stale bundle changes nothing (ESPN still detects it, just later).
@@ -13430,7 +13571,7 @@ async function fmCupLeg(env, lg, stage, mid, cache) { // single-leg tie? true = 
   const k = lg + "|" + stage; if (cache.has(k)) return cache.get(k);
   let v = null; try { v = await env.STATE.get("fmleg:" + k); } catch {}
   if (v === "1" || v === "2") { cache.set(k, v === "1"); return v === "1"; }
-  try { const r = await fetch(`https://www.fotmob.com/api/data/matchDetails?matchId=${mid}`, FMUA);
+  try { const r = await fmFetch(`https://www.fotmob.com/api/data/matchDetails?matchId=${mid}`, FMUA); // 2026-12-03 (fotmob-401 fix): x-mas
     if (r.ok) { const d = await r.json(); const ib = d?.content?.matchFacts?.infoBox;
       if (ib && "legInfo" in ib) { const li = ib.legInfo; v = li == null || li.bestOf === 1 ? "1" : typeof li.bestOfNum === "number" ? "2" : null; } }
   } catch {}
@@ -15774,7 +15915,7 @@ async function fpReport(env) {
 
 export const setReach = (v) => { REACH_ON = !!v; };
 export const setAfViaRelay = (v) => { AF_VIA_RELAY = !!v; }; // test hook for the AF relay flip (2026-11-21) — live flip is the AF_VIA_RELAY const (flipped true 2026-11-23)
-export { tgNorm, tgChoose, tgRetag, tgSplit, tgIndex, tagsValidate, tagsSelftest, tagsLoad, tagsRoute, tagsState, tagsReset, tagsSet, TAGS_SEED, TG_LATIN_ALLOW, kvbReset, DIAG_DROPPED, luHoldLedger, luTally, kvbAllow, KVB_CRIT, KVB_HARD, KVB_SOFT, subReset, subCount, subBudgetOk, SUB_NONCRITICAL_STOP, runCtx, runReset, SUB_LIM, MC_BUDGET_RESERVE, mcBudgetLeft, mcBudgetGuard, mcCountedFetch, espnRescueGoals, espnRescueEvent, espnGoalFtRescue, hasBait, reachClean, kvFlush, kvFlushInner, guardFlush, guardLog, foRecord, foEvaluate, kvCacheClear, KV_LIMITS, KV_GW_RESERVE, CAF_LG, CAF_LG_NAMES, CAF_LOGO_KEYS, CAF_OFFICIAL, cafEmbL, cafMarkL, cafLayerId, cxLogoL, xl, xurlBig, csz, CARD_AR_F, CARD_COMP_F, isTopTeam, isTopMatch, isPopTeam, topLine, popular, leagueAr, capUndo, capDayKey, fpPlan, fpMegaFrom, fpFlush, fpNote, fpDaily, fpReport, fpQuiet, fpAlign, fpIsNU, FP, TOP_RE, send2, send2Ok, publishAlbum, albDrain, albQueue, ALB_MAX_TRIES, ALB_RETRY_MS, holdUntil, capAllowed, dayCap, threeClockOk, luKey, goalEvKey, goalEvKeyOld, claimGoalScoreKey, koPostedKey, koClaimKey, koClaimTake, koClaimRelease, koClaimMarkPosted, koSealedFor, koSealSource, hasInMatchPost, tickCommitOk, teamCanon, pruneClaimMem, t2Publish, t2Claim, t2SealOk, pubOff, t2RoundAlbum, scorersCapture, dzHM, asList, crestFor, crestWarm, crestMatch, crestList, crestInitials, crestFotmob, fmBadgeId, FM_BADGE_SEED, FM_BADGE_ALIAS, cardCrests, nmReview, crestLayers, NAT_ISO, sha16, canonJson, claimOnce, claimMany, unclaim, unclaimIf, unclaimAll, tickLockInfo, tickOutage, tickLockRead, TICK_LOCK_TTL_MS, renewLease, renewLeaseOrThrow, LEASE_LOST, TICK_LEASE_TTL, evKey, evClaimTtl, evGoalMinKey, evMinKey, minScorerKey, claimMinKeys, zernioFind, ytRun, ytParseTeams, fixturesRun, scorersRun, onThisDayRun, spHandle, spDecide, spFresh, postStory, storyDrain, ftStar, playerPk, ppLayers, portraitFor, getLastSc, SP, spDO, isBanned, uaeOk, uaeLive, uaeFor, wrapState, kcHandle, kvUsage, KV_ONLY, _setBanUae, run, bufferPost, bufferPost0, zernioPost, woopPost, shapelessPost, hermosoPost, classifyFbErr, pubHealth, cxSetBudget, cxFmCrest, cupsTick, cxCupJob, cxActive, cxGroupTick, cxRoundTick, cxFinalTick, cxFinalPost, cxRoundTies, cxMatchCard, cxMatchLayers, cxStandings, cxCards, cxGroupLayers, cxChain, cxNames, cxWikiBoxes, cxClinched, cxCrestPrep, cxPrep, cxPublish, cxComps, CX_SAUDI, CX_AFRICA, CX_GROUPS, CX_ROUNDS, CX_FINALS, CUPS_WIN, bracketRun, cupDay, cupRun, cupNote, cupSide, roundAr, table2Tick, standingsRun, stRoundGate, stTableSig, stPlayoffStage, stPlayoffKey, stPlayoffParseLeague, stPlayoffData, stZoneKey, t2Form, t2Standings, t2Layers, t2Render, t2Caption, t2EspnDone, t2RoundOver, t2TickSummary, t2Stale, t2StaleUnresolved, T2_COMPS, TEAMS, TEAMS_EXTRA, NM_DROP, teamKey, playerKey, toArabic, HT_RESUME_LINE, resolve, resolveCheap, EMERALD_ON, emeraldCardUrl, VAR_CARD, varCardUrl, emeraldStatsCardUrl, emeraldFixtureCard, emeraldLineupLayers, emeraldLineupsUrl, emeraldEndroundCard, endroundZonesFromNotes, endroundPayload, endroundPayloadFromT2, endroundArNames, endroundForm, endroundCrest, t2LeagueGames, ENDROUND_RENDER_URL, ENDROUND_ZONES, ENDROUND_BASE, cardImageFor, xurlSplit, cardUrl, firstGoodImage, scorersBlock, goalInfo, espnScorersFallback, espnFinalCheck, espnLiveCheck, fotmobScorersByTeams, verifyFeedGoal, verifyEspnGoal, espnPressMinute, espnPressMinuteX, feedGoalMark, verifyGoalDecide, goalScorerRewrite, verifyFtDecide, verifyFeedFt, verifyHtDecide, verifyFeedHt, htGoalGate, htGoalGateMc, verifyRedDecide, verifyPenDecide, verifyVarDecide, verifyFeedRed, verifyFeedPen, verifyFeedVar, redInfo, penInfo, varInfo, fmPlayerMatch, verifyFeedKo, verifyKoDecide, koDropKey, koDropMark, koDroppedFor, fixtureTruthDecide, fixtureTruth, liveTruthFor, koVerdict, mappingHealth, mappingHealthTick, COVERED_LG_PROBES, postFixtureRecord, phantomAudit, verifyAfGoal, afGoalDecide, afFindFixture, afLeagueForFm, afTeamMatch, afFetch, afFixtures, feedLeagueKey, fmFindMatch, fmClock, goalMin, fmMinStr, fmEventTime, parseScore, fmScorersFrom, fmShootout, tr, pl, teamLookup, playerLookup, guardText, guardImageUrl, translitName, phonOK, resolveNames, goodAr, NON_ARABIC_LETTERS, PLAYERS_AR, isBadScorer, tagify, bigTeam, coachOf, badCoachName, groupedLines, POSRANK, POSGRP_AR, ESPN_POS, koDtLine, espnStatsFor, fmStatsFrom, verifyFtStats, statsCardUrl, statsScorerLayout, fifaRankingFetch, fifaRankingFetchFifa, fifaRankingFetchWiki, fifaIsoDate, fotmobReferee, refereeLine, fmStartedSet, FM_LG, fmMatchLeagues, fmLgKey, fmLiveRecs, fmFinishedRecs, fmDetails, fmDayBundle, fmBundleFetchedAt, fmKoEvent, FM_FT_ONLY, fmBundleFinished, rankingCardUrl, rankingCaption, rankingTick, rankingSeed, uefaPotwParse, uefaPotwFetch, fmTotwSlot, fmTotwPick, fmTotwFromDetails, awardsRound, AWARDS_CURSOR_KEY, AWARDS_BACKFILL_MAX, potwCaption, totwCaption, potwCardUrl, totwCardUrl, awardsTick, AWARDS_AR, fifaRowAr, fifaDateStr, kickoffTick, koDecide, koGatePass, koArgPlayoff, PLAYOFF_KO_MAX_AGE_MS, KO_TRUTH_RESCUE_MS, koHeldKey, logTickSkips, lineupKoWatch, gateDropReason, koCaption, koFetchDay, t2Day, espnEvents, espnIdFor, fotmobDay, fotmobEvents, koKey, koSharedKey, koFmKey, koPublish, fmFindByTeams, fmUnavailableHit, fmIsStaleLive, FM_STALE_LIVE_MS, fmLineupsFrom, fmLineupType, fmLineupTypeEx, xiIndex, sameXi, xiDelta, fmLineupsByTeams, fmUnavailableNames, lineupRun, lineupSkipOf, mustCoverTick, mcPublish, mcGoalKey, mcRedKey, isRedCard, isSecondYellow, postedGoalMinutes, applyPostedMinutes, goalMinRecheck, postedGoalKey, mcRetractCheck, mcGoalIdxAppend, mcGoalKeyParts, mcGoalScore, mcWrite, mcGet, mcDay, truthBlockKeyFm, truthBlockKeyPair, truthBlockWrite, isBlocked, trustGet, trustDec, trustBump, trustReset, TRUTH_BLOCK_TTL, TRUTH_TRUST_START, TRUTH_DROP_STATES, TRUTH_HOLD_STATES, concacafImportantNow, isSauDomestic, sauImportantMatch, isBraDomestic, braImportantMatch, isArgDomestic, argImportantMatch, isEgyDomestic, egyImportantMatch, isNewLeagueCup, isCupFinal, cupFinalRound, isEgyBig, isBraBig, isArgBig, isArgPlayoffRound, isAlgBig7, isSauBig, LG_EN, ESPN_LG, ESPN_FALLBACK_LG, makeAccept, extractFbPostId, bumpOkDay, foPost, manualFtTick, manualRound, AMPUTEE_WC, NBA_AR, NBA_CARD_SUMMARY, NBA_CARD_MATCH, nbaFetchDay, nbaPhase, nbaSummaryTick, nbaGameTick, nbaCardUrl, nbaParseEvent, nbaSummaryCaption, nbaGameCaption, nbaSeriesLine, cleanTeamAr, gemName, cleanAr, wdLabels, lev, LR, feedJob, feedSplitTick, feedSplitStart, feedSplitFinish, feedSelfUrl, feedCallSelf, feedHasTransport, feedWatchdogStale, feedAuthOk, FEED_SPLIT_STALE_MS, FEED_SPLIT_TIMEOUT_MS, d1On, d1ClaimOne, d1ClaimMany, d1MarkGoal, d1MarkClaim, d1Unclaim, d1BlockDelete, d1BlockHas, d1ClaimGet, d1PostedTriples, d1PostedTriplesAll, d1ClaimGetAny, claimHeld, claimHeldFb, d1RoundGet, d1RoundPut, d1RoundPutSafe, d1RoundPosted, d1SnapGet, d1GuardInsert, d1GuardRead, d1GuardReadFm, guardFilterFm, d1Cleanup, d1Reconcile, d1Backfill, d1NoteFallback, d1NoteFallbackMany, d1FbAdd, d1FbAddMany, d1FbList, d1FbLock, d1FbUnlock, d1FbClear, d1FbRemove, d1CancelFallbacks, d1MirrorAdd, d1MirrorList, d1MirrorRemove, d1MirrorReconcile, D1_MIRROR_KEY, guardBufRestore, kcPrune, D1_FB_KEY, guardLogRows, GUARD_LOG_KEEP_ROWS, stNextRoundCheck, stWikiRowsFromText, ftSkippedMark, bannedDropLog, FEED_KO_MAX_AGE_MS, actorStaleCheck, COACH_OVERRIDES, coachOverrideFor, nameFits, skelH, nameOK, bareFirstName, FIRST_N, PLAYERS_TEAM, PLAYERS_AR_VALUES, bareNameOverride, BARE_NAME_OVERRIDES, plc, NM_W, NICK, f_isRepost, tsdbParseKo }
+export { tgNorm, tgChoose, tgRetag, tgSplit, tgIndex, tagsValidate, tagsSelftest, tagsLoad, tagsRoute, tagsState, tagsReset, tagsSet, TAGS_SEED, TG_LATIN_ALLOW, kvbReset, DIAG_DROPPED, luHoldLedger, luTally, kvbAllow, KVB_CRIT, KVB_HARD, KVB_SOFT, subReset, subCount, subBudgetOk, SUB_NONCRITICAL_STOP, runCtx, runReset, SUB_LIM, MC_BUDGET_RESERVE, mcBudgetLeft, mcBudgetGuard, mcCountedFetch, espnRescueGoals, espnRescueEvent, espnGoalFtRescue, hasBait, reachClean, kvFlush, kvFlushInner, guardFlush, guardLog, foRecord, foEvaluate, kvCacheClear, KV_LIMITS, KV_GW_RESERVE, CAF_LG, CAF_LG_NAMES, CAF_LOGO_KEYS, CAF_OFFICIAL, cafEmbL, cafMarkL, cafLayerId, cxLogoL, xl, xurlBig, csz, CARD_AR_F, CARD_COMP_F, isTopTeam, isTopMatch, isPopTeam, topLine, popular, leagueAr, capUndo, capDayKey, fpPlan, fpMegaFrom, fpFlush, fpNote, fpDaily, fpReport, fpQuiet, fpAlign, fpIsNU, FP, TOP_RE, send2, send2Ok, publishAlbum, albDrain, albQueue, ALB_MAX_TRIES, ALB_RETRY_MS, holdUntil, capAllowed, dayCap, threeClockOk, luKey, goalEvKey, goalEvKeyOld, claimGoalScoreKey, koPostedKey, koClaimKey, koClaimTake, koClaimRelease, koClaimMarkPosted, koSealedFor, koSealSource, hasInMatchPost, tickCommitOk, teamCanon, pruneClaimMem, t2Publish, t2Claim, t2SealOk, pubOff, t2RoundAlbum, scorersCapture, dzHM, asList, crestFor, crestWarm, crestMatch, crestList, crestInitials, crestFotmob, fmBadgeId, FM_BADGE_SEED, FM_BADGE_ALIAS, cardCrests, nmReview, crestLayers, NAT_ISO, sha16, canonJson, claimOnce, claimMany, unclaim, unclaimIf, unclaimAll, tickLockInfo, tickOutage, tickLockRead, TICK_LOCK_TTL_MS, renewLease, renewLeaseOrThrow, LEASE_LOST, TICK_LEASE_TTL, evKey, evClaimTtl, evGoalMinKey, evMinKey, minScorerKey, claimMinKeys, zernioFind, ytRun, ytParseTeams, fixturesRun, scorersRun, onThisDayRun, spHandle, spDecide, spFresh, postStory, storyDrain, ftStar, playerPk, ppLayers, portraitFor, getLastSc, SP, spDO, isBanned, uaeOk, uaeLive, uaeFor, wrapState, kcHandle, kvUsage, KV_ONLY, _setBanUae, run, bufferPost, bufferPost0, zernioPost, woopPost, shapelessPost, hermosoPost, classifyFbErr, pubHealth, cxSetBudget, cxFmCrest, cupsTick, cxCupJob, cxActive, cxGroupTick, cxRoundTick, cxFinalTick, cxFinalPost, cxRoundTies, cxMatchCard, cxMatchLayers, cxStandings, cxCards, cxGroupLayers, cxChain, cxNames, cxWikiBoxes, cxClinched, cxCrestPrep, cxPrep, cxPublish, cxComps, CX_SAUDI, CX_AFRICA, CX_GROUPS, CX_ROUNDS, CX_FINALS, CUPS_WIN, bracketRun, cupDay, cupRun, cupNote, cupSide, roundAr, table2Tick, standingsRun, stRoundGate, stTableSig, stPlayoffStage, stPlayoffKey, stPlayoffParseLeague, stPlayoffData, stZoneKey, t2Form, t2Standings, t2Layers, t2Render, t2Caption, t2EspnDone, t2RoundOver, t2TickSummary, t2Stale, t2StaleUnresolved, T2_COMPS, TEAMS, TEAMS_EXTRA, NM_DROP, teamKey, playerKey, toArabic, HT_RESUME_LINE, resolve, resolveCheap, EMERALD_ON, emeraldCardUrl, VAR_CARD, varCardUrl, emeraldStatsCardUrl, emeraldFixtureCard, emeraldLineupLayers, emeraldLineupsUrl, emeraldEndroundCard, endroundZonesFromNotes, endroundPayload, endroundPayloadFromT2, endroundArNames, endroundForm, endroundCrest, t2LeagueGames, ENDROUND_RENDER_URL, ENDROUND_ZONES, ENDROUND_BASE, cardImageFor, xurlSplit, cardUrl, firstGoodImage, scorersBlock, goalInfo, espnScorersFallback, espnFinalCheck, espnLiveCheck, fotmobScorersByTeams, verifyFeedGoal, verifyEspnGoal, espnPressMinute, espnPressMinuteX, feedGoalMark, verifyGoalDecide, goalScorerRewrite, verifyFtDecide, verifyFeedFt, verifyHtDecide, verifyFeedHt, htGoalGate, htGoalGateMc, verifyRedDecide, verifyPenDecide, verifyVarDecide, verifyFeedRed, verifyFeedPen, verifyFeedVar, redInfo, penInfo, varInfo, fmPlayerMatch, verifyFeedKo, verifyKoDecide, koDropKey, koDropMark, koDroppedFor, fixtureTruthDecide, fixtureTruth, liveTruthFor, koVerdict, mappingHealth, mappingHealthTick, COVERED_LG_PROBES, postFixtureRecord, phantomAudit, verifyAfGoal, afGoalDecide, afFindFixture, afLeagueForFm, afTeamMatch, afFetch, afFixtures, feedLeagueKey, fmFindMatch, fmClock, goalMin, fmMinStr, fmEventTime, parseScore, fmScorersFrom, fmShootout, tr, pl, teamLookup, playerLookup, guardText, guardImageUrl, translitName, phonOK, resolveNames, goodAr, NON_ARABIC_LETTERS, PLAYERS_AR, isBadScorer, tagify, bigTeam, coachOf, badCoachName, groupedLines, POSRANK, POSGRP_AR, ESPN_POS, koDtLine, espnStatsFor, fmStatsFrom, verifyFtStats, statsCardUrl, statsScorerLayout, fifaRankingFetch, fifaRankingFetchFifa, fifaRankingFetchWiki, fifaIsoDate, fotmobReferee, refereeLine, fmStartedSet, FM_LG, fmMatchLeagues, fmLgKey, fmLiveRecs, fmFinishedRecs, fmDetails, fmDayBundle, fmBundleFetchedAt, fmKoEvent, FM_FT_ONLY, fmMd5Hex, fmXmasFor, fmFetch, fmXmasConsts, fmXmasResetForTest, fmBundleFinished, rankingCardUrl, rankingCaption, rankingTick, rankingSeed, uefaPotwParse, uefaPotwFetch, fmTotwSlot, fmTotwPick, fmTotwFromDetails, awardsRound, AWARDS_CURSOR_KEY, AWARDS_BACKFILL_MAX, potwCaption, totwCaption, potwCardUrl, totwCardUrl, awardsTick, AWARDS_AR, fifaRowAr, fifaDateStr, kickoffTick, koDecide, koGatePass, koArgPlayoff, PLAYOFF_KO_MAX_AGE_MS, KO_TRUTH_RESCUE_MS, koHeldKey, logTickSkips, lineupKoWatch, gateDropReason, koCaption, koFetchDay, t2Day, espnEvents, espnIdFor, fotmobDay, fotmobEvents, koKey, koSharedKey, koFmKey, koPublish, fmFindByTeams, fmUnavailableHit, fmIsStaleLive, FM_STALE_LIVE_MS, fmLineupsFrom, fmLineupType, fmLineupTypeEx, xiIndex, sameXi, xiDelta, fmLineupsByTeams, fmUnavailableNames, lineupRun, lineupSkipOf, mustCoverTick, mcPublish, mcGoalKey, mcRedKey, isRedCard, isSecondYellow, postedGoalMinutes, applyPostedMinutes, goalMinRecheck, postedGoalKey, mcRetractCheck, mcGoalIdxAppend, mcGoalKeyParts, mcGoalScore, mcWrite, mcGet, mcDay, truthBlockKeyFm, truthBlockKeyPair, truthBlockWrite, isBlocked, trustGet, trustDec, trustBump, trustReset, TRUTH_BLOCK_TTL, TRUTH_TRUST_START, TRUTH_DROP_STATES, TRUTH_HOLD_STATES, concacafImportantNow, isSauDomestic, sauImportantMatch, isBraDomestic, braImportantMatch, isArgDomestic, argImportantMatch, isEgyDomestic, egyImportantMatch, isNewLeagueCup, isCupFinal, cupFinalRound, isEgyBig, isBraBig, isArgBig, isArgPlayoffRound, isAlgBig7, isSauBig, LG_EN, ESPN_LG, ESPN_FALLBACK_LG, makeAccept, extractFbPostId, bumpOkDay, foPost, manualFtTick, manualRound, AMPUTEE_WC, NBA_AR, NBA_CARD_SUMMARY, NBA_CARD_MATCH, nbaFetchDay, nbaPhase, nbaSummaryTick, nbaGameTick, nbaCardUrl, nbaParseEvent, nbaSummaryCaption, nbaGameCaption, nbaSeriesLine, cleanTeamAr, gemName, cleanAr, wdLabels, lev, LR, feedJob, feedSplitTick, feedSplitStart, feedSplitFinish, feedSelfUrl, feedCallSelf, feedHasTransport, feedWatchdogStale, feedAuthOk, FEED_SPLIT_STALE_MS, FEED_SPLIT_TIMEOUT_MS, d1On, d1ClaimOne, d1ClaimMany, d1MarkGoal, d1MarkClaim, d1Unclaim, d1BlockDelete, d1BlockHas, d1ClaimGet, d1PostedTriples, d1PostedTriplesAll, d1ClaimGetAny, claimHeld, claimHeldFb, d1RoundGet, d1RoundPut, d1RoundPutSafe, d1RoundPosted, d1SnapGet, d1GuardInsert, d1GuardRead, d1GuardReadFm, guardFilterFm, d1Cleanup, d1Reconcile, d1Backfill, d1NoteFallback, d1NoteFallbackMany, d1FbAdd, d1FbAddMany, d1FbList, d1FbLock, d1FbUnlock, d1FbClear, d1FbRemove, d1CancelFallbacks, d1MirrorAdd, d1MirrorList, d1MirrorRemove, d1MirrorReconcile, D1_MIRROR_KEY, guardBufRestore, kcPrune, D1_FB_KEY, guardLogRows, GUARD_LOG_KEEP_ROWS, stNextRoundCheck, stWikiRowsFromText, ftSkippedMark, bannedDropLog, FEED_KO_MAX_AGE_MS, actorStaleCheck, COACH_OVERRIDES, coachOverrideFor, nameFits, skelH, nameOK, bareFirstName, FIRST_N, PLAYERS_TEAM, PLAYERS_AR_VALUES, bareNameOverride, BARE_NAME_OVERRIDES, plc, NM_W, NICK, f_isRepost, tsdbParseKo }
 export const getCard = () => CARD;
 export const getKvLvl = () => KV_LVL;
 export const setDoQPct = (v) => { DO_Q_PCT = +v || 0; DO_Q_AT = Date.now(); }; // DO RADICAL (2026-11-19): test hook — set the DO-usage signal directly
