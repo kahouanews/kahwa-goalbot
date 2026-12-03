@@ -1756,7 +1756,22 @@ function verifyGoalDecide(det, sc, min, team, scorer) { // PURE decision on fetc
         if (h0 === homeK && a0 === awayK) { hh = +ht2[0].score || 0; ha = +ht2[1].score || 0; }
         else if (h0 === awayK && a0 === homeK) { hh = +ht2[1].score || 0; ha = +ht2[0].score || 0; }
       }
-      if (hh !== null && hh === hs && ha === as) return { v: "confirmed", why: "C1-ht-header-score", score: hs + "-" + as };
+      if (hh !== null && hh === hs && ha === as) {
+        // 2026-12-03 (wave6 G1-F2): header-only confirm used to publish a wrong scorer AND a wrong minute untouched — every other confirm path enforces the scorer and returns the verified minute + scorer so run__0 can rewrite the caption. When FotMob lists first-half goals for the claimed team, the matched event must name the claimed scorer (when one is claimed) and its verified minute + scorer ride along, like C1. When FotMob lists NO first-half goal for the team at all the events are still lagging, so the header-only confirm stands (the Sucic 45+3' case this rule was built for).
+        const fhGoals = goals.filter((g) => (+g.time || 0) <= 45 && sideK(g) === teamKk);
+        if (fhGoals.length) {
+          const hasScores = (g) => g.homeScore != null && g.awayScore != null;
+          const postCount = (g) => { const p = pre(g); return sideK(g) === homeK ? p[0] + 1 : p[1] + 1; };
+          const claimedCount = teamKk === homeK ? hs : as;
+          const arithOk = (g) => hasScores(g) && postCount(g) === claimedCount;
+          const nameOk = (g) => !scorer || fmPlayerMatch(g.player?.name || "", scorer);
+          const hit = fhGoals.find((g) => arithOk(g) && nameOk(g)) || fhGoals.find((g) => arithOk(g)) || (scorer ? fhGoals.find((g) => hasScores(g) && nameOk(g)) : undefined);
+          if (hit && !nameOk(hit)) { const out = { v: "unknown", why: "U6-scorer-mismatch" }; const ms = hit.player?.name || ""; if (ms) out.mscorer = ms; return out; }
+          if (hit) { const out = { v: "confirmed", why: "C1-ht-header-score", score: hs + "-" + as }; const ms = hit.player?.name || ""; if (ms) out.mscorer = ms; if (hit.ownGoal === true || hit.suffix === "OG") out.og = true; const fm = fmMinStr(hit); if (fm !== String(min)) out.mmin = fm; return out; }
+          // No scored first-half candidate: the header already proved the goal — confirm without a verified scorer/minute, as before.
+        }
+        return { v: "confirmed", why: "C1-ht-header-score", score: hs + "-" + as };
+      }
     }
   }
   if (clock >= min + 10 && !hasMatch) return { v: "unknown", why: "U4-late-unconfirmed" };
