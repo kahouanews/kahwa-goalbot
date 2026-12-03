@@ -14414,9 +14414,12 @@ async function cxWikiBoxes(env, page, ttl = 900) { // footballbox list from a Wi
     const P = {}; let j = i + 1, depth = 1;
     for (; j < lines.length && depth > 0; j++) { const L = lines[j]; depth += (L.match(/\{\{/g) || []).length - (L.match(/\}\}/g) || []).length; const m = L.match(/^\s*\|\s*([a-z0-9_]+)\s*=\s*(.*)$/i); if (m) P[m[1].toLowerCase()] = m[2]; }
     i = j - 1;
-    const dm = clean(P.date).match(/(\d{1,2})\s+([A-Za-z]+)\s+(\d{4})/), my = !dm && clean(P.date).match(/([A-Za-z]+)\s+(\d{4})/), tm = (P.time || "").match(/(\d{1,2}):(\d{2})/);
-    const ko = dm && MON[dm[2].toLowerCase()] != null ? Date.UTC(+dm[3], MON[dm[2].toLowerCase()], +dm[1], tm ? +tm[1] - 1 : 17, tm ? +tm[2] : 0)
-      : my && MON[my[1].toLowerCase()] != null ? Date.UTC(+my[2], MON[my[1].toLowerCase()], 1, tm ? +tm[1] - 1 : 17, tm ? +tm[2] : 0) : 0; // wg42-F04: month-year -> 1st of the month (trio call stands); Algeria UTC+1. Residual risk: the downstream 14h lastKO gate still consumes this defaulted ko, so a round completing >14h after the 1st of its month still marks "old" — the 1st-of-month default narrows the hole, it does not close it.
+    const monIdx = (s) => { const k = String(s || "").toLowerCase(); if (MON[k] != null) return MON[k]; const p = k.slice(0, 3); for (const m in MON) if (m.slice(0, 3) === p) return MON[m]; return null; }; // 2026-12-03 (wave6 G5-F1): abbreviated months ("Dec", "Sept") — editors write them; the full-name-only lookup made ko = 0
+    const dc = clean(P.date);
+    const dm = dc.match(/(\d{1,2})\s+([A-Za-z]+)\s+(\d{4})/), my = !dm && dc.match(/([A-Za-z]+)\s+(\d{4})/), iso = !dm && !my && dc.match(/(\d{4})-(\d{2})-(\d{2})/), sl = !dm && !my && !iso && dc.match(/(\d{1,2})\/(\d{1,2})\/(\d{4})/), tm = (P.time || "").match(/(\d{1,2}):(\d{2})/);
+    const hh = tm ? +tm[1] - 1 : 17, mm = tm ? +tm[2] : 0;
+    const ko = dm && monIdx(dm[2]) != null ? Date.UTC(+dm[3], monIdx(dm[2]), +dm[1], hh, mm)
+      : my && monIdx(my[1]) != null ? Date.UTC(+my[2], monIdx(my[1]), 1, hh, mm) : iso ? Date.UTC(+iso[1], +iso[2] - 1, +iso[3], hh, mm) : sl ? Date.UTC(+sl[3], +sl[2] - 1, +sl[1], hh, mm) : 0; // wg42-F04: month-year -> 1st of the month (trio call stands); Algeria UTC+1. Residual risk: the downstream 14h lastKO gate still consumes this defaulted ko, so a round completing >14h after the 1st of its month still marks "old" — the 1st-of-month default narrows the hole, it does not close it. 2026-12-03 (wave6 G5-F1): ISO dates + DD/MM slashed dates (Algerian convention) + abbreviated months — each used to yield ko = 0.
     const sm = clean(P.score).replace(/[–—−]/g, "-").match(/(\d+)\s*-\s*(\d+)/), pm = clean(P.penaltyscore || P.penalties || "").replace(/[–—−]/g, "-").match(/(\d+)\s*-\s*(\d+)/);
     const t1 = clean(P.team1), t2 = clean(P.team2);
     let win = null; if (sm && t1 && t2 && !/winner|loser|tbd/i.test(t1 + t2)) { if (+sm[1] !== +sm[2]) win = +sm[1] > +sm[2] ? "h" : "a"; else if (pm && +pm[1] !== +pm[2]) win = +pm[1] > +pm[2] ? "h" : "a"; }
@@ -14454,9 +14457,10 @@ async function cxRoundTick(env, C, now, dry, out, doPost) {
     const ties = R[slug] || []; if (!ties.length) continue;
     const pk = `cxrp:${C.id}:${slug}`; if (await env.STATE.get(pk)) continue;
     const lastKO = Math.max(...ties.map((t) => t.ko || 0));
+    const koKnown = lastKO > 0; // 2026-12-03 (wave6 G5-F1): ko = 0 means "unknown", not "infinitely old" — now - 0 is always > 14 h, so an unknown date sealed the round "old" for 200 days on first sight. The seals below never fire on an unknown ko.
     let pend = 0;
     if (ties.length < need) { // round not complete: post anyway when only 1-2 ties are postponed beyond tomorrow (never wait weeks for a rearranged tie)
-      if (ties.length >= need - 2 && now - lastKO > 14 * 3600000) { if (!dry) await env.STATE.put(pk, "old", { expirationTtl: 200 * 86400 }); continue; } // first seen too late (go-live/outage)
+      if (ties.length >= need - 2 && koKnown && now - lastKO > 14 * 3600000) { if (!dry) await env.STATE.put(pk, "old", { expirationTtl: 200 * 86400 }); continue; } // first seen too late (go-live/outage)
       let soon = true;
       if (ties.length >= need - 2 && now - lastKO >= 125 * 60000 && now - lastKO < 14 * 3600000) {
         if (C.src === "wiki") { const B = (await cxWikiBoxes(env, C.page)) || []; soon = B.some((b) => b.sec === slug && !b.win && (!b.ko || Math.abs(b.ko - now) < 36 * 3600000)); }
@@ -14465,7 +14469,7 @@ async function cxRoundTick(env, C, now, dry, out, doPost) {
       if (soon) { await resolveNames(ties.flatMap((t) => ["T" + t.W, "T" + t.L]), env); if (C.src === "wiki") await cxWarmCrests(env, ties); continue; } // warm names/crests while the round is played
       pend = need - ties.length;
     }
-    if (now - lastKO > 14 * 3600000) { if (!dry) await env.STATE.put(pk, "old", { expirationTtl: 200 * 86400 }); continue; }
+    if (koKnown && now - lastKO > 14 * 3600000) { if (!dry) await env.STATE.put(pk, "old", { expirationTtl: 200 * 86400 }); continue; }
     if (now - lastKO < 125 * 60000) continue;
     if (!doPost) return "ready";
     if (C.src === "wiki" && (await cxWarmCrests(env, ties)) && now - lastKO < 150 * 60000) continue; // badges still being fetched (2 per tick)
