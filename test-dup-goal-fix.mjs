@@ -322,8 +322,8 @@ console.log("== F. source-level ==");
   check("F2 prefetch uses mcGoalKey with chronological index", src.includes("mcGoalKey(rec.fmId, g, home, away, i)"));
   check("F3 stale guard uses fmClock(det)", src.includes("let curMin = fmClock(det)"));
   check("F4 HT floor at 45 present", src.includes("Math.max(curMin, 45)"));
-  check("F5 pub: TTL is 3600 (1h)", src.includes("claimOnce(env, pubK, 3600)"));
-  check("F6 no 12h pub: TTL remains", !src.includes("claimOnce(env, pubK, 43200)"));
+  check("F5 pub: TTL is 3600 (1h) for the text-derived key", src.includes("claimOnce(env, pubK, dedupKey ? 12 * 3600 : 3600)")); // G4-01 (2026-12-03): the 1h text-derived key is UNCHANGED (else branch) — the 12h applies ONLY when a caller passes an explicit dedupKey (the NBA canonical cid). The 2026-11-20 lesson (orphaned pub: claim blocks a true post for 12h) still holds for the caption-hash key.
+  check("F6 no 12h pub: TTL remains for the text key", !src.includes("claimOnce(env, pubK, 43200)") && src.includes("dedupKey ? 12 * 3600 : 3600")); // the 12h TTL exists only as the dedupKey branch, never as the default
   check("F7 tick lock claimed (tick:lock, 90s, token)", src.includes('claimOnce(env, "tick:lock", 90, tickToken)')); // 2026-11-28 (tick_overlap PR 1): TTL 600->90s — the 600s pin is superseded (P1-14's 180->600s history stays in git)
   check("F8 tick_overlap logged", src.includes('"tick_overlap"'));
   check("F9 tick lock released in finally (token-gated)", src.includes('unclaimIf(env, "tick:lock", tickToken)')); // 2026-11-27 (P1-14): release is now token-gated via unclaimIf — a foreign/stale lock is never deleted by this tick
