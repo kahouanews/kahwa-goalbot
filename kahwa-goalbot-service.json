@@ -5,10 +5,10 @@
    "environment": "production",
    "script_tag": "32a24bfe996842fc87809a07dbed0e92",
    "created_on": "2026-11-09T18:51:43.880106Z",
-   "modified_on": "2026-11-16T13:45:10.007964Z",
+   "modified_on": "2026-12-03T14:48:39.983996Z",
    "script": {
     "created_on": "2026-11-09T18:51:43.880106Z",
-    "modified_on": "2026-11-16T13:45:10.007964Z",
+    "modified_on": "2026-12-03T14:48:39.983996Z",
     "id": "kahwa-goalbot",
     "tag": "32a24bfe996842fc87809a07dbed0e92",
     "tags": [],
@@ -17,12 +17,33 @@
     "logpush": false,
     "has_assets": false,
     "has_modules": true,
-    "etag": "bac7056d541987da506dc6e4f450974029183b1acb04ed7cce5942ac9a3f9406",
+    "etag": "f34d9a3bf89aa92bf1b2513213223d8764315f1e7809b255a2752ea89849efde",
     "handlers": [
      "scheduled",
      "fetch"
     ],
     "named_handlers": [
+     {
+      "name": "AMPUTEE_WC",
+      "handlers": [
+       "comp",
+       "rounds"
+      ]
+     },
+     {
+      "name": "AWARDS_AR",
+      "handlers": [
+       "players",
+       "clubs"
+      ]
+     },
+     {
+      "name": "BARE_NAME_OVERRIDES",
+      "handlers": [
+       "arsenal#6",
+       "arsenal#9"
+      ]
+     },
      {
       "name": "CAF_LG",
       "handlers": [
@@ -95,6 +116,265 @@
       ]
      },
      {
+      "name": "COACH_OVERRIDES",
+      "handlers": [
+       "asko kara",
+       "wiliete",
+       "wiliete benguela"
+      ]
+     },
+     {
+      "name": "CX_AFRICA",
+      "handlers": [
+       "exec",
+       "dotAll",
+       "flags",
+       "global",
+       "hasIndices",
+       "ignoreCase",
+       "multiline",
+       "source",
+       "sticky",
+       "unicode",
+       "unicodeSets",
+       "compile",
+       "toString",
+       "test"
+      ]
+     },
+     {
+      "name": "CX_SAUDI",
+      "handlers": [
+       "exec",
+       "dotAll",
+       "flags",
+       "global",
+       "hasIndices",
+       "ignoreCase",
+       "multiline",
+       "source",
+       "sticky",
+       "unicode",
+       "unicodeSets",
+       "compile",
+       "toString",
+       "test"
+      ]
+     },
+     {
+      "name": "ENDROUND_BASE",
+      "handlers": [
+       "std",
+       "tall"
+      ]
+     },
+     {
+      "name": "ENDROUND_ZONES",
+      "handlers": [
+       "arg.1",
+       "alg"
+      ]
+     },
+     {
+      "name": "ESPN_POS",
+      "handlers": [
+       "GK",
+       "DF",
+       "MF",
+       "FW"
+      ]
+     },
+     {
+      "name": "FIRST_N",
+      "handlers": [
+       "has",
+       "add",
+       "delete",
+       "difference",
+       "clear",
+       "entries",
+       "forEach",
+       "intersection",
+       "isSubsetOf",
+       "isSupersetOf",
+       "isDisjointFrom",
+       "size",
+       "symmetricDifference",
+       "union",
+       "values",
+       "keys"
+      ]
+     },
+     {
+      "name": "FM_BADGE_ALIAS",
+      "handlers": [
+       "estudiantes la plata",
+       "atletico mineiro",
+       "athletico pr",
+       "gimnasia la plata",
+       "al qadisiyah",
+       "al taawon",
+       "al hazm",
+       "central cordoba",
+       "platense",
+       "union santa fe",
+       "sarmiento junin",
+       "talleres cordoba",
+       "al ahli jeddah",
+       "al hilal saudi",
+       "stuttgart",
+       "sporting lisbon",
+       "psg",
+       "bayern munich",
+       "red bull salzburg",
+       "rb salzburg",
+       "plzen",
+       "ferencvarosi",
+       "ofi",
+       "sparta praha",
+       "egnatia rrogozhine",
+       "aarhus",
+       "copenhagen",
+       "ajax amsterdam",
+       "csu craiova",
+       "kups kuopio",
+       "sint truidense",
+       "red star belgrade",
+       "wiliete benguela",
+       "mas fes",
+       "rs berkane",
+       "colombe"
+      ]
+     },
+     {
+      "name": "FM_BADGE_SEED",
+      "handlers": [
+       "abha",
+       "al ahli",
+       "al diriyah",
+       "al ettifaq",
+       "al faisaly",
+       "al fateh",
+       "al fayha",
+       "al hazem",
+       "al hilal",
+       "al ittihad",
+       "al khaleej",
+       "al kholood",
+       "al nassr",
+       "al qadsiah",
+       "al riyadh",
+       "al shabab",
+       "al taawoun",
+       "aldosivi",
+       "argentinos juniors",
+       "aso chlef",
+       "athletico paranaense",
+       "atletico mg",
+       "atletico platense",
+       "atletico tucuman",
+       "bahia",
+       "banfield",
+       "barracas central",
+       "belgrano",
+       "belouizdad",
+       "boca juniors",
+       "botafogo",
+       "central cordoba santiago",
+       "chapecoense",
+       "corinthians",
+       "coritiba",
+       "cruzeiro",
+       "cs constantine",
+       "defensa y justicia",
+       "deportivo riestra",
+       "deportivo a coruna",
+       "es ben aknoun",
+       "es setif",
+       "estudiantes",
+       "estudiantes rio cuarto",
+       "flamengo",
+       "fluminense",
+       "gimnasia lp",
+       "gimnasia mendoza",
+       "gremio",
+       "huracan",
+       "independiente",
+       "independiente rivadavia",
+       "instituto",
+       "internacional",
+       "js el biar",
+       "js kabylie",
+       "js saoura",
+       "lanus",
+       "mb rouissat",
+       "mc alger",
+       "mc oran",
+       "mirassol",
+       "neom",
+       "newell s old boys",
+       "olympique akbou",
+       "palmeiras",
+       "racing",
+       "rb bragantino",
+       "remo",
+       "river plate",
+       "rosario central",
+       "sabah",
+       "san lorenzo",
+       "santos",
+       "sao paulo",
+       "sarmiento",
+       "talleres",
+       "temouchent",
+       "tigre",
+       "union",
+       "us biskra",
+       "usm alger",
+       "usm khenchela",
+       "vasco da gama",
+       "velez sarsfield",
+       "vitoria",
+       "wiliete",
+       "maghreb fes",
+       "rsb berkane",
+       "colombe sportiv du dja et lobo"
+      ]
+     },
+     {
+      "name": "FM_LG",
+      "handlers": [
+       "eng.1",
+       "esp.1",
+       "ita.1",
+       "ger.1",
+       "fra.1",
+       "sau.1",
+       "arg.1",
+       "egy.1",
+       "uefa.champions",
+       "uefa.europa",
+       "uefa.europa.conf",
+       "uefa.nations",
+       "caf.nations_qual",
+       "caf.nations",
+       "caf.champions",
+       "caf.confed",
+       "afc.champions",
+       "bra.1",
+       "afc.asian.cup",
+       "fifa.worldq.caf",
+       "eng.fa",
+       "eng.league_cup",
+       "esp.copa_del_rey",
+       "ita.coppa_italia",
+       "ger.dfb_pokal",
+       "fra.coupe_de_france",
+       "egy.cup",
+       "fifa.world"
+      ]
+     },
+     {
       "name": "FP",
       "handlers": [
        "gap",
@@ -112,6 +392,25 @@
        "half1",
        "half2",
        "tickMod"
+      ]
+     },
+     {
+      "name": "KVB_CRIT",
+      "handlers": [
+       "exec",
+       "dotAll",
+       "flags",
+       "global",
+       "hasIndices",
+       "ignoreCase",
+       "multiline",
+       "source",
+       "sticky",
+       "unicode",
+       "unicodeSets",
+       "compile",
+       "toString",
+       "test"
       ]
      },
      {
@@ -166,8 +465,19 @@
        "fra.1",
        "uefa.champions",
        "uefa.europa",
+       "uefa.nations",
+       "concacaf.nations",
+       "concacaf.gold",
+       "concacaf.champions",
        "fifa.worldq",
-       "fifa.worldq.caf"
+       "fifa.worldq.caf",
+       "sau.1",
+       "bra.1",
+       "arg.1",
+       "alg",
+       "egy.1",
+       "egy.cup",
+       "afc.champions"
       ]
      },
      {
@@ -190,6 +500,8 @@
        "south africa",
        "dr congo",
        "congo dr",
+       "democratic republic of congo",
+       "republic of congo",
        "congo",
        "burkina faso",
        "guinea",
@@ -228,6 +540,7 @@
        "south sudan",
        "lesotho",
        "eswatini",
+       "swaziland",
        "mauritius",
        "seychelles",
        "sao tome and principe",
@@ -408,6 +721,9 @@
        "sint maarten",
        "saint martin",
        "bonaire",
+       "saint vincent",
+       "saint kitts",
+       "antigua",
        "fiji",
        "papua new guinea",
        "solomon islands",
@@ -420,6 +736,1258 @@
        "cook islands",
        "kiribati",
        "tuvalu"
+      ]
+     },
+     {
+      "name": "NBA_AR",
+      "handlers": [
+       "Atlanta Hawks",
+       "Boston Celtics",
+       "Brooklyn Nets",
+       "Charlotte Hornets",
+       "Chicago Bulls",
+       "Cleveland Cavaliers",
+       "Dallas Mavericks",
+       "Denver Nuggets",
+       "Detroit Pistons",
+       "Golden State Warriors",
+       "Houston Rockets",
+       "Indiana Pacers",
+       "LA Clippers",
+       "Los Angeles Lakers",
+       "Memphis Grizzlies",
+       "Miami Heat",
+       "Milwaukee Bucks",
+       "Minnesota Timberwolves",
+       "New Orleans Pelicans",
+       "New York Knicks",
+       "Oklahoma City Thunder",
+       "Orlando Magic",
+       "Philadelphia 76ers",
+       "Phoenix Suns",
+       "Portland Trail Blazers",
+       "Sacramento Kings",
+       "San Antonio Spurs",
+       "Toronto Raptors",
+       "Utah Jazz",
+       "Washington Wizards"
+      ]
+     },
+     {
+      "name": "NICK",
+      "handlers": [
+       "Raphael Dias Belloli",
+       "Vin\u00edcius J\u00fanior",
+       "Vinicius Junior",
+       "Vin\u00edcius Jos\u00e9 Paix\u00e3o de Oliveira J\u00fanior",
+       "Rodrygo Silva de Goes",
+       "Pedro Gonz\u00e1lez L\u00f3pez",
+       "Pablo Mart\u00edn P\u00e1ez Gavira",
+       "Kylian Mbapp\u00e9 Lottin",
+       "Kylian Mbapp\u00e9",
+       "Lamine Yamal Nasraoui Ebana",
+       "Lamine Yamal",
+       "Ederson Santana de Moraes",
+       "Gabriel Fernando de Jesus",
+       "Gabriel Teodoro Martinelli Silva",
+       "Bruno Guimar\u00e3es Rodriguez Moura",
+       "Lucas Tolentino Coelho de Lima",
+       "Casemiro",
+       "Carlos Henrique Casimiro",
+       "Endrick Felipe Moreira de Sousa",
+       "Neymar da Silva Santos J\u00fanior",
+       "Alisson Rams\u00e9s Becker",
+       "Marcos Ao\u00e1s Corr\u00eaa",
+       "Gabriel dos Santos Magalh\u00e3es",
+       "Savio Moreira de Oliveira",
+       "S\u00e1vio Moreira de Oliveira",
+       "Rodrigo Hern\u00e1ndez Cascante",
+       "Francisco Rom\u00e1n Alarc\u00f3n Su\u00e1rez",
+       "Jorge Luiz Frello Filho",
+       "Riyad Mahrez",
+       "Mohamed Salah Hamed Mahrous Ghaly",
+       "Mohamed Salah",
+       "Antony Matheus dos Santos",
+       "Raphinha",
+       "Vinicius Jr.",
+       "Rayan",
+       "Est\u00eav\u00e3o",
+       "Estevao"
+      ]
+     },
+     {
+      "name": "NM_DROP",
+      "handlers": [
+       "has",
+       "add",
+       "delete",
+       "difference",
+       "clear",
+       "entries",
+       "forEach",
+       "intersection",
+       "isSubsetOf",
+       "isSupersetOf",
+       "isDisjointFrom",
+       "size",
+       "symmetricDifference",
+       "union",
+       "values",
+       "keys"
+      ]
+     },
+     {
+      "name": "NM_W",
+      "handlers": [
+       "has",
+       "add",
+       "delete",
+       "difference",
+       "clear",
+       "entries",
+       "forEach",
+       "intersection",
+       "isSubsetOf",
+       "isSupersetOf",
+       "isDisjointFrom",
+       "size",
+       "symmetricDifference",
+       "union",
+       "values",
+       "keys"
+      ]
+     },
+     {
+      "name": "NON_ARABIC_LETTERS",
+      "handlers": [
+       "exec",
+       "dotAll",
+       "flags",
+       "global",
+       "hasIndices",
+       "ignoreCase",
+       "multiline",
+       "source",
+       "sticky",
+       "unicode",
+       "unicodeSets",
+       "compile",
+       "toString",
+       "test"
+      ]
+     },
+     {
+      "name": "PLAYERS_AR",
+      "handlers": [
+       "Aaron Wan-Bissaka",
+       "Abdallah El Said",
+       "Abde Ezzalzouli",
+       "Abdelatif Ramdane",
+       "Abdelhamid A\u00eft Boudlal",
+       "Abdellah Ouazane",
+       "Abdelmoumen Sifour",
+       "Abdelrahman Magdy",
+       "Abdennour Belhocini",
+       "Abderaouf Benguit",
+       "Abderrahmane Meziane",
+       "Abdukodir Khusanov",
+       "Abdulelah Al-Amri",
+       "Abdulelah Hawsawi",
+       "Abdulkarim Darisi",
+       "Abdullah Al-Hamdan",
+       "Abdullah Al-Khaibari",
+       "Abdulmalik Al-Jaber",
+       "Abdulrahman Ghareeb",
+       "Abner",
+       "Achraf Bencharki",
+       "Achraf Dari",
+       "Achraf Hakimi",
+       "Achref Abada",
+       "Adam Kaied",
+       "Adem Arous",
+       "Adem Zorgane",
+       "Ademola Lookman",
+       "Adil Aouchiche",
+       "Adil Boulbina",
+       "Adrien Rabiot",
+       "Adrien Truffert",
+       "Agust\u00edn Soria",
+       "Ahmed Abdel Rahim",
+       "Ahmed Abou El Fotouh",
+       "Ahmed Al-Julaydan",
+       "Ahmed Fatouh",
+       "Ahmed Khaldi",
+       "Ahmed Nabil Koka",
+       "Ahmed Reda Tagnaouti",
+       "Ahmed Sharahili",
+       "Ahmed Sherif",
+       "Ahmed Touba",
+       "Aimen Bouguerra",
+       "Akram Afif",
+       "Akram Tawfik",
+       "Alaa Bellaarouch",
+       "Alaa Ghram",
+       "Aleix Garc\u00eda",
+       "Alejandro Balde",
+       "Alejandro Garnacho",
+       "Alejandro Grimaldo",
+       "Aleksandar Mitrovi\u0107",
+       "Alessandro Bastoni",
+       "Alessandro Buongiorno",
+       "Alessandro Longoni",
+       "Alessio Romagnoli",
+       "Alex Meret",
+       "Alexander Isak",
+       "Alexander N\u00fcbel",
+       "Alexander S\u00f8rloth",
+       "Alexandre Oukidja",
+       "Alexis Guendouz",
+       "Alexis Mac Allister",
+       "Alexis Saelemaekers",
+       "Ali Al-Bulaihi",
+       "Ali Azaizeh",
+       "Ali Lajami",
+       "Ali Maamar",
+       "Ali Ma\u00e2loul",
+       "Alisson Becker",
+       "Alysson Edward Franco da Rocha",
+       "Alysson Edward Franco da Rocha dos Santos",
+       "Alix Vinicius",
+       "Alphadjo Ciss\u00e8",
+       "Alphadjo Ciss\u00e9",
+       "Alphonso Davies",
+       "Altay Bay\u0131nd\u0131r",
+       "Aly Abeid",
+       "Amaar Yasser",
+       "Amad Diallo",
+       "Amadou Onana",
+       "Amar Dedi\u0107",
+       "Amin Cherni",
+       "Amin Chiakha",
+       "Amine Gouiri",
+       "Amine Harit",
+       "Amir Rrahmani",
+       "Anass Salah-Eddine",
+       "Andoni Iraola",
+       "Andrea Cambiaso",
+       "Andreas Christensen",
+       "Andrej Kramari\u0107",
+       "Andrey Santos",
+       "Andriy Lunin",
+       "Andr\u00e9 Onana",
+       "Andr\u00e9-Frank Zambo Anguissa",
+       "Andy Diouf",
+       "Andy Robertson",
+       "Ange-Yoan Bonny",
+       "Angel Gomes",
+       "Angeli\u00f1o",
+       "Anis Ben Slimane",
+       "Anis Hadj Moussa",
+       "Anis Khemaissia",
+       "Ante Budimir",
+       "Anthony Elanga",
+       "Anthony Mandrea",
+       "Antoine Griezmann",
+       "Antoine Semenyo",
+       "Anton Stach",
+       "Antonio R\u00fcdiger",
+       "Archie Gray",
+       "Arda G\u00fcler",
+       "Ardon Jashari",
+       "Arkadiusz Milik",
+       "Artem Dovbyk",
+       "Arthur Theate",
+       "Assane Diao",
+       "Aur\u00e9lien Tchouam\u00e9ni",
+       "Awad Aman",
+       "Axel Disasi",
+       "Ayden Heaven",
+       "Ayman Yahya",
+       "Aymen Dahmen",
+       "Aymen Mahious",
+       "Aymeric Laporte",
+       "Ayoub Abdellaoui",
+       "Ayoub El Kaabi",
+       "Ayoub Ghezala",
+       "Ayyoub Bouaddi",
+       "Azzedine Ounahi",
+       "A\u00efssa Boudechicha",
+       "A\u00efssa La\u00efdouni",
+       "A\u00efssa Mandi",
+       "Baghdad Bounedjah",
+       "Bara Sapoko Ndiaye",
+       "Bart Verbruggen",
+       "Bazoumana Tour\u00e9",
+       "Benjamin Pavard",
+       "Benjamin \u0160e\u0161ko",
+       "Beno\u00eet Badiashile",
+       "Bento",
+       "Bento Matheus",
+       "Bernardo Silva",
+       "Beto Bianchi",
+       "Bilal El Khannouss",
+       "Billel Messaoudi",
+       "Billy Gilmour",
+       "Boualem Khoukhi",
+       "Boubacar Kamara",
+       "Boulaye Dia",
+       "Bradley Barcola",
+       "Brahim D\u00edaz",
+       "Brandon Austin",
+       "Brandon Mechele",
+       "Brian Fari\u00f1as",
+       "Brian Madjo",
+       "Bruno Fernandes",
+       "Bruno Guimar\u00e3es",
+       "Bruno G\u00e9n\u00e9sio",
+       "Bryan Cristante",
+       "Bryan Mbeumo",
+       "Bryan Zaragoza",
+       "Bukayo Saka",
+       "Calvin Ramsay",
+       "Cameron Archer",
+       "Carles Mart\u00ednez Novell",
+       "Carlo Pinsoglio",
+       "Carlos Baleba",
+       "Carlos Esp\u00ed",
+       "Carney Chukwuemeka",
+       "Casper Tengstedt",
+       "Chahreddine Boukholda",
+       "Charles De Ketelaere",
+       "Chido Obi",
+       "Chouaib Keddad",
+       "Choua\u00efb Keddad",
+       "Chris F\u00fchrich",
+       "Christian Pulisic",
+       "Christopher Nkunku",
+       "Christos Tzolis",
+       "Claudinho",
+       "Claudio Echeverri",
+       "Cl\u00e9ment Lenglet",
+       "Cody Gakpo",
+       "Cole Palmer",
+       "Conor Bradley",
+       "Conor Gallagher",
+       "Cristhian Mosquera",
+       "Cristian Chivu",
+       "Cristian Romero",
+       "Cristiano Ronaldo",
+       "Crysencio Summerville",
+       "Cyril Ngonge",
+       "Dakonam Ortega Djen\u00e9",
+       "Dan Burn",
+       "Dani Olmo",
+       "Daniel Maldini",
+       "Daniel Svensson",
+       "Daniel Y\u00e1\u00f1ez",
+       "Daniele Rugani",
+       "Danilo Pereira",
+       "Danny Welbeck",
+       "Darwin N\u00fa\u00f1ez",
+       "Dastan Satpayev",
+       "David Neres",
+       "David Raum",
+       "David Raya",
+       "Davide Frattesi",
+       "Dayot Upamecano",
+       "Dean Huijsen",
+       "Declan Rice",
+       "Dejan Kulusevski",
+       "Denzel Dumfries",
+       "Derek Cornelius",
+       "Destiny Udogie",
+       "Devyne Rensch",
+       "Diant Ramaj",
+       "Diego Caito",
+       "Diego Coppola",
+       "Diego Maradona",
+       "Diego Moreira",
+       "Diego Simeone",
+       "Diogo Costa",
+       "Diogo Dalot",
+       "Diogo Jota",
+       "Di\u00f3genes",
+       "Di\u00f3genes Vinicius da Silva",
+       "Dion Lopy",
+       "Divin Mubama",
+       "Djed Spence",
+       "Djen\u00e9 Dakonam",
+       "Dodi Luk\u00e9bakio",
+       "Dominic Calvert-Lewin",
+       "Dominic Solanke",
+       "Dominik Greif",
+       "Dominik Kotarski",
+       "Dominik Livakovi\u0107",
+       "Dominik Szoboszlai",
+       "Donyell Malen",
+       "Douglas Luiz",
+       "Douglas Luiz Soares de Paulo",
+       "Dro Fern\u00e1ndez",
+       "Du\u0161an Vlahovi\u0107",
+       "D\u00e1vid Hancko",
+       "D\u00e9sir\u00e9 Dou\u00e9",
+       "Eberechi Eze",
+       "Eder Aller",
+       "Edmond Tapsoba",
+       "Edon Zhegrova",
+       "Eduardo Camavinga",
+       "El Hadji Malick Diouf",
+       "El Mahdy Soliman",
+       "Elias Achouri",
+       "Elias Benkara",
+       "Eliesse Ben Seghir",
+       "Eljif Elmas",
+       "Elliot Anderson",
+       "Emam Ashour",
+       "Emerson Palmieri",
+       "Emiliano Buend\u00eda",
+       "Emiliano Mart\u00ednez",
+       "Emmanuel Emegha",
+       "Emmanuel G\u00f3mez",
+       "Emre Can",
+       "Endrick",
+       "Enzo Fern\u00e1ndez",
+       "Enzo Maresca",
+       "Equi Fern\u00e1ndez",
+       "Eric Ramires",
+       "Erling Haaland",
+       "Ernest Nuamah",
+       "Ernest Poku",
+       "Erwan Colas",
+       "Esteban Lepaul",
+       "Ethan Nwaneri",
+       "Evan Ndicka",
+       "Evann Guessand",
+       "Exequiel Palacios",
+       "Ezri Konsa",
+       "Fabian Sch\u00e4r",
+       "Fabio Miretti",
+       "Fabi\u00e1n Ruiz",
+       "Fabinho",
+       "Facundo Medina",
+       "Faisal Al-Ghamdi",
+       "Farhah Al-Shamrani",
+       "Farid Boulaya",
+       "Farid Cha\u00e2l",
+       "Farid El Melali",
+       "Faris Abdi",
+       "Far\u00e8s Cha\u00efbi",
+       "Fawaz Al-Sqoor",
+       "Federico Chiesa",
+       "Federico Dimarco",
+       "Federico Gatti",
+       "Federico Valverde",
+       "Felix Nmecha",
+       "Ferjani Sassi",
+       "Ferland Mendy",
+       "Ferm\u00edn L\u00f3pez",
+       "Ferran Torres",
+       "Fikayo Tomori",
+       "Filip J\u00f6rgensen",
+       "Finn Dahmen",
+       "Firas Al-Brikan",
+       "Florian Wirtz",
+       "Francesco Acerbi",
+       "Francesco Camarda",
+       "Francesco Pio Esposito",
+       "Francisco Concei\u00e7\u00e3o",
+       "Francisco Trinc\u00e3o",
+       "Francisco Soares",
+       "Francisco das Chagas Soares dos Santos",
+       "Franck Etouga",
+       "Franck Kessi\u00e9",
+       "Franco Mastantuono",
+       "Frank Anguissa",
+       "Freddie Woodman",
+       "Frenkie de Jong",
+       "Gabriel Jesus",
+       "Gabriel Magalh\u00e3es",
+       "Gabriel Martinelli",
+       "Gabriel Moscardo",
+       "Gabriel Slonina",
+       "Galeno",
+       "Gavi",
+       "Geoffrey Kondogbia",
+       "George Ilenikhena",
+       "Georginio Wijnaldum",
+       "Geovany Quenda",
+       "Ger\u00f3nimo Rulli",
+       "Gessime Yassine",
+       "Gian Piero Gasperini",
+       "Gianluca Mancini",
+       "Gianluca Prestianni",
+       "Gianluca Scamacca",
+       "Gianluigi Donnarumma",
+       "Giannis Konstantelias",
+       "Giorgi Mamardashvili",
+       "Giorgio Scalvini",
+       "Giovani Henrique",
+       "Giovani Lo Celso",
+       "Giovanni Di Lorenzo",
+       "Giovanni Leoni",
+       "Giuliano Simeone",
+       "Gon\u00e7alo In\u00e1cio",
+       "Gon\u00e7alo Ramos",
+       "Gregor Kobel",
+       "Guglielmo Vicario",
+       "Gustavo Varela",
+       "Guus Til",
+       "Gu\u00e9la Dou\u00e9",
+       "Guilherme Torres",
+       "Hadi Al-Hourani",
+       "Haissem Hassan",
+       "Haithem Loucif",
+       "Hakan Calhanoglu",
+       "Hakan \u00c7alhano\u011flu",
+       "Hakim Ziyech",
+       "Hamad Al-Yami",
+       "Hamada Sedki",
+       "Hamed Al-Ghamdi",
+       "Hamed Al-Shanqiti",
+       "Hamed Traor\u00e8",
+       "Hamza Abdelkarim",
+       "Hamza Alaa",
+       "Hamza Rafia",
+       "Hans Vanaken",
+       "Hansi Flick",
+       "Haroune Camara",
+       "Harrison Ashby",
+       "Harry Amass",
+       "Harry Kane",
+       "Harry Maguire",
+       "Harvey Barnes",
+       "Harvey Elliott",
+       "Hashim Ali",
+       "Hassan Al-Haydos",
+       "Hassan Al-Tambakti",
+       "Hassan Kadesh",
+       "Hayder Abdulkareem",
+       "Hazem Mastouri",
+       "Henrikh Mkhitaryan",
+       "Hicham Boudaoui",
+       "Himad Abdelli",
+       "Hossam Abdelmaguid",
+       "Hossam Ashraf",
+       "Houcine Benayada",
+       "Houssam Ghacha",
+       "Houssem Aouar",
+       "Houssem Tka",
+       "Hugo Ekitike",
+       "Hugo Souza",
+       "Hussein Ammouta",
+       "Hussein El Shahat",
+       "Ian Maatsen",
+       "Ibrahim Adel",
+       "Ibrahim Maza",
+       "Ibrahim Mbaye",
+       "Ibrahima Konat\u00e9",
+       "Idrissa Gueye",
+       "Igor Matanovi\u0107",
+       "Igor Paix\u00e3o",
+       "Ilan Kebbal",
+       "Ilias Akhomach",
+       "Iliman Ndiaye",
+       "Illan Meslier",
+       "Illia Zabarnyi",
+       "Ilyes Chetti",
+       "Imadeddine Azzi",
+       "Ismael Saibari",
+       "Isma\u00ebl Bennacer",
+       "Isma\u00ebl Gharbi",
+       "Ivan Peri\u0161i\u0107",
+       "Ivan Provedel",
+       "Ivor Pandur",
+       "Iv\u00e1n Fresneda",
+       "I\u00f1igo Mart\u00ednez",
+       "Ivan Toney",
+       "Jack Grealish",
+       "Jacob Murphy",
+       "Jacob Ramsey",
+       "Jamal Musiala",
+       "James Maddison",
+       "James Trafford",
+       "Jamie Gittens",
+       "Jan Oblak",
+       "Jan Paul van Hecke",
+       "Jan-Carlo Simi\u0107",
+       "Janis Blaswich",
+       "Jaouen Hadjam",
+       "Jarell Quansah",
+       "Jarrad Branthwaite",
+       "Jean Butez",
+       "Jean Vercruysse",
+       "Jean-Yves Monimofou",
+       "Jeffrey de Lange",
+       "Jens Cajuste",
+       "Jens Wissing",
+       "Jeremie Frimpong",
+       "Jesper Lindstr\u00f8m",
+       "Jesse Bisiwu",
+       "Jes\u00fas Fortea",
+       "Jhon Dur\u00e1n",
+       "Jhon Lucum\u00ed",
+       "Joan Garcia",
+       "Joane Gadou",
+       "Joaquin Seys",
+       "Jobe Bellingham",
+       "Joe Gomez",
+       "Joe Willock",
+       "Joelinton",
+       "Joey Veerman",
+       "Johan Manzambi",
+       "John McGinn",
+       "John Stones",
+       "Johnny Cardoso",
+       "Jonas Hofmann",
+       "Jonas Urbig",
+       "Jonathan Burkardt",
+       "Jonathan David",
+       "Jonathan Tah",
+       "Jordan Henderson",
+       "Jordan Pickford",
+       "Jorge Cestero",
+       "Jorrel Hato",
+       "Josep Mart\u00ednez",
+       "Josh Acheampong",
+       "Josh Wilson-Esbrand",
+       "Josha Vagnoman",
+       "Joshua Kimmich",
+       "Joshua Zirkzee",
+       "Josip Stani\u0161i\u0107",
+       "Josip \u0160utalo",
+       "Jos\u00e9 Mar\u00eda Gim\u00e9nez",
+       "Jos\u00e9 Mourinho",
+       "Jo\u00e3o Cancelo",
+       "Jo\u00e3o F\u00e9lix",
+       "Jo\u00e3o Neves",
+       "Jo\u00e3o Palhinha",
+       "Jota Silva",
+       "Jo\u0161ko Gvardiol",
+       "Juan Cabal",
+       "Juan Caballero",
+       "Juan Musso",
+       "Jude Bellingham",
+       "Jules Kound\u00e9",
+       "Julian Brandt",
+       "Julian Ryerson",
+       "Juli\u00e1n Alvarez",
+       "Juli\u00e1n \u00c1lvarez",
+       "Juli\u00e1n Qui\u00f1ones",
+       "Jurri\u00ebn Timber",
+       "J\u00e9r\u00e9mie Boga",
+       "J\u00e9r\u00e9my Doku",
+       "J\u00e9r\u00e9my Jacquet",
+       "Kai Havertz",
+       "Kaide Gordon",
+       "Kaio C\u00e9sar",
+       "Kalidou Koulibaly",
+       "Kalvin Phillips",
+       "Kamil Grabara",
+       "Karim Adeyemi",
+       "Karim Benzema",
+       "Karim El Debes",
+       "Karim Fouad",
+       "Karim Hafez",
+       "Karl Darlow",
+       "Kenan Y\u0131ld\u0131z",
+       "Kennet Eichhorn",
+       "Kepa Arrizabalaga",
+       "Kerim Alajbegovi\u0107",
+       "Kevin Danso",
+       "Kevin De Bruyne",
+       "Kevin Schade",
+       "Khaled Ben Yahia",
+       "Khalil Ayari",
+       "Khvicha Kvaratskhelia",
+       "Kh\u00e9phren Thuram",
+       "Kingsley Coman",
+       "Kobbie Mainoo",
+       "Koke",
+       "Koni De Winter",
+       "Konrad Laimer",
+       "Konstantinos Karetsas",
+       "Konstantinos Koulierakis",
+       "Kostas Tsimikas",
+       "Kouceila Boualia",
+       "Kristijan Jaki\u0107",
+       "Kristjan Asllani",
+       "Kylian Mbapp\u00e9",
+       "Lahlou Akhrib",
+       "Lamare Bogarde",
+       "Lamine Camara",
+       "Lamine N'Diaye",
+       "Lamine Yamal",
+       "Larbi Tabti",
+       "Lassine Sinayoko",
+       "Lautaro Blanco",
+       "Lautaro Mart\u00ednez",
+       "Lautaro Rivero",
+       "Lautaruo Rivero",
+       "Leandro Trossard",
+       "Lee Kang-in",
+       "Lennart Karl",
+       "Leny Yoro",
+       "Leon Goretzka",
+       "Leonardo Balerdi",
+       "Leonardo Ponzio",
+       "Leonardo Spinazzola",
+       "Levi Colwill",
+       "Lewis Miley",
+       "Lionel Messi",
+       "Lisandro Mart\u00ednez",
+       "Lloyd Kelly",
+       "Lorenzo Lucca",
+       "Lorenzo Pellegrini",
+       "Lorenzo Sgarbi",
+       "Louis Mafouta",
+       "Lovro Majer",
+       "Lo\u00efc Bad\u00e9",
+       "Lo\u00efs Openda",
+       "Luca Zidane",
+       "Lucas Beraldo",
+       "Lucas Bergvall",
+       "Lucas Chevalier",
+       "Lucas Da Cunha",
+       "Lucas Digne",
+       "Lucas Hernandez",
+       "Lucas V\u00e1zquez",
+       "Luciano Spalletti",
+       "Luis D\u00edaz",
+       "Luis Enrique",
+       "Luka Jovi\u0107",
+       "Luka Modri\u0107",
+       "Luka Su\u010di\u0107",
+       "Luka Vu\u0161kovi\u0107",
+       "Luke Shaw",
+       "Luk\u00e1\u0161 Horn\u00ed\u010dek",
+       "Maarten Vandevoordt",
+       "Maghnes Akliouche",
+       "Mahamadou Doumbia",
+       "Mahmoud Bentayg",
+       "Mahmoud Hamdy",
+       "Mahmoud Saber",
+       "Mahmoud Tr\u00e9z\u00e9guet",
+       "Majed Qasheesh",
+       "Malang Sarr",
+       "Malcom",
+       "Malick Fofana",
+       "Malick Thiaw",
+       "Malik Tillman",
+       "Malo Gusto",
+       "Mamadou Sarr",
+       "Mandela Keita",
+       "Manu Kon\u00e9",
+       "Manuel Akanji",
+       "Manuel Locatelli",
+       "Manuel Neuer",
+       "Marash Kumbulla",
+       "Marc Bernal",
+       "Marc Casad\u00f3",
+       "Marc Cucurella",
+       "Marc Gu\u00e9hi",
+       "Marc Pubill",
+       "Marc-Andr\u00e9 ter Stegen",
+       "Marc-Vivien Fo\u00e9",
+       "Marcel Sabitzer",
+       "Marcelo Brozovi\u0107",
+       "Marco Bizot",
+       "Marco Carnesecchi",
+       "Marco Pa\u0161ali\u0107",
+       "Marcos Leonardo",
+       "Marcos Llorente",
+       "Marcos Senesi",
+       "Marcus Bettinelli",
+       "Marcus Rashford",
+       "Marcus Thuram",
+       "Marin Pongra\u010di\u0107",
+       "Mario Gila",
+       "Mario Hermoso",
+       "Mario Mitaj",
+       "Mario Pa\u0161ali\u0107",
+       "Mark Flekken",
+       "Marquinhos",
+       "Marten de Roon",
+       "Martin Baturina",
+       "Martin D\u00fabravka",
+       "Martin Terrier",
+       "Martin \u00d8degaard",
+       "Mart\u00edn Zubimendi",
+       "Marwan Al-Sahafi",
+       "Marwan Attia",
+       "Marwane Sa\u00e2dane",
+       "Mason Mount",
+       "Massimiliano Allegri",
+       "Mateo Kova\u010di\u0107",
+       "Mateo Retegui",
+       "Matheus Cunha",
+       "Matheus Martinelli",
+       "Matheus Nunes",
+       "Matheus Pereira",
+       "Mathys Tel",
+       "Math\u00edas Olivera",
+       "Matias Fernandez-Pardo",
+       "Matteo Gabbia",
+       "Matteo Politano",
+       "Matteo Ruggeri",
+       "Matthias Jaissle",
+       "Matthijs de Ligt",
+       "Matty Cash",
+       "Matvei Safonov",
+       "Matvey Safonov",
+       "Mat\u00edas Soul\u00e9",
+       "Mauro J\u00fanior",
+       "Max Dowman",
+       "Maxence Lacroix",
+       "Maxim De Cuyper",
+       "Maximilian Beier",
+       "Maximilian Mittelst\u00e4dt",
+       "Mehdi Boudjemaa",
+       "Melvin Mastil",
+       "Merouane Zerrouki",
+       "Meshaal Barsham",
+       "Messala Merbah",
+       "Michael Carrick",
+       "Michael Kayode",
+       "Michael Olise",
+       "Michele Di Gregorio",
+       "Micky van de Ven",
+       "Mika Godts",
+       "Mike Maignan",
+       "Mike Penders",
+       "Mikel Arteta",
+       "Mikel Merino",
+       "Mikel Oyarzabal",
+       "Mikey Moore",
+       "Mile Svilar",
+       "Milos Kerkez",
+       "Mohamed Abdelmonem",
+       "Mohamed Alaa",
+       "Mohamed Ali Ben Hammouda",
+       "Mohamed Ali Ben Romdhane",
+       "Mohamed Amine Ben Hamida",
+       "Mohamed Amine Madani",
+       "Mohamed Amoura",
+       "Mohamed Belloumi",
+       "Mohamed Benkhemassa",
+       "Mohamed El Shenawy",
+       "Mohamed Hany",
+       "Mohamed Idir Hadid",
+       "Mohamed Islam Belkhir",
+       "Mohamed Kader Me\u00eft\u00e9",
+       "Mohamed Kanno",
+       "Mohamed Nasraoui",
+       "Mohamed Reda Boumechra",
+       "Mohamed R\u00e9da Hamidi",
+       "Mohamed Salah",
+       "Mohamed Seha",
+       "Mohamed Sherif",
+       "Mohamed Simakan",
+       "Mohammed Al-Breik",
+       "Mohammed Al-Manai",
+       "Mohammed Al-Owais",
+       "Mohammed Al-Rubaie",
+       "Mohammed Barnawi",
+       "Mohammed Benkhemassa",
+       "Mohammed Camara",
+       "Mohammed Kudus",
+       "Mohammed Mahzari",
+       "Mohammed Maran",
+       "Mohammed Muntari",
+       "Mohammed Waad",
+       "Mohanad Lasheen",
+       "Mois\u00e9s Caicedo",
+       "Monsef Bakrar",
+       "Montassar Talbi",
+       "Morgan Gibbs-White",
+       "Morgan Rogers",
+       "Morten Hjulmand",
+       "Mory Diaw",
+       "Moslem Anatouf",
+       "Mostafa El Zenary",
+       "Mostafa Mohamed",
+       "Mostafa Shobeir",
+       "Mostafa Ziko",
+       "Mostapha Bott",
+       "Moteb Al-Harbi",
+       "Mouhib Chamakh",
+       "Moussa Diaby",
+       "Moussa Niakhat\u00e9",
+       "Moutaz Neffati",
+       "Muath Faqeehi",
+       "Mudasiru Salifu",
+       "Muhannad Al-Shanqeeti",
+       "Mukhtar Ali",
+       "Munir Mohamedi",
+       "Murad Hawsawi",
+       "Mykhailo Mudryk",
+       "Myles Lewis-Skelly",
+       "N'Golo Kant\u00e9",
+       "Nabil Bentaleb",
+       "Nabil Ma\u00e2loul",
+       "Nacho Fern\u00e1ndez",
+       "Nader Al-Sharari",
+       "Nadiem Amiri",
+       "Nahuel Molina",
+       "Naoufel El Hannach",
+       "Nasser Al-Dawsari",
+       "Nasser Mansi",
+       "Nathan Ak\u00e9",
+       "Nathan Ngoy",
+       "Nathan Tella",
+       "Nawaf Al-Aqidi",
+       "Nawaf Boushal",
+       "Nayef Aguerd",
+       "Neal Maupay",
+       "Neil El Aynaoui",
+       "Nejc Gradi\u0161ar",
+       "Neymar",
+       "Niccol\u00f2 Pisilli",
+       "Nick Woltemade",
+       "Nico O'Reilly",
+       "Nico Paz",
+       "Nico Schlotterbeck",
+       "Nico Williams",
+       "Nicolas Jackson",
+       "Nicolas Raskin",
+       "Nicol\u00e1s Otamendi",
+       "Nicol\u00e1s Tagliafico",
+       "Nicol\u00f2 Barella",
+       "Nicol\u00f2 Fagioli",
+       "Nikita Contini",
+       "Niklas Lomb",
+       "Niko Kova\u010d",
+       "Nikola Vla\u0161i\u0107",
+       "Noa Lang",
+       "Noah Atubolu",
+       "Noah Mbamba",
+       "Nobel Mendy",
+       "Noni Madueke",
+       "Nouh Mohamed El Abd",
+       "Noussair Mazraoui",
+       "Nuno Tavares",
+       "Obed Vargas",
+       "Oday Dabbagh",
+       "Odysseas Vlachodimos",
+       "Oliwier Zych",
+       "Ollie Watkins",
+       "Omar AbdulAziz",
+       "Omar El Saaiy",
+       "Omar Gaber",
+       "Omar Marmoush",
+       "Omar Moawad",
+       "Omari Hutchinson",
+       "Osama Faisal",
+       "Ot\u00e1vio",
+       "Oualid Malki",
+       "Ousmane Demb\u00e9l\u00e9",
+       "Oussama Benbot",
+       "Oussama Targhalline",
+       "Pape Gueye",
+       "Pape Matar Sarr",
+       "Patrick Dorgu",
+       "Patrick Drewes",
+       "Patrik Schick",
+       "Pau Cubars\u00ed",
+       "Pau Navarro",
+       "Pau Torres",
+       "Paul Mendy",
+       "Paulo Dybala",
+       "Pedri",
+       "Pedro Miguel",
+       "Pedro Neto",
+       "Pedro Lima",
+       "Pedro Iarley",
+       "Pedro Iarley Lima",
+       "Pedro Porro",
+       "Pep Chavarr\u00eda",
+       "Pervis Estupi\u00f1\u00e1n",
+       "Petar Musa",
+       "Petar Su\u010di\u0107",
+       "Phil Foden",
+       "Pierluigi Gollini",
+       "Piero Hincapi\u00e9",
+       "Pierre Kalulu",
+       "Pierre-Emile H\u00f8jbjerg",
+       "Pietro Terracciano",
+       "Pio Esposito",
+       "Piotr Zieli\u0144ski",
+       "Predrag Rajkovi\u0107",
+       "Quinten Timber",
+       "Radu Dr\u0103gu\u0219in",
+       "Rafa Mar\u00edn",
+       "Rafa Mujica",
+       "Rafael Le\u00e3o",
+       "Raffaele Di Gennaro",
+       "Rafik Belghali",
+       "Raghed Al-Najjar",
+       "Rakan Kaabi",
+       "Ramires",
+       "Ramirez",
+       "Ramiz Zerrouki",
+       "Ramy Bensebaini",
+       "Ramy Rabia",
+       "Randal Kolo Muani",
+       "Raphinha",
+       "Rasmus H\u00f8jlund",
+       "Rayan A\u00eft-Nouri",
+       "Rayan Cherki",
+       "Rayan Elloumi",
+       "Rayane Mahrouz",
+       "Reda Benchaa",
+       "Reda Slim",
+       "Redouane Halhal",
+       "Reece James",
+       "Renan Lodi",
+       "Renato Veiga",
+       "Riad Benayad",
+       "Riccardo Calafiori",
+       "Richard R\u00edos",
+       "Richarlison",
+       "Rico Lewis",
+       "Ridle Baku",
+       "Rio Ngumoha",
+       "Riyad Mahrez",
+       "Robert Andrich",
+       "Robert Lewandowski",
+       "Robert S\u00e1nchez",
+       "Roberto De Zerbi",
+       "Roberto Firmino",
+       "Robin Le Normand",
+       "Robin Roefs",
+       "Rodri",
+       "Rodri Mendoza",
+       "Rodrigo Bentancur",
+       "Rodrigo De Paul",
+       "Rodrigo Mendoza",
+       "Rodrygo",
+       "Roger Fernandes",
+       "Roger Iba\u00f1ez",
+       "Rolando Mandragora",
+       "Roman Saiss",
+       "Romelu Lukaku",
+       "Rom\u00e9o Lavia",
+       "Ronald Ara\u00fajo",
+       "Roony Bardghji",
+       "Ross Barkley",
+       "Ruben Amorim",
+       "Ruben Loftus-Cheek",
+       "Ruben van Bommel",
+       "Ryan Gravenberch",
+       "R\u00e9da Hala\u00efmia",
+       "R\u00faben Dias",
+       "R\u00faben Neves",
+       "Saad Al-Mousa",
+       "Saad Al-Nasser",
+       "Sabri Ben Hessen",
+       "Sacha Boey",
+       "Sadio Man\u00e9",
+       "Said El Mala",
+       "Salah Adel",
+       "Salah Adil",
+       "Salaheldin Adel Ahmed Alhassan",
+       "Salaheldin Adil",
+       "Salaheldin Adil Ahmed Alhassan",
+       "Saleh Al-Shehri",
+       "Salem Al-Dawsari",
+       "Salem Al-Najdi",
+       "Salifu Mudasiru",
+       "Salim Boukhanchouche",
+       "Sam Beukema",
+       "Sami Al-Najei",
+       "Samir Chergui",
+       "Samir El Mourabet",
+       "Samuel Chukwueze",
+       "Samuel Lino",
+       "Samuele In\u00e1cio",
+       "Samuele Ricci",
+       "Samy Chouchane",
+       "Sam\u00fa Costa",
+       "Sandro Tonali",
+       "Santiago Beltr\u00e1n",
+       "Santiago Gim\u00e9nez",
+       "Santiago Sim\u00f3n",
+       "Sayfallah Ltaief",
+       "Sa\u00e2di Radouani",
+       "Sa\u00efd Benrahma",
+       "Sa\u00efmon Bouabr\u00e9",
+       "Scott McTominay",
+       "Sebastian Tounekti",
+       "Sebastiano Esposito",
+       "Seydou Zerbo",
+       "Seif Gaafar",
+       "Senne Lammens",
+       "Senny Mayulu",
+       "Serge Gnabry",
+       "Sergej Milinkovi\u0107-Savi\u0107",
+       "Serhou Guirassy",
+       "Sia Santiago Beltr\u00e1n",
+       "Simone Inzaghi",
+       "Sofiane Bayazid",
+       "Sofiane Bouchar",
+       "Sofiane Sidi Ali",
+       "Sofyan Amrabat",
+       "Sohaib Na\u00efr",
+       "Soufiane Benjdida",
+       "Soufiane El-Faouzi",
+       "Soufiane Rahimi",
+       "Stanislav Lobotka",
+       "Stephane Keller",
+       "Steven Bergwijn",
+       "Strahinja Pavlovi\u0107",
+       "Sultan Al-Ghannam",
+       "Sultan Mandash",
+       "Sven Botman",
+       "Sven Ulreich",
+       "Sverre Nypan",
+       "Taher Mohamed",
+       "Talal Haji",
+       "Tammy Abraham",
+       "Tarek Salman",
+       "Tawfik Bentayeb",
+       "Taylor Harwood-Bellis",
+       "Teun Koopmeiners",
+       "Thiago Pitarch",
+       "Thibaut Courtois",
+       "Thomas Lemar",
+       "Th\u00e9o Hernandez",
+       "Tijjani Reijnders",
+       "Timothy Castagne",
+       "Timothy Weah",
+       "Tino Livramento",
+       "Tiquinho Soares",
+       "Tom Bischof",
+       "Tom Heaton",
+       "Tommaso Baldanzi",
+       "Tom\u00e1s Ara\u00fajo",
+       "Tom\u00e1s Cuello",
+       "Toni Fern\u00e1ndez",
+       "Tosin Adarabioyo",
+       "Trent Alexander-Arnold",
+       "Trevoh Chalobah",
+       "Trey Nyoni",
+       "Tr\u00e9z\u00e9guet",
+       "Tyler Fletcher",
+       "Tyrone Mings",
+       "Ugo Kadmiri",
+       "Ulisses Garcia",
+       "Unai Emery",
+       "Unai Hern\u00e1ndez",
+       "Unai Sim\u00f3n",
+       "Valent\u00edn Barco",
+       "Valent\u00edn Carboni",
+       "Valent\u00edn G\u00f3mez",
+       "Vanja Milinkovi\u0107-Savi\u0107",
+       "Vasilije Ad\u017ei\u0107",
+       "Victor Boniface",
+       "Victor Lindel\u00f6f",
+       "Victor Osimhen",
+       "Viktor Gy\u00f6keres",
+       "Vincent Kompany",
+       "Vin\u00edcius J\u00fanior",
+       "Virgil van Dijk",
+       "Vitaly Janelt",
+       "Vitinha",
+       "Vitor Reis",
+       "V\u00edctor Mu\u00f1oz",
+       "V\u00edt\u011bzslav Jaro\u0161",
+       "Waldemar Anton",
+       "Warren Bondo",
+       "Warren Za\u00efre-Emery",
+       "Wataru Endo",
+       "Wesley",
+       "Weston McKennie",
+       "William Saliba",
+       "Willian Pacho",
+       "Wilson Odobert",
+       "Wojciech Szcz\u0119sny",
+       "Xabi Alonso",
+       "Xavi",
+       "Xavi Hern\u00e1ndez",
+       "Xavi Espart",
+       "Xavi Simons",
+       "Yan Couto",
+       "Yan Diomande",
+       "Yan Valery",
+       "Yann Aurel Bisseck",
+       "Yann Bisseck",
+       "Yann Sommer",
+       "Yannis Lagha",
+       "Yasser Al-Shahrani",
+       "Yasser Ibrahim",
+       "Yassin Marei",
+       "Yassine Bounou",
+       "Yassir Zabiri",
+       "Yeremy Pino",
+       "Yoane Wissa",
+       "Yoram Zague",
+       "Youcef Atal",
+       "Youcef Izem",
+       "Youcef Laouafi",
+       "Younes Ebnoutalib",
+       "Youri Tielemans",
+       "Yousef Abu Jalboush",
+       "Yousri Bouzok",
+       "Youssef Belammari",
+       "Youssef En-Nesyri",
+       "Youssouf Fofana",
+       "Yunus Musah",
+       "Yusuf Abdurisag",
+       "Yusuf Ak\u00e7i\u00e7ek",
+       "Y\u00e9remy Pino",
+       "Zachary Athekame",
+       "Zakaria Bencha\u00e2",
+       "Zakaria Draoui",
+       "Zakaria El Ouahdi",
+       "Zakaria Naidji",
+       "Zeki \u00c7elik",
+       "Zeno Debast",
+       "Zineddine Bela\u00efd",
+       "Zinedine Ferhat",
+       "Zion Suzuki",
+       "Zizo",
+       "\u00c1lex Baena",
+       "\u00c1lex Grimaldo",
+       "\u00c1lvaro Carreras",
+       "\u00c2ngelo Gabriel",
+       "\u00c9der Milit\u00e3o",
+       "Rayan Vitor Simpl\u00edcio Rocha",
+       "Est\u00eav\u00e3o Willian",
+       "Che Malone",
+       "Dhirar Bensaadallah",
+       "Etane Junior Aim\u00e9 Tendeng",
+       "Etane Tendeng",
+       "Naouirou Ahamada",
+       "Tochukwu Nnadi",
+       "\u00c1lex Valle",
+       "Samy Komsan",
+       "Sami Komsan"
+      ]
+     },
+     {
+      "name": "PLAYERS_AR_VALUES",
+      "handlers": [
+       "has",
+       "add",
+       "delete",
+       "difference",
+       "clear",
+       "entries",
+       "forEach",
+       "intersection",
+       "isSubsetOf",
+       "isSupersetOf",
+       "isDisjointFrom",
+       "size",
+       "symmetricDifference",
+       "union",
+       "values",
+       "keys"
+      ]
+     },
+     {
+      "name": "PLAYERS_TEAM",
+      "handlers": [
+       "gabriel@@arsenal"
       ]
      },
      {
@@ -463,6 +2031,1200 @@
       ]
      },
      {
+      "name": "TEAMS",
+      "handlers": [
+       "Real Madrid",
+       "Barcelona",
+       "Atl\u00e9tico Madrid",
+       "Athletic Club",
+       "Real Sociedad",
+       "Sevilla",
+       "Real Betis",
+       "Villarreal",
+       "Valencia",
+       "Celta Vigo",
+       "Getafe",
+       "Levante",
+       "Osasuna",
+       "Girona",
+       "Manchester City",
+       "Man City",
+       "Manchester United",
+       "Man United",
+       "Liverpool",
+       "Arsenal",
+       "Chelsea",
+       "Tottenham",
+       "Newcastle",
+       "Aston Villa",
+       "West Ham",
+       "Everton",
+       "Brighton",
+       "Crystal Palace",
+       "Fulham",
+       "Bournemouth",
+       "Brentford",
+       "Wolves",
+       "Nottingham Forest",
+       "Sunderland",
+       "Leeds",
+       "Burnley",
+       "Juventus",
+       "Inter",
+       "AC Milan",
+       "Napoli",
+       "Roma",
+       "Lazio",
+       "Atalanta",
+       "Fiorentina",
+       "Bologna",
+       "Bayern M\u00fcnchen",
+       "Bayern Munich",
+       "Borussia Dortmund",
+       "Bayer Leverkusen",
+       "RB Leipzig",
+       "Eintracht Frankfurt",
+       "Paris Saint-Germain",
+       "PSG",
+       "Marseille",
+       "Lyon",
+       "Monaco",
+       "Lille",
+       "Nice",
+       "Lens",
+       "Al Hilal",
+       "Al-Hilal Saudi FC",
+       "Al-Nassr",
+       "Al-Ittihad FC",
+       "Al-Ahli Jeddah",
+       "Atletico Madrid",
+       "AS Roma",
+       "Al Nassr",
+       "Al Ittihad",
+       "Al Ahli",
+       "Al Ahli Tripoli",
+       "Al Ittihad Tripoli",
+       "Qarabag",
+       "Qaraba\u011f",
+       "Qarabag FK",
+       "JS El Biar",
+       "PSV Eindhoven",
+       "PSV",
+       "ES S\u00e9tif",
+       "CR T\u00e9mouchent",
+       "ES Ben Aknoun",
+       "MB Rouissat",
+       "US Biskra",
+       "MC Alger",
+       "USM Alger",
+       "CR Belouizdad",
+       "ES Setif",
+       "JS Kabylie",
+       "CS Constantine",
+       "MC Oran",
+       "JS Saoura",
+       "Paradou AC",
+       "T\u00e9mouchent",
+       "Ben Aknoun",
+       "ASO Chlef",
+       "MB Rouisset",
+       "NC Magra",
+       "USM Khenchela",
+       "ES Mostaganem",
+       "Olympique Akbou",
+       "MC El Bayadh",
+       "Benfica",
+       "Porto",
+       "Sporting CP",
+       "Ajax",
+       "Celtic",
+       "Galatasaray",
+       "Fenerbah\u00e7e",
+       "Algeria",
+       "Morocco",
+       "Tunisia",
+       "Egypt",
+       "Senegal",
+       "Nigeria",
+       "Ivory Coast",
+       "Cameroon",
+       "Ghana",
+       "Liechtenstein",
+       "Luxembourg",
+       "Kazakhstan",
+       "Lithuania",
+       "Andorra",
+       "San Marino",
+       "Malta",
+       "Faroe Islands",
+       "Faroe",
+       "Gibraltar",
+       "Moldova",
+       "Cyprus",
+       "Armenia",
+       "Azerbaijan",
+       "Belarus",
+       "Estonia",
+       "Latvia",
+       "Montenegro",
+       "North Macedonia",
+       "Kosovo",
+       "Turkiye",
+       "Bulgaria",
+       "South Africa",
+       "Mali",
+       "Libya",
+       "Mauritania",
+       "Saudi Arabia",
+       "Qatar",
+       "Iraq",
+       "Jordan",
+       "Japan",
+       "South Korea",
+       "Iran",
+       "Australia",
+       "United Arab Emirates",
+       "Oman",
+       "Palestine",
+       "Syria",
+       "France",
+       "Spain",
+       "England",
+       "Germany",
+       "Italy",
+       "Portugal",
+       "Netherlands",
+       "Belgium",
+       "Croatia",
+       "Switzerland",
+       "Denmark",
+       "Turkey",
+       "T\u00fcrkiye",
+       "Norway",
+       "Austria",
+       "Poland",
+       "Scotland",
+       "Sweden",
+       "Serbia",
+       "Ukraine",
+       "Wales",
+       "Brazil",
+       "Argentina",
+       "Uruguay",
+       "Colombia",
+       "Chile",
+       "Ecuador",
+       "Paraguay",
+       "Peru",
+       "USA",
+       "United States",
+       "Mexico",
+       "Canada",
+       "Al Ahly",
+       "Zamalek",
+       "Esperance",
+       "Wydad",
+       "Raja",
+       "1. FC Heidenheim",
+       "1. FC K\u00f6ln",
+       "1. FC Union Berlin",
+       "AEK Athens",
+       "AEK Athens FC",
+       "Air Force SC",
+       "Al Ain",
+       "AS FAR",
+       "AS Saint-\u00c9tienne",
+       "AZ Alkmaar",
+       "Al Ahli SFC",
+       "Al Ahly SC",
+       "Al Ettifaq",
+       "Al Hilal Omdurman",
+       "Al Hilal SFC",
+       "Al Merrikh",
+       "Al Nassr FC",
+       "Al Qadsiah",
+       "Al Sadd",
+       "Al Shabab",
+       "Al Taawoun",
+       "Al Wasl",
+       "Al-Ahli",
+       "Al-Gharafa",
+       "Al-Hilal",
+       "Al-Ittihad",
+       "Al-Nassr FC",
+       "Al-Qadsiah",
+       "Al-Quwa Al-Jawiya",
+       "Al-Shamal",
+       "Alav\u00e9s",
+       "Albania",
+       "Angers",
+       "Angola",
+       "Atalanta BC",
+       "Athletic",
+       "Athletic Bilbao",
+       "Atleti",
+       "Atletico de Madrid",
+       "Atl\u00e9tico de Madrid",
+       "Augsburg",
+       "Auxerre",
+       "BVB",
+       "Bahrain",
+       "Bar\u00e7a",
+       "Bayern",
+       "Beijing FC",
+       "Beijing Guoan",
+       "Benin",
+       "Besiktas",
+       "Be\u015fikta\u015f",
+       "Bod\u00f8/Glimt",
+       "Bolivia",
+       "Borussia M\u00f6nchengladbach",
+       "Bosnia and Herzegovina",
+       "Botswana",
+       "Brighton and Hove Albion",
+       "Buriram United",
+       "Burkina Faso",
+       "CRB",
+       "CS Sfaxien",
+       "CSC",
+       "Cabo Verde",
+       "Cagliari",
+       "Cape Verde",
+       "Celta de Vigo",
+       "China",
+       "Club Brugge",
+       "Como",
+       "Como 1907",
+       "Comoros",
+       "Cong An Ha Noi",
+       "C\u00f4ng An H\u00e0 N\u1ed9i",
+       "Congo DR",
+       "Copenhagen",
+       "Costa Rica",
+       "Cote d'Ivoire",
+       "Coventry City",
+       "Cremonese",
+       "Cura\u00e7ao",
+       "Czech Republic",
+       "Czechia",
+       "C\u00f4te d'Ivoire",
+       "Daejeon Hana Citizen",
+       "DR Congo",
+       "Deportivo Alav\u00e9s",
+       "Dinamo Zagreb",
+       "Dortmund",
+       "ES Tunis",
+       "ESS",
+       "Elche",
+       "Empoli",
+       "Equatorial Guinea",
+       "Espanyol",
+       "Esperance Tunis",
+       "Esp\u00e9rance de Tunis",
+       "Esteghlal",
+       "FC Augsburg",
+       "FC Barcelona",
+       "FC Bayern",
+       "FC Cologne",
+       "FC Copenhagen",
+       "FC Internazionale Milano",
+       "FC Nantes",
+       "FC Porto",
+       "FC St. Pauli",
+       "FSV Mainz 05",
+       "Fenerbahce",
+       "Fenerbah\u00e7e SK",
+       "Feyenoord",
+       "Feyenoord Rotterdam",
+       "Finland",
+       "Frankfurt",
+       "Freiburg",
+       "Frosinone",
+       "Gabon",
+       "Galatasaray SK",
+       "Gamba Osaka",
+       "Genoa",
+       "Georgia",
+       "Gladbach",
+       "Greece",
+       "Guinea",
+       "Haiti",
+       "Hamburg",
+       "Hamburger SV",
+       "Heidenheim",
+       "Hellas Verona",
+       "Hoffenheim",
+       "Honduras",
+       "Hull City",
+       "Hungary",
+       "IR Iran",
+       "Iceland",
+       "Inter Miami",
+       "Inter Miami CF",
+       "Inter Milan",
+       "Ipswich",
+       "Ipswich Town",
+       "Ireland",
+       "Ittihad",
+       "Jeonbuk Hyundai Motors",
+       "Johor Darul Ta'zim",
+       "JSK",
+       "Jamaica",
+       "Juventus FC",
+       "Kairat",
+       "Kashima Antlers",
+       "Kashiwa Reysol",
+       "Kenya",
+       "Korea Republic",
+       "Kuwait",
+       "K\u00f6ln",
+       "Kyoto Sanga",
+       "LASK",
+       "LASK Linz",
+       "LOSC Lille",
+       "Las Palmas",
+       "Le Havre",
+       "Lebanon",
+       "Lecce",
+       "Leeds United",
+       "Legan\u00e9s",
+       "Leicester City",
+       "Leipzig",
+       "Leverkusen",
+       "Lille OSC",
+       "Lorient",
+       "MCA",
+       "Madagascar",
+       "Mainz",
+       "Mainz 05",
+       "Mallorca",
+       "Mamelodi Sundowns",
+       "Man Utd",
+       "Metz",
+       "Milan",
+       "Monza",
+       "Mouloudia Alger",
+       "Mozambique",
+       "M\u00f6nchengladbach",
+       "Neftchi",
+       "New Zealand",
+       "Newcastle Jets",
+       "Newcastle United",
+       "Niger",
+       "Northern Ireland",
+       "Nottm Forest",
+       "OGC Nice",
+       "OL",
+       "OM",
+       "Olympiacos",
+       "Olympique Lyon",
+       "Olympique Lyonnais",
+       "Olympique Marseille",
+       "Olympique de Marseille",
+       "Orlando Pirates",
+       "P.S.G.",
+       "Pafos",
+       "Pakhtakor",
+       "Panama",
+       "Paradou",
+       "Paris FC",
+       "Paris S-G",
+       "Paris S.G.",
+       "Paris SG",
+       "Paris Saint Germain",
+       "Paris Saint-Germain F.C.",
+       "Paris Saint-Germain FC",
+       "Paris St Germain",
+       "Paris St-Germain",
+       "Parma",
+       "Pisa",
+       "Pyramids",
+       "Pyramids FC",
+       "El Gouna FC",
+       "Wadi Degla FC",
+       "Al Ittihad Alexandria",
+       "Smouha SC",
+       "National Bank",
+       "ZED FC",
+       "Abo Qir Semad",
+       "Al Masry SC",
+       "Asyut Petroleum",
+       "Al Mokawloon Al Arab",
+       "Olympic El Qanah FC",
+       "Al Sharkeyah-ENPPI",
+       "Ceramica Cleopatra",
+       "Ghazl Al Mahalla",
+       "Modern Sport FC",
+       "Tala'ea El Gaish",
+       "Petrojet-Suez",
+       "El Ahly",
+       "El Ahly SC",
+       "Kahrbaa Ismailia",
+       "Ratchaburi",
+       "RC Lens",
+       "RC Strasbourg",
+       "RCD Mallorca",
+       "RS Berkane",
+       "Racing Santander",
+       "Raja CA",
+       "Raja Casablanca",
+       "Rayo Vallecano",
+       "Real Madrid CF",
+       "Real Oviedo",
+       "Real Valladolid",
+       "Red Bull Salzburg",
+       "Rennes",
+       "Republic of Ireland",
+       "Romania",
+       "Russia",
+       "SL Benfica",
+       "Celtic FC",
+       "SSC Napoli",
+       "Sabah FC",
+       "Sabah FA",
+       "Sabah FK",
+       "Saint-\u00c9tienne",
+       "Sassuolo",
+       "Shakhtar Donetsk",
+       "Simba SC",
+       "Slavia Prague",
+       "Slovakia",
+       "Slovan Bratislava",
+       "Slovenia",
+       "Southampton",
+       "Sporting",
+       "Sporting Lisbon",
+       "Spurs",
+       "St. Pauli",
+       "Stade Brestois",
+       "Stade Malien",
+       "Stade Rennais",
+       "Strasbourg",
+       "Stuttgart",
+       "Sudan",
+       "Tanzania",
+       "Togo",
+       "Torino",
+       "Torreense",
+       "Tottenham Hotspur",
+       "Toulouse",
+       "US Lecce",
+       "USMA",
+       "Udinese",
+       "Uganda",
+       "Union Berlin",
+       "Union Saint-Gilloise",
+       "Uzbekistan",
+       "Venezia",
+       "Venezuela",
+       "Verona",
+       "VfB Stuttgart",
+       "VfL Wolfsburg",
+       "Viking",
+       "Viking FK",
+       "Werder Bremen",
+       "West Ham United",
+       "Wolfsburg",
+       "Wolverhampton",
+       "Wolverhampton Wanderers",
+       "Wydad AC",
+       "Wydad Casablanca",
+       "Yanga",
+       "Yemen",
+       "Young Africans",
+       "Zamalek SC",
+       "Zambia",
+       "Zimbabwe",
+       "\u00c9toile du Sahel",
+       "\u0160K Slovan Bratislava",
+       "El Salvador",
+       "Guatemala",
+       "Trinidad and Tobago",
+       "Saint Kitts and Nevis",
+       "Saint Kitts Nevis",
+       "Antigua and Barbuda",
+       "Antigua Barbuda",
+       "Saint Vincent and the Grenadines",
+       "Saint Vincent Grenadines",
+       "Saint Vincent",
+       "St Vincent and the Grenadines",
+       "St. Vincent and the Grenadines",
+       "Turks and Caicos Islands",
+       "Turks and Caicos",
+       "Turks Caicos Islands",
+       "Turks Caicos",
+       "Guyana",
+       "Suriname",
+       "Belize",
+       "Nicaragua",
+       "Dominican Republic",
+       "Cuba",
+       "Bermuda",
+       "Barbados",
+       "Grenada",
+       "Saint Lucia",
+       "Dominica",
+       "Aruba",
+       "Bahamas",
+       "Puerto Rico",
+       "US Virgin Islands",
+       "U.S. Virgin Islands",
+       "British Virgin Islands",
+       "Cayman Islands",
+       "Anguilla",
+       "Montserrat",
+       "Martinique",
+       "Guadeloupe",
+       "French Guiana",
+       "Sint Maarten",
+       "Saint Martin",
+       "Bonaire",
+       "Pakistan",
+       "Bangladesh",
+       "Nepal",
+       "Sri Lanka",
+       "Myanmar",
+       "Afghanistan",
+       "Cambodia",
+       "Laos",
+       "Brunei",
+       "Mongolia",
+       "Macau",
+       "Shanghai Port",
+       "Taiwan",
+       "Maldives",
+       "Bhutan",
+       "Timor Leste",
+       "Timor-Leste",
+       "East Timor",
+       "Guam",
+       "Fiji",
+       "Papua New Guinea",
+       "Port FC",
+       "Solomon Islands",
+       "Vanuatu",
+       "New Caledonia",
+       "Tahiti",
+       "Samoa",
+       "American Samoa",
+       "Tonga",
+       "Cook Islands",
+       "Kiribati",
+       "Tuvalu",
+       "Abha",
+       "Al-Faisaly",
+       "Al Fateh",
+       "Al Fateh FC",
+       "Al-Fayha",
+       "Al Hazem",
+       "Al-Hazm",
+       "Al Khaleej",
+       "Al Kholood",
+       "Al Riyadh",
+       "Al Diriyah",
+       "Diriyah Club",
+       "Al-Diriyah",
+       "Neom SC",
+       "NEOM",
+       "Al Taawon",
+       "Al Qadisiyah",
+       "Corinthians",
+       "Santos",
+       "S\u00e3o Paulo",
+       "Sao Paulo",
+       "Vasco da Gama",
+       "Vasco Da Gama",
+       "Gr\u00eamio",
+       "Gremio",
+       "Atl\u00e9tico Mineiro",
+       "Atletico Mineiro",
+       "Atl\u00e9tico-MG",
+       "Atletico-MG",
+       "River Plate",
+       "Club Atl\u00e9tico River Plate",
+       "Boca Juniors",
+       "Club Atl\u00e9tico Boca Juniors",
+       "Pohang Steelers",
+       "Racing Club",
+       "Racing Club de Avellaneda",
+       "Independiente",
+       "Club Atl\u00e9tico Independiente",
+       "San Lorenzo",
+       "San Lorenzo de Almagro",
+       "V\u00e9lez Sarsfield",
+       "Barracas Central",
+       "Rosario Central",
+       "Instituto",
+       "Gimnasia LP",
+       "Gimnasia La Plata",
+       "Estudiantes de La Plata",
+       "Estudiantes La Plata",
+       "Independiente Rivadavia",
+       "Estudiantes (RC)",
+       "Shabab Al Ahli",
+       "Tractor",
+       "Vissel Kobe",
+       "Viktoria Plzen",
+       "Plzen",
+       "Ferencvaros",
+       "Ferencvarosi TC",
+       "Celje",
+       "NK Celje",
+       "OFI",
+       "OFI Crete",
+       "Sparta Praha",
+       "Sparta Prague",
+       "Egnatia",
+       "Egnatia Rrogozhin\u00eb",
+       "AGF",
+       "Aarhus",
+       "HNK Hajduk Split",
+       "Hajduk Split",
+       "RB Salzburg",
+       "FC K\u00f8benhavn",
+       "F.C. K\u00f8benhavn",
+       "Ajax Amsterdam",
+       "Mj\u00e4llby AIF",
+       "Mj\u00e4llby",
+       "CSU Craiova",
+       "Universitatea Craiova",
+       "KuPS",
+       "KuPS Kuopio",
+       "Sint-Truidense",
+       "St. Truiden",
+       "KAA Gent",
+       "Gent",
+       "Red Star Belgrade",
+       "FK Crvena Zvezda",
+       "Crvena Zvezda",
+       "Fluminense",
+       "Cruzeiro",
+       "Botafogo",
+       "Bahia",
+       "M\u00e1laga",
+       "Paderborn",
+       "Schalke 04",
+       "Elversberg",
+       "Deportivo A Coru\u00f1a",
+       "Coritiba",
+       "Vit\u00f3ria",
+       "Internacional",
+       "RB Bragantino",
+       "Mirassol",
+       "Athletico Paranaense",
+       "Deportivo",
+       "Remo",
+       "Clube do Remo",
+       "Le Mans",
+       "Troyes",
+       "Nantes",
+       "Brest",
+       "AS Monaco",
+       "AJ Auxerre",
+       "Le Havre AC",
+       "TSG Hoffenheim",
+       "SC Freiburg",
+       "AFC Bournemouth",
+       "Internazionale",
+       "Brighton & Hove Albion"
+      ]
+     },
+     {
+      "name": "TEAMS_EXTRA",
+      "handlers": [
+       "1. FC Heidenheim",
+       "1. FC K\u00f6ln",
+       "1. FC Union Berlin",
+       "AEK Athens",
+       "AEK Athens FC",
+       "Air Force SC",
+       "Al Ain",
+       "AS FAR",
+       "AS Saint-\u00c9tienne",
+       "AZ Alkmaar",
+       "Al Ahli SFC",
+       "Al Ahly SC",
+       "Al Ettifaq",
+       "Al Hilal Omdurman",
+       "Al Hilal SFC",
+       "Al Merrikh",
+       "Al Nassr FC",
+       "Al Qadsiah",
+       "Al Sadd",
+       "Al Shabab",
+       "Al Taawoun",
+       "Al Wasl",
+       "Al-Ahli",
+       "Al-Gharafa",
+       "Al-Hilal",
+       "Al-Ittihad",
+       "Al-Nassr FC",
+       "Al-Qadsiah",
+       "Al-Quwa Al-Jawiya",
+       "Al-Shamal",
+       "Alav\u00e9s",
+       "Albania",
+       "Angers",
+       "Angola",
+       "Atalanta BC",
+       "Athletic",
+       "Athletic Bilbao",
+       "Atleti",
+       "Atletico de Madrid",
+       "Atl\u00e9tico de Madrid",
+       "Augsburg",
+       "Auxerre",
+       "BVB",
+       "Bahrain",
+       "Bar\u00e7a",
+       "Bayern",
+       "Beijing FC",
+       "Beijing Guoan",
+       "Benin",
+       "Besiktas",
+       "Be\u015fikta\u015f",
+       "Bod\u00f8/Glimt",
+       "Bolivia",
+       "Borussia M\u00f6nchengladbach",
+       "Bosnia and Herzegovina",
+       "Botswana",
+       "Brighton and Hove Albion",
+       "Buriram United",
+       "Burkina Faso",
+       "CRB",
+       "CS Sfaxien",
+       "CSC",
+       "Cabo Verde",
+       "Cagliari",
+       "Cape Verde",
+       "Celta de Vigo",
+       "China",
+       "Club Brugge",
+       "Como",
+       "Como 1907",
+       "Comoros",
+       "Cong An Ha Noi",
+       "C\u00f4ng An H\u00e0 N\u1ed9i",
+       "Congo DR",
+       "Copenhagen",
+       "Costa Rica",
+       "Cote d'Ivoire",
+       "Coventry City",
+       "Cremonese",
+       "Cura\u00e7ao",
+       "Czech Republic",
+       "Czechia",
+       "C\u00f4te d'Ivoire",
+       "Daejeon Hana Citizen",
+       "DR Congo",
+       "Deportivo Alav\u00e9s",
+       "Dinamo Zagreb",
+       "Dortmund",
+       "ES Tunis",
+       "ESS",
+       "Elche",
+       "Empoli",
+       "Equatorial Guinea",
+       "Espanyol",
+       "Esperance Tunis",
+       "Esp\u00e9rance de Tunis",
+       "Esteghlal",
+       "FC Augsburg",
+       "FC Barcelona",
+       "FC Bayern",
+       "FC Cologne",
+       "FC Copenhagen",
+       "FC Internazionale Milano",
+       "FC Nantes",
+       "FC Porto",
+       "FC St. Pauli",
+       "FSV Mainz 05",
+       "Fenerbahce",
+       "Fenerbah\u00e7e SK",
+       "Feyenoord",
+       "Feyenoord Rotterdam",
+       "Finland",
+       "Frankfurt",
+       "Freiburg",
+       "Frosinone",
+       "Gabon",
+       "Galatasaray SK",
+       "Gamba Osaka",
+       "Genoa",
+       "Georgia",
+       "Gladbach",
+       "Greece",
+       "Guinea",
+       "Haiti",
+       "Hamburg",
+       "Hamburger SV",
+       "Heidenheim",
+       "Hellas Verona",
+       "Hoffenheim",
+       "Honduras",
+       "Hull City",
+       "Hungary",
+       "IR Iran",
+       "Iceland",
+       "Inter Miami",
+       "Inter Miami CF",
+       "Inter Milan",
+       "Ipswich",
+       "Ipswich Town",
+       "Ireland",
+       "Ittihad",
+       "Jeonbuk Hyundai Motors",
+       "Johor Darul Ta'zim",
+       "JSK",
+       "Jamaica",
+       "Juventus FC",
+       "Kairat",
+       "Kashima Antlers",
+       "Kashiwa Reysol",
+       "Kenya",
+       "Korea Republic",
+       "Kuwait",
+       "K\u00f6ln",
+       "Kyoto Sanga",
+       "LASK",
+       "LASK Linz",
+       "LOSC Lille",
+       "Las Palmas",
+       "Le Havre",
+       "Lebanon",
+       "Lecce",
+       "Leeds United",
+       "Legan\u00e9s",
+       "Leicester City",
+       "Leipzig",
+       "Leverkusen",
+       "Lille OSC",
+       "Lorient",
+       "MCA",
+       "Madagascar",
+       "Mainz",
+       "Mainz 05",
+       "Mallorca",
+       "Mamelodi Sundowns",
+       "Man Utd",
+       "Metz",
+       "Milan",
+       "Monza",
+       "Mouloudia Alger",
+       "Mozambique",
+       "M\u00f6nchengladbach",
+       "Neftchi",
+       "New Zealand",
+       "Newcastle Jets",
+       "Newcastle United",
+       "Niger",
+       "Northern Ireland",
+       "Nottm Forest",
+       "OGC Nice",
+       "OL",
+       "OM",
+       "Olympiacos",
+       "Olympique Lyon",
+       "Olympique Lyonnais",
+       "Olympique Marseille",
+       "Olympique de Marseille",
+       "Orlando Pirates",
+       "P.S.G.",
+       "Pafos",
+       "Pakhtakor",
+       "Panama",
+       "Paradou",
+       "Paris FC",
+       "Paris S-G",
+       "Paris S.G.",
+       "Paris SG",
+       "Paris Saint Germain",
+       "Paris Saint-Germain F.C.",
+       "Paris Saint-Germain FC",
+       "Paris St Germain",
+       "Paris St-Germain",
+       "Parma",
+       "Pisa",
+       "Pyramids",
+       "Pyramids FC",
+       "El Gouna FC",
+       "Wadi Degla FC",
+       "Al Ittihad Alexandria",
+       "Smouha SC",
+       "National Bank",
+       "ZED FC",
+       "Abo Qir Semad",
+       "Al Masry SC",
+       "Asyut Petroleum",
+       "Al Mokawloon Al Arab",
+       "Olympic El Qanah FC",
+       "Al Sharkeyah-ENPPI",
+       "Ceramica Cleopatra",
+       "Ghazl Al Mahalla",
+       "Modern Sport FC",
+       "Tala'ea El Gaish",
+       "Petrojet-Suez",
+       "El Ahly",
+       "El Ahly SC",
+       "Kahrbaa Ismailia",
+       "Ratchaburi",
+       "RC Lens",
+       "RC Strasbourg",
+       "RCD Mallorca",
+       "RS Berkane",
+       "Racing Santander",
+       "Raja CA",
+       "Raja Casablanca",
+       "Rayo Vallecano",
+       "Real Madrid CF",
+       "Real Oviedo",
+       "Real Valladolid",
+       "Red Bull Salzburg",
+       "Rennes",
+       "Republic of Ireland",
+       "Romania",
+       "Russia",
+       "SL Benfica",
+       "Celtic FC",
+       "SSC Napoli",
+       "Sabah FC",
+       "Sabah FA",
+       "Sabah FK",
+       "Saint-\u00c9tienne",
+       "Sassuolo",
+       "Shakhtar Donetsk",
+       "Simba SC",
+       "Slavia Prague",
+       "Slovakia",
+       "Slovan Bratislava",
+       "Slovenia",
+       "Southampton",
+       "Sporting",
+       "Sporting Lisbon",
+       "Spurs",
+       "St. Pauli",
+       "Stade Brestois",
+       "Stade Malien",
+       "Stade Rennais",
+       "Strasbourg",
+       "Stuttgart",
+       "Sudan",
+       "Tanzania",
+       "Togo",
+       "Torino",
+       "Torreense",
+       "Tottenham Hotspur",
+       "Toulouse",
+       "US Lecce",
+       "USMA",
+       "Udinese",
+       "Uganda",
+       "Union Berlin",
+       "Union Saint-Gilloise",
+       "Uzbekistan",
+       "Venezia",
+       "Venezuela",
+       "Verona",
+       "VfB Stuttgart",
+       "VfL Wolfsburg",
+       "Viking",
+       "Viking FK",
+       "Werder Bremen",
+       "West Ham United",
+       "Wolfsburg",
+       "Wolverhampton",
+       "Wolverhampton Wanderers",
+       "Wydad AC",
+       "Wydad Casablanca",
+       "Yanga",
+       "Yemen",
+       "Young Africans",
+       "Zamalek SC",
+       "Zambia",
+       "Zimbabwe",
+       "\u00c9toile du Sahel",
+       "\u0160K Slovan Bratislava",
+       "El Salvador",
+       "Guatemala",
+       "Trinidad and Tobago",
+       "Saint Kitts and Nevis",
+       "Saint Kitts Nevis",
+       "Antigua and Barbuda",
+       "Antigua Barbuda",
+       "Saint Vincent and the Grenadines",
+       "Saint Vincent Grenadines",
+       "Saint Vincent",
+       "St Vincent and the Grenadines",
+       "St. Vincent and the Grenadines",
+       "Turks and Caicos Islands",
+       "Turks and Caicos",
+       "Turks Caicos Islands",
+       "Turks Caicos",
+       "Guyana",
+       "Suriname",
+       "Belize",
+       "Nicaragua",
+       "Dominican Republic",
+       "Cuba",
+       "Bermuda",
+       "Barbados",
+       "Grenada",
+       "Saint Lucia",
+       "Dominica",
+       "Aruba",
+       "Bahamas",
+       "Puerto Rico",
+       "US Virgin Islands",
+       "U.S. Virgin Islands",
+       "British Virgin Islands",
+       "Cayman Islands",
+       "Anguilla",
+       "Montserrat",
+       "Martinique",
+       "Guadeloupe",
+       "French Guiana",
+       "Sint Maarten",
+       "Saint Martin",
+       "Bonaire",
+       "Pakistan",
+       "Bangladesh",
+       "Nepal",
+       "Sri Lanka",
+       "Myanmar",
+       "Afghanistan",
+       "Cambodia",
+       "Laos",
+       "Brunei",
+       "Mongolia",
+       "Macau",
+       "Shanghai Port",
+       "Taiwan",
+       "Maldives",
+       "Bhutan",
+       "Timor Leste",
+       "Timor-Leste",
+       "East Timor",
+       "Guam",
+       "Fiji",
+       "Papua New Guinea",
+       "Port FC",
+       "Solomon Islands",
+       "Vanuatu",
+       "New Caledonia",
+       "Tahiti",
+       "Samoa",
+       "American Samoa",
+       "Tonga",
+       "Cook Islands",
+       "Kiribati",
+       "Tuvalu",
+       "Abha",
+       "Al-Faisaly",
+       "Al Fateh",
+       "Al Fateh FC",
+       "Al-Fayha",
+       "Al Hazem",
+       "Al-Hazm",
+       "Al Khaleej",
+       "Al Kholood",
+       "Al Riyadh",
+       "Al Diriyah",
+       "Diriyah Club",
+       "Al-Diriyah",
+       "Neom SC",
+       "NEOM",
+       "Al Taawon",
+       "Al Qadisiyah",
+       "Corinthians",
+       "Santos",
+       "S\u00e3o Paulo",
+       "Sao Paulo",
+       "Vasco da Gama",
+       "Vasco Da Gama",
+       "Gr\u00eamio",
+       "Gremio",
+       "Atl\u00e9tico Mineiro",
+       "Atletico Mineiro",
+       "Atl\u00e9tico-MG",
+       "Atletico-MG",
+       "River Plate",
+       "Club Atl\u00e9tico River Plate",
+       "Boca Juniors",
+       "Club Atl\u00e9tico Boca Juniors",
+       "Pohang Steelers",
+       "Racing Club",
+       "Racing Club de Avellaneda",
+       "Independiente",
+       "Club Atl\u00e9tico Independiente",
+       "San Lorenzo",
+       "San Lorenzo de Almagro",
+       "V\u00e9lez Sarsfield",
+       "Barracas Central",
+       "Rosario Central",
+       "Instituto",
+       "Gimnasia LP",
+       "Gimnasia La Plata",
+       "Estudiantes de La Plata",
+       "Estudiantes La Plata",
+       "Independiente Rivadavia",
+       "Estudiantes (RC)",
+       "Shabab Al Ahli",
+       "Tractor",
+       "Vissel Kobe",
+       "Viktoria Plzen",
+       "Plzen",
+       "Ferencvaros",
+       "Ferencvarosi TC",
+       "Celje",
+       "NK Celje",
+       "OFI",
+       "OFI Crete",
+       "Sparta Praha",
+       "Sparta Prague",
+       "Egnatia",
+       "Egnatia Rrogozhin\u00eb",
+       "AGF",
+       "Aarhus",
+       "HNK Hajduk Split",
+       "Hajduk Split",
+       "RB Salzburg",
+       "FC K\u00f8benhavn",
+       "F.C. K\u00f8benhavn",
+       "Ajax Amsterdam",
+       "Mj\u00e4llby AIF",
+       "Mj\u00e4llby",
+       "CSU Craiova",
+       "Universitatea Craiova",
+       "KuPS",
+       "KuPS Kuopio",
+       "Sint-Truidense",
+       "St. Truiden",
+       "KAA Gent",
+       "Gent",
+       "Red Star Belgrade",
+       "FK Crvena Zvezda",
+       "Crvena Zvezda",
+       "Fluminense",
+       "Cruzeiro",
+       "Botafogo",
+       "Bahia",
+       "M\u00e1laga",
+       "Paderborn",
+       "Schalke 04",
+       "Elversberg",
+       "Deportivo A Coru\u00f1a",
+       "Coritiba",
+       "Vit\u00f3ria",
+       "Internacional",
+       "RB Bragantino",
+       "Mirassol",
+       "Athletico Paranaense",
+       "Deportivo",
+       "Remo",
+       "Clube do Remo"
+      ]
+     },
+     {
       "name": "TOP_RE",
       "handlers": [
        "exec",
@@ -491,13 +3253,123 @@
       ]
      },
      {
+      "name": "fmXmasConsts",
+      "handlers": [
+       "foo",
+       "buildTime",
+       "salt"
+      ]
+     },
+     {
+      "name": "EMERALD_ON",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "ESPN_FALLBACK_LG",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "LR",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
       "name": "QuotaDO",
       "handlers": [
        "class"
       ]
      },
      {
+      "name": "SRC_BOXING_ON",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "SRC_F1_ON",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "SRC_FOOTBALL_ON",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "SRC_HANDBALL_ON",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "SRC_NBA_ON",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "SRC_TENNIS_ON",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "SRC_UFC_ON",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
       "name": "_setBanUae",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "actorStaleCheck",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "afFetch",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "afFindFixture",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "afFixtures",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "afGoalDecide",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "afLeagueForFm",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "afTeamMatch",
       "handlers": [
        "class"
       ]
@@ -515,13 +3387,73 @@
       ]
      },
      {
+      "name": "applyPostedMinutes",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "argImportantMatch",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
       "name": "asList",
       "handlers": [
        "class"
       ]
      },
      {
+      "name": "awardsRound",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "awardsTick",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "badCoachName",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "bannedDropLog",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "bareFirstName",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "bareNameOverride",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
       "name": "bigTeam",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "boxingTick",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "braImportantMatch",
       "handlers": [
        "class"
       ]
@@ -545,6 +3477,12 @@
       ]
      },
      {
+      "name": "bumpOkDay",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
       "name": "cafEmbL",
       "handlers": [
        "class"
@@ -563,7 +3501,19 @@
       ]
      },
      {
+      "name": "canonJson",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
       "name": "capAllowed",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "capDayKey",
       "handlers": [
        "class"
       ]
@@ -581,7 +3531,43 @@
       ]
      },
      {
+      "name": "cardImageFor",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
       "name": "cardUrl",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "claimGoalScoreKey",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "claimHeld",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "claimHeldFb",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "claimMany",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "claimMinKeys",
       "handlers": [
        "class"
       ]
@@ -599,7 +3585,25 @@
       ]
      },
      {
+      "name": "cleanAr",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "cleanTeamAr",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
       "name": "coachOf",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "coachOverrideFor",
       "handlers": [
        "class"
       ]
@@ -612,6 +3616,18 @@
      },
      {
       "name": "crestFor",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "crestFotmob",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "crestInitials",
       "handlers": [
        "class"
       ]
@@ -635,6 +3651,12 @@
       ]
      },
      {
+      "name": "crestWarm",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
       "name": "csz",
       "handlers": [
        "class"
@@ -642,6 +3664,12 @@
      },
      {
       "name": "cupDay",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "cupFinalRound",
       "handlers": [
        "class"
       ]
@@ -707,6 +3735,12 @@
       ]
      },
      {
+      "name": "cxCupJob",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
       "name": "cxFinalPost",
       "handlers": [
        "class"
@@ -714,6 +3748,12 @@
      },
      {
       "name": "cxFinalTick",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "cxFmCrest",
       "handlers": [
        "class"
       ]
@@ -761,6 +3801,12 @@
       ]
      },
      {
+      "name": "cxPublish",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
       "name": "cxRoundTick",
       "handlers": [
        "class"
@@ -785,13 +3831,229 @@
       ]
      },
      {
-      "name": "cxTsdbCrest",
+      "name": "cxWikiBoxes",
       "handlers": [
        "class"
       ]
      },
      {
-      "name": "cxWikiBoxes",
+      "name": "d1Backfill",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "d1BlockDelete",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "d1BlockHas",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "d1CancelFallbacks",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "d1ClaimGet",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "d1ClaimGetAny",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "d1ClaimMany",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "d1ClaimOne",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "d1Cleanup",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "d1FbAdd",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "d1FbAddMany",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "d1FbClear",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "d1FbList",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "d1FbLock",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "d1FbRemove",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "d1FbUnlock",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "d1GuardInsert",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "d1GuardRead",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "d1GuardReadFm",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "d1MarkClaim",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "d1MarkGoal",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "d1MirrorAdd",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "d1MirrorList",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "d1MirrorReconcile",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "d1MirrorRemove",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "d1NoteFallback",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "d1NoteFallbackMany",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "d1On",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "d1PostedTriples",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "d1PostedTriplesAll",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "d1Reconcile",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "d1RoundGet",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "d1RoundPosted",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "d1RoundPut",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "d1RoundPutSafe",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "d1SnapGet",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "d1Unclaim",
       "handlers": [
        "class"
       ]
@@ -809,6 +4071,138 @@
       ]
      },
      {
+      "name": "egyImportantMatch",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "emeraldCardUrl",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "emeraldEndroundCard",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "emeraldFixtureCard",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "emeraldLineupLayers",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "emeraldLineupsUrl",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "emeraldStatsCardUrl",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "endroundArNames",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "endroundCrest",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "endroundForm",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "endroundPayload",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "endroundPayloadFromT2",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "endroundZonesFromNotes",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "espnEvents",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "espnFinalCheck",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "espnGoalFtRescue",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "espnIdFor",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "espnLiveCheck",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "espnPressMinute",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "espnPressMinuteX",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "espnRescueEvent",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "espnRescueGoals",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
       "name": "espnScorersFallback",
       "handlers": [
        "class"
@@ -821,7 +4215,109 @@
       ]
      },
      {
+      "name": "evClaimTtl",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "evGoalMinKey",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
       "name": "evKey",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "evMinKey",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "extractFbPostId",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "f1Tick",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "f_isRepost",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "feedAuthOk",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "feedCallSelf",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "feedGoalMark",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "feedHasTransport",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "feedJob",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "feedLeagueKey",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "feedSelfUrl",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "feedSplitFinish",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "feedSplitStart",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "feedSplitTick",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "feedWatchdogStale",
       "handlers": [
        "class"
       ]
@@ -863,13 +4359,271 @@
       ]
      },
      {
+      "name": "firstGoodImage",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "fixtureTruth",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "fixtureTruthDecide",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
       "name": "fixturesRun",
       "handlers": [
        "class"
       ]
      },
      {
+      "name": "fmBadgeId",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "fmBundleFetchedAt",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "fmBundleFinished",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "fmClock",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "fmDayBundle",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "fmDetails",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "fmEventTime",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "fmFetch",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "fmFindByTeams",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "fmFindMatch",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "fmFinishedRecs",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "fmIsStaleLive",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "fmKoEvent",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "fmLgKey",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "fmLineupType",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "fmLineupTypeEx",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "fmLineupsByTeams",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "fmLineupsFrom",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "fmLiveRecs",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "fmMatchLeagues",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "fmMd5Hex",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "fmMinStr",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "fmPlayerMatch",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "fmScorersFrom",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "fmShootout",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "fmStartedSet",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "fmStatsFrom",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "fmTotwFromDetails",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "fmTotwPick",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "fmTotwSlot",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "fmUnavailableHit",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "fmUnavailableNames",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "fmXmasFor",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "fmXmasResetForTest",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "foEvaluate",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "foPost",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "foRecord",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "fotmobDay",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "fotmobEvents",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
       "name": "fotmobReferee",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "fotmobScorersByTeams",
       "handlers": [
        "class"
       ]
@@ -929,7 +4683,25 @@
       ]
      },
      {
+      "name": "ftSkippedMark",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
       "name": "ftStar",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "gateDropReason",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "gemName",
       "handlers": [
        "class"
       ]
@@ -941,7 +4713,61 @@
       ]
      },
      {
+      "name": "getDoLvl",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "getDoQAt",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "getDoQPct",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "getGuardBuf",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "getGuardOverflowN",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "getKvFlushAt",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
       "name": "getKvLvl",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "getKvLvlAt",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "getKvLvlDay",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "getKvStats",
       "handlers": [
        "class"
       ]
@@ -965,7 +4791,67 @@
       ]
      },
      {
+      "name": "goalEvKey",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "goalEvKeyOld",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "goalInfo",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "goalMin",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "goalMinRecheck",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "goalScorerRewrite",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "goodAr",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
       "name": "groupedLines",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "guardBufRestore",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "guardFilterFm",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "guardFlush",
       "handlers": [
        "class"
       ]
@@ -977,13 +4863,37 @@
       ]
      },
      {
+      "name": "guardLog",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "guardLogRows",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
       "name": "guardText",
       "handlers": [
        "class"
       ]
      },
      {
+      "name": "handballTick",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
       "name": "hasBait",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "hasInMatchPost",
       "handlers": [
        "class"
       ]
@@ -1001,13 +4911,121 @@
       ]
      },
      {
+      "name": "htGoalGate",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "htGoalGateMc",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "isAlgBig7",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "isArgBig",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "isArgDomestic",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "isArgPlayoffRound",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "isBadScorer",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
       "name": "isBanned",
       "handlers": [
        "class"
       ]
      },
      {
+      "name": "isBlocked",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "isBraBig",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "isBraDomestic",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "isCupFinal",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "isEgyBig",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "isEgyDomestic",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "isNewLeagueCup",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
       "name": "isPopTeam",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "isRedCard",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "isSauBig",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "isSauDomestic",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "isSecondYellow",
       "handlers": [
        "class"
       ]
@@ -1031,7 +5049,19 @@
       ]
      },
      {
+      "name": "kcPrune",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
       "name": "kickoffTick",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "koArgPlayoff",
       "handlers": [
        "class"
       ]
@@ -1043,7 +5073,49 @@
       ]
      },
      {
+      "name": "koClaimKey",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "koClaimMarkPosted",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "koClaimRelease",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "koClaimTake",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
       "name": "koDecide",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "koDropKey",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "koDropMark",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "koDroppedFor",
       "handlers": [
        "class"
       ]
@@ -1061,7 +5133,19 @@
       ]
      },
      {
+      "name": "koFmKey",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
       "name": "koGatePass",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "koHeldKey",
       "handlers": [
        "class"
       ]
@@ -1073,7 +5157,37 @@
       ]
      },
      {
+      "name": "koPostedKey",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
       "name": "koPublish",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "koSealSource",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "koSealedFor",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "koSharedKey",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "koVerdict",
       "handlers": [
        "class"
       ]
@@ -1091,7 +5205,19 @@
       ]
      },
      {
+      "name": "kvFlushInner",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
       "name": "kvUsage",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "kvbAllow",
       "handlers": [
        "class"
       ]
@@ -1109,13 +5235,103 @@
       ]
      },
      {
+      "name": "lev",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "lineupKoWatch",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
       "name": "lineupRun",
       "handlers": [
        "class"
       ]
      },
      {
+      "name": "lineupSkipOf",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "liveTruthFor",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "logTickSkips",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "luHoldLedger",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
       "name": "luKey",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "luTally",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "makeAccept",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "manualFtTick",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "manualRound",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "mappingHealth",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "mappingHealthTick",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "mcBudgetGuard",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "mcBudgetLeft",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "mcCountedFetch",
       "handlers": [
        "class"
       ]
@@ -1133,7 +5349,43 @@
       ]
      },
      {
+      "name": "mcGoalIdxAppend",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "mcGoalKey",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "mcGoalKeyParts",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "mcGoalScore",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
       "name": "mcPublish",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "mcRedKey",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "mcRetractCheck",
       "handlers": [
        "class"
       ]
@@ -1145,7 +5397,85 @@
       ]
      },
      {
+      "name": "minScorerKey",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
       "name": "mustCoverTick",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "nameFits",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "nameOK",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "nbaCardUrl",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "nbaFetchDay",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "nbaGameCaption",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "nbaGameTick",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "nbaParseEvent",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "nbaPhase",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "nbaSeriesLine",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "nbaSummaryCaption",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "nbaSummaryTick",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "nmReview",
       "handlers": [
        "class"
       ]
@@ -1158,6 +5488,18 @@
      },
      {
       "name": "parseScore",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "penInfo",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "phantomAudit",
       "handlers": [
        "class"
       ]
@@ -1193,6 +5535,12 @@
       ]
      },
      {
+      "name": "plc",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
       "name": "popular",
       "handlers": [
        "class"
@@ -1205,7 +5553,37 @@
       ]
      },
      {
+      "name": "postFixtureRecord",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
       "name": "postStory",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "postedGoalKey",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "postedGoalMinutes",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "potwCaption",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "potwCardUrl",
       "handlers": [
        "class"
       ]
@@ -1217,7 +5595,19 @@
       ]
      },
      {
+      "name": "pruneClaimMem",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
       "name": "pubHealth",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "pubOff",
       "handlers": [
        "class"
       ]
@@ -1259,7 +5649,43 @@
       ]
      },
      {
+      "name": "redInfo",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
       "name": "refereeLine",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "renewLease",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "renewLeaseOrThrow",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "resetGuardBuf",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "resetKvFlushAt",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "resetKvLevel",
       "handlers": [
        "class"
       ]
@@ -1295,6 +5721,30 @@
       ]
      },
      {
+      "name": "runCtx",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "runReset",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "sameXi",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "sauImportantMatch",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
       "name": "scorersBlock",
       "handlers": [
        "class"
@@ -1307,13 +5757,37 @@
       ]
      },
      {
+      "name": "scorersRun",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
       "name": "send2",
       "handlers": [
        "class"
       ]
      },
      {
-      "name": "setClaimCrit",
+      "name": "send2Ok",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "setAfViaRelay",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "setDoQPct",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "setKvStats",
       "handlers": [
        "class"
       ]
@@ -1332,6 +5806,12 @@
      },
      {
       "name": "shapelessPost",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "skelH",
       "handlers": [
        "class"
       ]
@@ -1361,7 +5841,313 @@
       ]
      },
      {
+      "name": "srcBoxingResults",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "srcBxParseFightmag",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "srcBxParseFightmagText",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "srcBxParseRss",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "srcF1ParseEspn",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "srcF1ParseJolpica",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "srcF1ParseOpenf1",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "srcF1Results",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "srcF1Standings",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "srcFbFetch365",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "srcFbFetchFotmob",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "srcFbFetchTsdb",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "srcFbKoEvent",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "srcFbParse365",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "srcFbParseFotmob",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "srcFbParseTsdb",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "srcFootballAlgDay",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "srcHandballDay",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "srcHbFetch365",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "srcHbFetchTsdb",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "srcHbParse365",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "srcHbParseTsdb",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "srcHbVerifyIhf",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "srcNbaDay",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "srcNbaFetch365",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "srcNbaFetchS3",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "srcNbaParse365",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "srcNbaParseS3",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "srcSportsTick",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "srcTennisDay",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "srcTnFetch365",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "srcTnFetchEspn",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "srcTnFetchLiveScore",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "srcTnParse365",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "srcTnParseEspn",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "srcTnParseLiveScore",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "srcUfcEvent",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "srcUfcParseFightcenter",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "srcUfcParseSherdog",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "srcUfcParseTsdb",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "stNextRoundCheck",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "stPlayoffData",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "stPlayoffKey",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "stPlayoffParseLeague",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "stPlayoffStage",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "stRoundGate",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "stTableSig",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "stWikiRowsFromText",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "stZoneKey",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "standingsRun",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
       "name": "statsCardUrl",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "statsScorerLayout",
       "handlers": [
        "class"
       ]
@@ -1373,7 +6159,43 @@
       ]
      },
      {
+      "name": "subBudgetOk",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "subCount",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "subReset",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
       "name": "t2Caption",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "t2Claim",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "t2Day",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "t2EspnDone",
       "handlers": [
        "class"
       ]
@@ -1391,6 +6213,18 @@
       ]
      },
      {
+      "name": "t2LeagueGames",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "t2Publish",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
       "name": "t2Render",
       "handlers": [
        "class"
@@ -1403,7 +6237,37 @@
       ]
      },
      {
+      "name": "t2RoundOver",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "t2SealOk",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "t2Stale",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "t2StaleUnresolved",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
       "name": "t2Standings",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "t2TickSummary",
       "handlers": [
        "class"
       ]
@@ -1463,6 +6327,12 @@
       ]
      },
      {
+      "name": "teamCanon",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
       "name": "teamKey",
       "handlers": [
        "class"
@@ -1470,6 +6340,12 @@
      },
      {
       "name": "teamLookup",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "tennisTick",
       "handlers": [
        "class"
       ]
@@ -1511,6 +6387,30 @@
       ]
      },
      {
+      "name": "tickCommitOk",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "tickLockInfo",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "tickLockRead",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "tickOutage",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
       "name": "toArabic",
       "handlers": [
        "class"
@@ -1518,6 +6418,18 @@
      },
      {
       "name": "topLine",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "totwCaption",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "totwCardUrl",
       "handlers": [
        "class"
       ]
@@ -1535,6 +6447,60 @@
       ]
      },
      {
+      "name": "trustBump",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "trustDec",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "trustGet",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "trustReset",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "truthBlockKeyFm",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "truthBlockKeyPair",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "truthBlockWrite",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "tsdbParseKo",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "uaeFor",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
       "name": "uaeLive",
       "handlers": [
        "class"
@@ -1547,7 +6513,157 @@
       ]
      },
      {
+      "name": "uefaPotwFetch",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "uefaPotwParse",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "ufcTick",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
       "name": "unclaim",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "unclaimAll",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "unclaimIf",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "varCardUrl",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "varInfo",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "verifyAfGoal",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "verifyEspnGoal",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "verifyFeedFt",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "verifyFeedGoal",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "verifyFeedHt",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "verifyFeedKo",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "verifyFeedPen",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "verifyFeedRed",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "verifyFeedVar",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "verifyFtDecide",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "verifyFtStats",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "verifyGoalDecide",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "verifyHtDecide",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "verifyKoDecide",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "verifyPenDecide",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "verifyRedDecide",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "verifyVarDecide",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "wdLabels",
       "handlers": [
        "class"
       ]
@@ -1565,6 +6681,18 @@
       ]
      },
      {
+      "name": "xiDelta",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "xiIndex",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
       "name": "xl",
       "handlers": [
        "class"
@@ -1572,6 +6700,18 @@
      },
      {
       "name": "xurlBig",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "xurlSplit",
+      "handlers": [
+       "class"
+      ]
+     },
+     {
+      "name": "ytParseTeams",
       "handlers": [
        "class"
       ]
@@ -1602,14 +6742,14 @@
    }
   },
   "created_on": "2026-11-09T18:51:43.880106Z",
-  "modified_on": "2026-11-16T13:45:10.007964Z",
+  "modified_on": "2026-12-03T14:48:39.983996Z",
   "usage_model": "",
   "environments": [
    {
     "environment": "production",
     "script_tag": "32a24bfe996842fc87809a07dbed0e92",
     "created_on": "2026-11-09T18:51:43.880106Z",
-    "modified_on": "2026-11-16T13:45:10.007964Z"
+    "modified_on": "2026-12-03T14:48:39.983996Z"
    }
   ]
  },

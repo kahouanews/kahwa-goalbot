@@ -14068,7 +14068,7 @@ async function table2Tick(env, o = {}) {
 // otherwise that slot falls back to yt/lineup/cups. One card per tick (50-subrequest limit).
 const CX_NAMES = { // verified Arabic (beIN/Arabic Wikipedia usage); indexed into the team dictionary so every path uses them
   "Lesotho": "ليسوتو", "Malawi": "مالاوي", "South Sudan": "جنوب السودان", "Somalia": "الصومال", "Gambia": "غامبيا", "Eritrea": "إريتريا",
-  "Sierra Leone": "سيراليون", "Central African Republic": "إفريقيا الوسطى", "Congo": "الكونغو", "Namibia": "ناميبيا", "Burundi": "بوروندي",
+  "Sierra Leone": "سيراليون", "Central African Republic": "إفريقيا الوسطى", "Congo": "الكونغو", "Republic Of Congo": "جمهورية الكونغو", "Namibia": "ناميبيا", "Burundi": "بوروندي",
   "Ethiopia": "إثيوبيا", "Rwanda": "رواندا", "Liberia": "ليبيريا", "Guinea-Bissau": "غينيا بيساو", "North Korea": "كوريا الشمالية",
   "Kyrgyz Republic": "قيرغيزستان", "Kyrgyzstan": "قيرغيزستان", "Singapore": "سنغافورة", "Tajikistan": "طاجيكستان", "Vietnam": "فيتنام",
   "Thailand": "تايلاند", "Indonesia": "إندونيسيا", "Djibouti": "جيبوتي", "Mauritius": "موريشيوس", "Eswatini": "إسواتيني", "Chad": "تشاد",
