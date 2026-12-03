@@ -5248,6 +5248,7 @@ function totwCaption(xi, round) { // null when any XI name/club is unresolvable 
   for (const p of xi) {
     const pn = awPlayerAr(p.name), tn = awClubAr(p.team);
     if (!pn || !tn) return null;
+    if (!by[p.slot]) continue;
     by[p.slot].push(`${pn} (${tn})`);
   }
   const line = (slot) => by[slot].join("، ");
