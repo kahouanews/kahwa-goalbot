@@ -10182,7 +10182,7 @@ async function nbaSummaryTick(env, opts = {}) { // 09:00 CET summary (08:00 UTC 
     let claimedSum = false;
     try { claimedSum = await claimOnce(env, "nba:summary:" + day, 2 * 86400, "1"); } catch { claimedSum = false; }
     if (!claimedSum) { out.push({ day, phase, skip: "dup_summary" }); return; }
-    const capRes = await dayCap(env, false); if (!capRes) { await unclaim(env, "nba:summary:" + day).catch(() => {}); out.push({ day, phase, skip: "cap" }); return; }
+    let capErr = null; const capRes = await dayCap(env, false).catch((e) => { capErr = e; return false; }); if (!capRes) { await unclaim(env, "nba:summary:" + day).catch(() => {}); if (capErr) { try { await guardLog(env, "cap_throw", "nba-summary :: " + capDayKey() + " :: " + String(capErr && capErr.message || capErr).slice(0, 80), [day]); } catch {} } out.push({ day, phase, skip: "cap" }); return; } // 2026-12-03 (Wave 6 G4-03): dayCap THROWS on a store failure (strict capReadN) — the unguarded call escaped nbaSummaryTick and killed the whole tick (kickoffTick g88 F1 / rankingTick H-2 pattern: .catch turns the throw falsy, the claim is released, cap_throw logged)
     for (const g of known) if (g.topDropped) { try { await guardLog(env, "nba_scorer_team_mismatch", `${g.home} vs ${g.away}: dropped scorer ${g.topDropped.map((x) => `${x.name} ${x.pts}`).join(", ")} (athlete team != game team)`, [day]); } catch {} } // 2026-11-26: one line per dropped scorer, post-time only
     const r = await nbaPost(env, caption, "summary", { lg: "NBA", games: known.length, day }, "nba-summary-" + day, false);
     if (!r.posted) { await capUndo(env, capRes && capRes.dayKey); await unclaim(env, "nba:summary:" + day).catch(() => {}); out.push({ day, phase, skip: r.via || "publish_fail", caption }); return; }
@@ -10231,8 +10231,8 @@ function srcHbParse365(json) { // pure, never throws. 365Scores games[] shape (f
       if (!g || typeof g !== "object") continue;
       const home = g.homeCompetitor || {}, away = g.awayCompetitor || {};
       if (!home.name || !away.name) continue;
-      const sg = g.statusGroup; // 1 scheduled, 2 live, 3 halftime, 4 finished
-      const st = sg === 4 ? "post" : (sg === 2 || sg === 3) ? "in" : "pre";
+      const sg = g.statusGroup; // 2026-12-03 (Wave 6 G4-05): 2 scheduled, 3 live, 4 ended — the old comment (1 scheduled, 2 live, 3 halftime) was wrong: live data 3 Dec 13:13 UTC shows every sg-2 game with statusText "لم تبدأ" (not started) and a future startTime (29 of 35 games). Same enum as srcFbSt365 and the NBA leg.
+      const st = sg === 4 ? "post" : sg === 3 ? "in" : "pre";
       out.push({
         id: "s365:" + g.id,
         home: String(home.name), away: String(away.name),
@@ -10448,7 +10448,7 @@ async function nbaGameTick(env, opts = {}) { // per-game FT trigger (Cup knockou
       let claimed = false;
       try { claimed = await claimOnce(env, "nba:ft:" + g.id, 5 * 86400, "1"); } catch { claimed = false; }
       if (!claimed) { out.push({ ...base, skip: "dup" }); continue; }
-      const capRes = await dayCap(env, false); if (!capRes) { await unclaim(env, "nba:ft:" + g.id).catch(() => {}); out.push({ ...base, skip: "cap" }); continue; }
+      let capErr = null; const capRes = await dayCap(env, false).catch((e) => { capErr = e; return false; }); if (!capRes) { await unclaim(env, "nba:ft:" + g.id).catch(() => {}); if (capErr) { try { await guardLog(env, "cap_throw", "nba-game :: " + capDayKey() + " :: " + String(capErr && capErr.message || capErr).slice(0, 80), [d]); } catch {} } out.push({ ...base, skip: "cap" }); continue; } // 2026-12-03 (Wave 6 G4-03): same dayCap-throw guard as nbaSummaryTick above (kickoffTick g88 F1 / rankingTick H-2 pattern)
       if (g.topDropped) { try { await guardLog(env, "nba_scorer_team_mismatch", `${g.home} vs ${g.away}: dropped scorer ${g.topDropped.map((x) => `${x.name} ${x.pts}`).join(", ")} (athlete team != game team)`, [d]); } catch {} } // 2026-11-26: post-time only
       const r = await nbaPost(env, caption, "match", { lg: NBA_PHASE_AR[phase] || "NBA", home: g.home, away: g.away, hs: g.hs, as: g.as }, g.id, false);
       if (!r.posted) { await capUndo(env, capRes && capRes.dayKey); await unclaim(env, "nba:ft:" + g.id).catch(() => {}); out.push({ ...base, skip: r.via || "publish_fail", caption }); continue; }
@@ -10850,7 +10850,7 @@ async function manualFtTick(env, dry = false, token = null) { // 2026-11-29 (Aux
         if (tM && (tM.state === "suspended" || tM.state === "abandoned")) { out.push({ key: e.key, kind, skip: "truth_" + tM.state }); try { await guardLog(env, "truth_" + tM.state, `${e.home} vs ${e.away} — ${lgEn} :: manual ${kind} held, fixture ${tM.state}`, ["manual", "fm" + (tM.fmId || "?")]); } catch {} continue; } // (chunk04 P0-1) suspended/abandoned HOLD — no block, re-check next tick
         if (tM && tM.state === "live" && kind === "ft") { out.push({ key: e.key, kind, skip: "truth_not_finished_yet" }); continue; }
         if (tM && tM.state === "postponed-late" && kind === "ft") { out.push({ key: e.key, kind, skip: "truth_not_finished_yet" }); continue; } // inferred postponed: the fixture is not proven finished — hold the FT like a live one. A manual KO/goal proceeds (the human is the verifier, same as absent/unknown).
-        if (tM && tM.state === "not-started") { out.push({ key: e.key, kind, skip: "truth_not_started" }); continue; }
+        if (tM && tM.state === "not-started" && kind === "ft") { out.push({ key: e.key, kind, skip: "truth_not_started" }); continue; } // 2026-12-03 (Wave 6 G4-02): FT-only, per the STEP 7 comment above — a live/not-started fixture is HELD for an FT but proceeds for a KO/goal (the human is the verifier); the old unguarded line held KO/goal entries of a not-yet-started fixture too. Same shape as the live / postponed-late lines above.
         if (tM && tM.state === "finished" && kind === "ko") { out.push({ key: e.key, kind, skip: "truth_finished" }); continue; }
       }
       const ar = toArabic(raw, "manual", opts);
@@ -11489,7 +11489,7 @@ if (truth.state === "postponed-late" || truth.state === "unknown" || (truth.stat
               }
               if (swept >= 3 && si < sev.length) { // P2-17: the cap dropped the rest — name the overflow instead of losing it silently
                 let overflow = 0;
-                for (let sj = si; sj < sev.length; sj++) { const og = sev[sj]; if (!((og.player && og.player.name) || "")) continue; try { if (!(await env.STATE.get(mcGoalKey(rec.fmId, og, home, away, sj)))) overflow++; } catch {} }
+                for (let sj = si; sj < sev.length; sj++) { const og = sev[sj]; if (!((og.player && og.player.name) || "")) continue; const mk = await claimHeld(env, mcGoalKey(rec.fmId, og, home, away, sj)); if (!mk.held) overflow++; } // 2026-12-03 (Wave 6 G4-07): claimHeld, not a blind STATE.get — a D1-primary marker has no KV row, so the raw read over-counted already-posted goals as "more skipped"; unknown counts as not-held (same as the sweep loop above, which lets mcPublish decide)
                 if (overflow > 0) { try { await guardLog(env, "sweep_cap", `${home} vs ${away} — missed-goal sweep capped at 3, ${overflow} more goal(s) skipped`, ["mustcover", "fm" + rec.fmId]); } catch {} out.push({ fmId: rec.fmId, home, away, kind: "goal", skip: "sweep_cap", dropped: overflow }); }
               }
             } catch (e) { try { await guardLog(env, "sweep_throw", `${home} vs ${away} — missed-goal sweep aborted`, ["mustcover", "fm" + rec.fmId, String(e && e.message || e).slice(0, 80)]); } catch {} } // F-WAVE chunk05 P1-10: a sweep abort is guard-logged, never silent
@@ -11514,7 +11514,7 @@ if (truth.state === "postponed-late" || truth.state === "unknown" || (truth.stat
               }
               if (sweptR >= 2 && ri < sevR.length) { // P2-17: the cap dropped the rest — name the overflow instead of losing it silently
                 let overflowR = 0;
-                for (let rj = ri; rj < sevR.length; rj++) { const orr = sevR[rj]; if (!((orr.player && orr.player.name) || "")) continue; try { if (!(await env.STATE.get(mcRedKey(rec.fmId, orr, home, away, rj)))) overflowR++; } catch {} }
+                for (let rj = ri; rj < sevR.length; rj++) { const orr = sevR[rj]; if (!((orr.player && orr.player.name) || "")) continue; const mkR = await claimHeld(env, mcRedKey(rec.fmId, orr, home, away, rj)); if (!mkR.held) overflowR++; } // 2026-12-03 (Wave 6 G4-07): claimHeld, not a blind STATE.get — same D1-primary over-count as the goal overflow above; unknown counts as not-held
                 if (overflowR > 0) { try { await guardLog(env, "sweep_cap", `${home} vs ${away} — missed-red sweep capped at 2, ${overflowR} more red(s) skipped`, ["mustcover", "fm" + rec.fmId]); } catch {} out.push({ fmId: rec.fmId, home, away, kind: "red", skip: "sweep_cap", dropped: overflowR }); }
               }
             } catch (e) { try { await guardLog(env, "sweep_throw", `${home} vs ${away} — missed-red sweep aborted`, ["mustcover", "fm" + rec.fmId, String(e && e.message || e).slice(0, 80)]); } catch {} } // F-WAVE chunk05 P1-10: a sweep abort is guard-logged, never silent
@@ -12108,7 +12108,7 @@ function cupSide(n, h, a) {
   const hh = hit(h), aa = hit(a); return hh && !aa ? "h" : aa && !hh ? "a" : null;
 }
 async function cupDay(env, lg, day) {
-  const key = `cup:${lg}:${day}`; const c = await env.STATE.get(key, "json"); if (c) return c;
+  const key = `cup:${lg}:${day}`; let c = null; try { c = await env.STATE.get(key, "json"); } catch {} if (c) return c; // 2026-12-03 (Wave 6 G4-04): a throwing cache read must not abort the run — fail open and fetch fresh (it is a cache, not a seal)
   let ev = [];
   try {
     const j = await (await fetch(`https://site.api.espn.com/apis/site/v2/sports/soccer/${lg}/scoreboard?dates=${day}`, EH)).json();
@@ -12138,7 +12138,7 @@ async function cupDay(env, lg, day) {
   if (!ev.length) { const fb = await fotmobCupDay(env, lg, day); if (fb) ev = fb; else ev.fmDead = true; } // ESPN dead/empty -> FotMob (2026-11-16); both dead -> [] + fmDead flag, never null (4 callers iterate it)
   // F-WAVE chunk05 P2-18: the long TTL needs a NON-EMPTY, fully-decided, leg-known day — the old branch gave an empty (briefly unreadable) day 24h, hiding the cup for a full day. legUnknown is captured into a local before JSON.stringify (it rides on the array object in-tick and is dropped by the round-trip, so no reader may rely on it from cache).
   const legUnknown = !!ev.legUnknown;
-  if (!ev.fmDead) await env.STATE.put(key, JSON.stringify(ev), { expirationTtl: (ev.length && !ev.some((e) => e.st !== "post") && !legUnknown) ? 86400 : 600 });
+  if (!ev.fmDead) { try { await env.STATE.put(key, JSON.stringify(ev), { expirationTtl: (ev.length && !ev.some((e) => e.st !== "post") && !legUnknown) ? 86400 : 600 }); } catch {} } // 2026-12-03 (Wave 6 G4-04): a failing cache write must not abort the run — the day is re-fetched next time (cache only, never a seal)
   return ev;
 }
 async function nextMatch(env, lg, tid, after) {
@@ -12165,11 +12165,11 @@ async function cupRun__0(env, dry = false, only = null) {
       const qk = "q:" + e.id, qk2 = "q2:" + C.k + "|" + cupNorm(e.home) + "|" + cupNorm(e.away) + "|" + day; // source-agnostic dedupe: the same tie must not post twice if the source flips ESPN<->FotMob
       if (!C.all && !(popular(W) || popular(L))) continue;
       if (C.slugRe && !C.slugRe.test(e.slug || "")) continue;
-      if (isBanned(`${e.home} ${e.away}`, uaeNt)) { if (!dry) { await env.STATE.put(qk, "rule", { expirationTtl: 2592000 }); await env.STATE.put(qk2, "rule", { expirationTtl: 2592000 }); } continue; } // never anything with UAE/Israel
+      if (isBanned(`${e.home} ${e.away}`, uaeNt)) { if (!dry) { try { await env.STATE.put(qk, "rule", { expirationTtl: 2592000 }); await env.STATE.put(qk2, "rule", { expirationTtl: 2592000 }); } catch (er) { try { await guardLog(env, "cup_seal_fail", qk + " rule :: " + String(er && er.message || er).slice(0, 80), [C.k]); } catch {} } } continue; } // never anything with UAE/Israel
       if (posted) break; // one post per run (50-subrequest limit; the next run takes the next tie)
-      if (!dry && ((await env.STATE.get(qk)) || (await env.STATE.get(qk2)))) continue;
-      if (!dry && now - Date.parse(e.date) > 4.5 * 3600000) { await env.STATE.put(qk, "old", { expirationTtl: 2592000 }); await env.STATE.put(qk2, "old", { expirationTtl: 2592000 }); continue; } // user rule 2026-10-26: never post stale results (kickoff must be < 4.5h ago)
-      if (/third-place|3rd-place/.test(e.slug || "")) { if (!dry) { await env.STATE.put(qk, "3rd", { expirationTtl: 2592000 }); await env.STATE.put(qk2, "3rd", { expirationTtl: 2592000 }); } continue; } // a 3rd-place winner did not "qualify"
+      if (!dry) { let sealed = false; try { sealed = !!((await env.STATE.get(qk)) || (await env.STATE.get(qk2))); } catch { sealed = true; } if (sealed) continue; } // 2026-12-03 (Wave 6 G4-04): an unreadable dedupe read fails CLOSED (skip the tie, retry next run) — posting blind would risk a duplicate
+      if (!dry && now - Date.parse(e.date) > 4.5 * 3600000) { try { await env.STATE.put(qk, "old", { expirationTtl: 2592000 }); await env.STATE.put(qk2, "old", { expirationTtl: 2592000 }); } catch (er) { try { await guardLog(env, "cup_seal_fail", qk + " old :: " + String(er && er.message || er).slice(0, 80), [C.k]); } catch {} } continue; } // user rule 2026-10-26: never post stale results (kickoff must be < 4.5h ago)
+      if (/third-place|3rd-place/.test(e.slug || "")) { if (!dry) { try { await env.STATE.put(qk, "3rd", { expirationTtl: 2592000 }); await env.STATE.put(qk2, "3rd", { expirationTtl: 2592000 }); } catch (er) { try { await guardLog(env, "cup_seal_fail", qk + " 3rd :: " + String(er && er.message || er).slice(0, 80), [C.k]); } catch {} } } continue; } // a 3rd-place winner did not "qualify"
       const rAr = (C.rmap && C.rmap[e.slug]) || roundAr(e.slug), fin = rAr === "النهائي", rnd = rAr ? ` (${rAr})` : "";
       let nx = fin || String(wid).startsWith("fm") ? null : await nextMatch(env, C.k, wid, e.date); // FotMob ids have no ESPN schedule (and could collide with another team's ESPN id)
       if (nx && nx.opp && isBanned(nx.opp, uaeNt)) nx = { banned: 1 }; // next opponent banned: no next-match line (never mention it)
@@ -12184,12 +12184,13 @@ async function cupRun__0(env, dry = false, only = null) {
       const job = { C: { k: C.k, ar: C.ar, logo: C.logo || CX_LOGO[C.k] || "cup", nx: C.nx || "" }, e, W, L, wid, rAr, fin, rnd, howC, nx, msg, t: Date.now(), qk, qk2 };
       if (dry || env.CUPS_X === "false") await cxCupJob(env, job, dry, out); // previews (and CUPS_X=false) render inline; the seal is written inside cxCupJob only after a confirmed publish
       else { // live: queue the card; the cups slot (fresh invocation, own 50-subrequest budget) renders and publishes it within 15 min
-        const Q = JSON.parse((await env.STATE.get("cxq")) || "[]"); Q.push(job);
+        let Q = []; try { Q = JSON.parse((await env.STATE.get("cxq")) || "[]"); if (!Array.isArray(Q)) throw new Error("cxq not an array"); } catch (er) { Q = []; try { await guardLog(env, "cup_queue_corrupt", "cxq unreadable, starting empty :: " + String(er && er.message || er).slice(0, 80), [C.k]); } catch {} } // 2026-12-03 (Wave 6 G4-04): a corrupt queue (or a throwing read) must not abort the run mid-loop — start empty and log the loss (the queued jobs in the corrupt row are gone, same loudness as cup_queue_overflow below)
+        Q.push(job);
         if (Q.length > 20) { try { const dropped = Q.slice(0, Q.length - 20); await guardLog(env, "cup_queue_overflow", "cxq cap 20 dropped " + dropped.length + " oldest job(s): " + dropped.map((j) => ((j && j.C && j.C.k) || "?") + ":" + ((j && j.e && j.e.id) || "?")).join(", "), []); } catch {} } // 2026-11-27 (P1-21): the slice(-20) cap used to drop queued jobs silently
-        await env.STATE.put("cxq", JSON.stringify(Q.slice(-20)), { expirationTtl: 86400 });
+        try { await env.STATE.put("cxq", JSON.stringify(Q.slice(-20)), { expirationTtl: 86400 }); } catch (er) { try { await guardLog(env, "cup_seal_fail", "cxq put :: " + String(er && er.message || er).slice(0, 80), [C.k]); } catch {} } // 2026-12-03 (Wave 6 G4-04): a failing queue write must not abort the run — the job is lost for this run (logged), the tie retries next run
         out.push({ kind: "queued", lg: C.k, id: e.id });
         // 2026-11-27 (P1-21): queue time writes "queued" (24h, same TTL as the cxq row) — NOT the 30-day seal. It only stops the next cupRun tick re-queueing the same tie while its job is pending; cxCupJob overwrites it with "1" (30d) after a confirmed publish.
-        await env.STATE.put(qk, "queued", { expirationTtl: 86400 }); await env.STATE.put(qk2, "queued", { expirationTtl: 86400 });
+        try { await env.STATE.put(qk, "queued", { expirationTtl: 86400 }); await env.STATE.put(qk2, "queued", { expirationTtl: 86400 }); } catch (er) { try { await guardLog(env, "cup_seal_fail", qk + " queued :: " + String(er && er.message || er).slice(0, 80), [C.k]); } catch {} } // 2026-12-03 (Wave 6 G4-04): same guard as the rule/old/3rd seals above
       }
       posted = true;
     }
@@ -12266,7 +12267,7 @@ async function bracketRun__0(env, dry = false, only = null, y0f = null) {
     const rounds = [["r16", R.r16], ["qf", R.qf], ["sf", R.sf], ["f", [R.f]]].filter(([, l]) => done(l)).map(([k]) => k);
     if (!rounds.length) continue;
     const sig = rounds.join(","), sk = `br:${C.k}:${y0}`;
-    if (!dry && (await env.STATE.get(sk)) === sig) continue; // already posted after this round
+    if (!dry) { let sealed = false; try { sealed = (await env.STATE.get(sk)) === sig; } catch { sealed = true; } if (sealed) continue; } // already posted after this round — 2026-12-03 (Wave 6 G4-04): an unreadable seal read fails CLOSED (skip, retry next run) instead of aborting the whole bracket run
     const put = [];
     const place = (round, list, per) => list.forEach((m, i) => { const sd = i < per ? "R" : "L", k = i % per;
       m.forEach((x, ab) => x.t && put.push({ key: round === "sf" ? `sf_${sd}${ab ? "b" : "a"}` : `${round}_${sd}${k}${ab ? "b" : "a"}`, w: BR_W[round], x })); });
@@ -12293,7 +12294,7 @@ async function bracketRun__0(env, dry = false, only = null, y0f = null) {
     const msg = await resolveCheap(`${head}\n\n${txt}\n\n#[[${C.ar}]] ${TAIL}`, env);
     let bimg = ""; try { bimg = await xurlBig(n >= 15 ? "bracket" : "bracket8", IL, undefined, undefined, env); } catch (e) { try { await guardLog(env, "xurl_chain_fail", msg, [C.k, String(e && e.message || e).slice(0, 80)]); } catch {} } // F-WAVE chunk05 P2-17: a failed chain posts text-only
     await cxPublish(env, "bracket", msg, bimg, dry ? "" : "@card", dry, out, { lg: C.k }); // 9:16 made only if the story plan accepts it
-    if (!dry) await env.STATE.put(sk, sig, { expirationTtl: 31536000 });
+    if (!dry) { try { await env.STATE.put(sk, sig, { expirationTtl: 31536000 }); } catch (er) { try { await guardLog(env, "br_seal_fail", sk + " :: " + String(er && er.message || er).slice(0, 80), [C.k]); } catch {} } } // 2026-12-03 (Wave 6 G4-04): the seal write lands AFTER the post went out — a throw must not abort the run, and it must be logged LOUD: without the seal the next run re-posts the same bracket (the pub: 1h claim only covers re-posts within an hour)
   }
   return out;
 }
@@ -12302,7 +12303,7 @@ async function fixturesRun(env, dry = false) {
   dry = !!dry || env.ENABLED !== "true"; // B1-Q1 (2026-11-30): ENABLED is the master stop — while stopped this run is dry, so the fx: day key is not sealed for a card that never went out (delivery is already blocked by the send2 gate; this stops the state writes).
   const out = [], now = new Date(), day = ymd(now), fk = "fx:" + day;
   if (!dry && env.FIXTURES_CARD !== "true") { try { out.push({ fpDaily: await fpDaily(env) }); } catch {} return out; } // audit 2026-10-28: big-match day (story cap 15) + feed-plan mega windows still need the 07:00 fixture fetch // user 2026-10-26/27: no fixtures photo card (replaced by the fixtures reel)
-  if (!dry && (await env.STATE.get(fk))) return out;
+  if (!dry) { let sealed = false; try { sealed = !!(await env.STATE.get(fk)); } catch { sealed = true; } if (sealed) return out; } // 2026-12-03 (Wave 6 G4-04): an unreadable seal read fails CLOSED (skip the day, retry next run) instead of aborting the run
   const blocks = [], all = []; let total = 0;
   for (const L of ESPN_LG) {
     let ev = (await espnEvents(env, L.k, day, 1800)).filter((e) => ymd(new Date(e.date)) === day && e.home && e.away);
@@ -12326,7 +12327,7 @@ async function fixturesRun(env, dry = false) {
   if (!dry && all.some((e) => isTopMatch(e.home, e.away))) await spBig(env); // big-match day -> 15 stories
   let fixturesImg = ""; try { fixturesImg = await xurlBig("fixtures", IL, undefined, undefined, env); } catch (e) { try { await guardLog(env, "xurl_chain_fail", msg, ["fixtures", String(e && e.message || e).slice(0, 80)]); } catch {} } // F-WAVE chunk05 P2-17: a failed chain posts text-only
   await send2(env, "fixtures", msg, dry, out, fixturesImg);
-  if (!dry) await env.STATE.put(fk, "1", { expirationTtl: 172800 });
+  if (!dry) { try { await env.STATE.put(fk, "1", { expirationTtl: 172800 }); } catch (er) { try { await guardLog(env, "fx_seal_fail", fk + " :: " + String(er && er.message || er).slice(0, 80), ["fixtures"]); } catch {} } } // 2026-12-03 (Wave 6 G4-04): the seal write lands AFTER send2 — a throw must not abort the run, and it must be logged LOUD: without the seal the next run re-posts the same fixtures card
   return out;
 }
 
@@ -12587,7 +12588,7 @@ function lineupSkipOf(luRes, luFailWhy) {
   return { skip: !why ? "cap" : why === "refused" ? "refused:" + (luRes.refusedKind || "unknown") : "send2:" + why, luFailWhy: luFailWhy || "" };
 }
 async function lineupRun(env, dry = false) { // 2026-11-27 (P2-6): serialize vs the next :15 slot (same pattern as t2lock/stlock/cxlock — plain STATE key, TTL expiry as the backstop, delete in finally). TTL 600s covers a slow run (17 leagues x summary + FotMob fetches) and stays well under the 15-min slot. Dry runs never lock. A lock-hit is guard-logged (the slot's logTickSkips needs home/away, so a bare "locked" entry would stay silent).
-  if (!dry) { if (await env.STATE.get("lulock")) { try { await guardLog(env, "lineup_locked", "lineup run skipped — previous run still holding lulock", []); } catch {} return [{ kind: "lineup_skip", skip: "locked" }]; } await env.STATE.put("lulock", "1", { expirationTtl: 600 }); }
+  if (!dry) { let locked = false; try { locked = !!(await env.STATE.get("lulock")); } catch { locked = true; } if (locked) { try { await guardLog(env, "lineup_locked", "lineup run skipped — previous run still holding lulock", []); } catch {} return [{ kind: "lineup_skip", skip: "locked" }]; } try { await env.STATE.put("lulock", "1", { expirationTtl: 600 }); } catch { return [{ kind: "lineup_skip", skip: "locked" }]; } } // 2026-12-03 (Wave 6 G4-04): an unreadable lock read fails CLOSED (skip — do not run unlocked against a possibly-live previous run); a failing lock write also skips instead of aborting the run or running without the lock
   try { return await lineupRun__0(env, dry); } finally { if (!dry) await env.STATE.delete("lulock").catch(() => null); }
 }
 async function lineupRun__0(env, dry = false) {
@@ -12602,7 +12603,7 @@ async function lineupRun__0(env, dry = false) {
       let luGate = koGatePass({ home: e.home || "", away: e.away || "", lgName: luLg, stage: e.stage || "" }, luLg);
       if (luGate === "argentina") { try { const evW = { home: e.home || "", away: e.away || "", lgName: luLg, stage: e.stage || "" }; if (await koArgPlayoff(env, evW)) luGate = koGatePass({ ...evW, isPlayoff: true }, luLg); } catch {} }
       if (luGate) { out.push({ kind: "lineup_skip", home: e.home, away: e.away, lg: luLg, fmId: e.id, skip: "gated" }); continue; } // 2026-11-26 (lineup radical fix): was a silent continue — a gated tie left no trace
-      if (!dry && (await env.STATE.get("lu:" + e.id))) { out.push({ kind: "lineup_skip", home: e.home, away: e.away, lg: luLg, fmId: e.id, skip: "dup" }); continue; } // P2-16: the already-posted dup guard was silent — label it a dup, not a miss
+      if (!dry) { let dup = false; try { dup = !!(await env.STATE.get("lu:" + e.id)); } catch { dup = true; } if (dup) { out.push({ kind: "lineup_skip", home: e.home, away: e.away, lg: luLg, fmId: e.id, skip: "dup" }); continue; } } // P2-16: the already-posted dup guard was silent — label it a dup, not a miss — 2026-12-03 (Wave 6 G4-04): an unreadable dup read fails CLOSED (skip this lineup, retry next run) instead of aborting the whole run
       // P1-11 (2026-11-27): the FotMob XI path, shared by the src leagues and by any fm-sourced event whose ESPN id cannot be resolved. fmLineupsFrom accepts ONLY lineupType "standard" (the cross-check the ESPN path needs is built into it), and fmLineupsByTeams resolves by teams+date when the fm id is absent (alg/tsdb events carry a "t…" id, never an fm id).
       const fmId0 = String(e.id).startsWith("fm") ? String(e.id).slice(2) : "";
       const fmXi = async () => {
@@ -12746,7 +12747,7 @@ async function lineupRun__0(env, dry = false) {
       let luRes = null; try { luRes = luHold ? null : await send2(env, "lineup", msg, dry, out, luImage); } finally { CAP_EXEMPT = false; CAP_TIER = ""; } // 2026-11-27 (N-P0-4): judge by send2's delivery outcome, never by out.length growth — out is a diagnostic log; a "budget" (or Make/provider) failure must not seal lu: or promise coverage — 2026-12-01 (wg45-F02 port, goalbot-only same-class site): try/finally so a send2/dayCap throw still resets CAP_EXEMPT + CAP_TIER
       // 2026-11-27 (P2-27, goalbot deep audit): the luk: write is DELETED — it wrote a marker no reader ever consumed (no luKey read anywhere; grep: only this write, the def, and the export), and its comment ("-> its kickoff card is skipped") described a skip that never existed. The KO card posting after a lineup is the observed live behaviour (owner order 2026-11-14: "kickoff posts EVEN when the lineup card is already out"), and no Momo decision to skip the KO card after a lineup exists in the audit record — wiring a skip would newly SUPPRESS posts. luKey itself stays (key-builder + export; removing it churns the export list and the KVB_CRIT regex).
       if (!dry && topLu && send2Ok(luRes) && env.ENABLED2 === "true" && luImage) { try { await postStory(env, { kind: "lineup", big: true, until: Date.parse(e.date) + 10 * 60000 }, msg.split("\n")[0], (out[out.length - 1] || {}).image || luImage); } catch {} } // N-P1-8: pre-existing fix made mandatory — out[out.length-1].image assumed the last out entry is send2's, but the lineup_fm_pass entry now lands in out BEFORE send2, so a send2 that pushes nothing would read our own diagnostic entry and pass undefined
-      if (!dry && send2Ok(luRes)) await env.STATE.put("lu:" + e.id, "1", { expirationTtl: 172800 }); // 2026-11-16: only mark done when the post actually went out — a failed send2 must not block the retry (Greece-Serbia + Switzerland-Scotland lineups)
+      if (!dry && send2Ok(luRes)) { try { await env.STATE.put("lu:" + e.id, "1", { expirationTtl: 172800 }); } catch (er) { try { await guardLog(env, "lu_seal_fail", "lu:" + e.id + " :: " + String(er && er.message || er).slice(0, 80), ["lineup"]); } catch {} } } // 2026-11-16: only mark done when the post actually went out — a failed send2 must not block the retry (Greece-Serbia + Switzerland-Scotland lineups) — 2026-12-03 (Wave 6 G4-04): the seal write lands AFTER the post went out — a throw must not abort the run, and it must be logged LOUD: without the seal the next run re-posts the same lineup
       if (!dry && send2Ok(luRes)) { try { await env.STATE.delete("luh:" + e.id); } catch {} } // N-P1-8 C2: the fixture posted — its loss-ledger entry is gone, so the daily sweep counts only fixtures held to death
       if (!dry) { let fmIdMc = fmId0; if (!fmIdMc && L.src) { try { const f = await fmFindMatch(env, { home: e.home, away: e.away }, L.k); if (f) fmIdMc = String(f); } catch {} } await mcWrite(env, { day, espnId: String(eid), fmId: fmIdMc, home: e.home, away: e.away, lg: L.k, lgAr: L.ar, ko: e.date, luPosted: !!send2Ok(luRes), luFailWhy: luFailWhy || "" }); await crestWarm(env, e.home, e.away).catch(() => null); } // 2026-11-28 (cards radical fix #9, assetWarm): warm both crests into KV now (quiet lineup tick) so the busy KO tick reads them with zero fetches. 2026-11-28 (Yanga–MCA follow-up, Opus Fix 4): coverage must NOT depend on delivery — the lineup was BUILT (gate, XI, unavailable, truth all passed), so the mcday record is seeded even when send2 drops the post (cap/guard); luPosted records whether it actually went out. mustCoverTick + the mcGet rescue stay alive; only lineupKoWatch's alert wording consults luPosted. (Was: gated on send2Ok — a blocked Yanga–MCA lineup left no record, so mustCoverTick never covered the match and the watchdog found nothing to alert on.)
       if (!dry && luHold) out.push({ kind: "lineup_skip", home: e.home, away: e.away, lg: luLg, fmId: e.id, skip: "card_retry", luFailWhy }); // 2026-11-28 (#7): transient card failure — held for the next tick's card retry, NOT text-only, NOT sealed; mcWrite above already recorded luPosted false + luFailWhy, so the retry is tracked
