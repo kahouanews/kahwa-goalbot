@@ -14,14 +14,16 @@ let pass = 0, fail = 0;
 const ok = (name, cond, extra = "") => { if (cond) { pass++; console.log("PASS —", name); } else { fail++; console.log("FAIL —", name, extra); } };
 
 // ---------- inline payloads shaped from the verify fixtures ----------
-// EHF 542 shape: statusGroup 4 = Final, 2 = live, 1 = scheduled; gameTime = minutes.
+// EHF 542 shape: statusGroup 4 = Final, 3 = live, 2 = scheduled, 1 = scheduled; gameTime = minutes.
+// 2026-12-03 (Wave 6 G4-05): the old "2 = live" was wrong — live data 3 Dec 13:13 UTC shows every sg-2 game
+// with statusText "لم تبدأ" (not started) and a future startTime; the live game below is sg 3.
 const S365_EHF = {
   lastUpdateId: 5841568316, ttl: 300,
   competitions: [{ id: 542, name: "Champions League" }],
   games: [
     { id: 4896669, sportId: 5, competitionId: 542, startTime: "2026-11-25T17:45:00+00:00", statusGroup: 4, statusText: "Final", gameTime: 60.0,
       homeCompetitor: { id: 17880, name: "Dinamo Bucuresti", score: 25.0 }, awayCompetitor: { id: 8090, name: "Kielce", score: 32.0 } },
-    { id: 4896670, sportId: 5, competitionId: 542, startTime: "2026-11-25T19:45:00+00:00", statusGroup: 2, statusText: "Live", gameTime: 37.0,
+    { id: 4896670, sportId: 5, competitionId: 542, startTime: "2026-11-25T19:45:00+00:00", statusGroup: 3, statusText: "Live", gameTime: 37.0,
       homeCompetitor: { id: 8063, name: "SC Magdeburg", score: 19.0 }, awayCompetitor: { id: 17697, name: "Sporting Cp", score: 17.0 } },
     { id: 4896674, sportId: 5, competitionId: 542, startTime: "2026-11-26T17:45:00+00:00", statusGroup: 1, statusText: "Not Started", gameTime: 0.0,
       homeCompetitor: { id: 8125, name: "Veszprem" }, awayCompetitor: { id: 8148, name: "AaB Handbold" } },
