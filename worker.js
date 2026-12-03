@@ -4524,6 +4524,7 @@ function fifaDateStr(d) { // {day, month, year} -> {iso:"2026-10-07", ar:"7 أك
 }
 const FIFA_RANK_PAGE = "https://inside.fifa.com/fifa-rankings/world-ranking/men";
 const FIFA_RANK_SCHED_API = "https://api.fifa.com/api/v3/fifarankings/rankings/rankingsbyschedule";
+const FIFA_TIMEOUT_MS = 15000; // 2026-12-03 (Wave 6 G2-P2-3): the FIFA ranking page took 11.2 s live — all three FIFA fetches carry a 15 s timeout (the schedule-API fetch also carries WUA headers, which it previously lacked entirely).
 function fifaIsoDate(iso) { // "2026-10-07T10:10:08.375Z" -> {iso:"2026-10-07", ar:"7 أكتوبر 2026"}
   const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(iso || "");
   if (!m) return null;
@@ -4532,13 +4533,13 @@ function fifaIsoDate(iso) { // "2026-10-07T10:10:08.375Z" -> {iso:"2026-10-07", 
 }
 async function fifaRankingFetchFifa(env) { // FIFA-first; null on ANY failure (caller falls back to Wikipedia)
   try {
-    const html = await (await fetch(FIFA_RANK_PAGE, WUA)).text();
+    const html = await (await fetch(FIFA_RANK_PAGE, { ...WUA, signal: AbortSignal.timeout(FIFA_TIMEOUT_MS) })).text();
     let bid = null;
     const ndm = html.match(/<script id="__NEXT_DATA__" type="application\/json">([\s\S]*?)<\/script>/);
     if (ndm) { try { bid = JSON.parse(ndm[1]).buildId || null; } catch {} }
     if (!bid) { const lm = html.replace(/\\\//g, "/").match(/\/_next\/data\/([^\/]+)\/fifa-rankings\/world-ranking\/men\.json/); bid = lm ? lm[1] : null; }
     if (!bid) return null;
-    const nd = await (await fetch(`https://inside.fifa.com/_next/data/${bid}/fifa-rankings/world-ranking/men.json`, WUA)).json();
+    const nd = await (await fetch(`https://inside.fifa.com/_next/data/${bid}/fifa-rankings/world-ranking/men.json`, { ...WUA, signal: AbortSignal.timeout(FIFA_TIMEOUT_MS) })).json();
     const rk = nd?.pageProps?.pageData?.ranking;
     if (!rk?.lastUpdateDate) return null;
     const updated = fifaIsoDate(rk.lastUpdateDate);
@@ -4547,7 +4548,7 @@ async function fifaRankingFetchFifa(env) { // FIFA-first; null on ANY failure (c
     let sid = null;
     outer: for (const y of (rk.dates || [])) for (const d of (y.dates || [])) if (d.iso === rk.lastUpdateDate) { sid = d.id; break outer; }
     if (!sid) return null;
-    const r = await fetch(`${FIFA_RANK_SCHED_API}?rankingScheduleId=${sid}&language=all`);
+    const r = await fetch(`${FIFA_RANK_SCHED_API}?rankingScheduleId=${sid}&language=all`, { ...WUA, signal: AbortSignal.timeout(FIFA_TIMEOUT_MS) });
     if (!r.ok) return null;
     const j = await r.json();
     const rows = (j?.Results || []).map((x) => {
@@ -4562,7 +4563,7 @@ async function fifaRankingFetchFifa(env) { // FIFA-first; null on ANY failure (c
 }
 async function fifaRankingFetchWiki(env) { // -> {updated, next, rows:[{team,rank,move,pts}], alg} | {err} (fallback leg)
   try {
-    const r = await fetch(FIFA_RANK_WIKI_API, WUA);
+    const r = await fetch(FIFA_RANK_WIKI_API, { ...WUA, signal: AbortSignal.timeout(FIFA_TIMEOUT_MS) });
     if (!r.ok) return { err: "wiki http " + r.status };
     const j = await r.json();
     const content = j?.query?.pages?.[0]?.revisions?.[0]?.slots?.main?.content;
@@ -4652,7 +4653,8 @@ function rankingCaption(d) { // dynamic caption from the parsed data (works for 
   return lines.filter((l) => !isBanned(l)).join("\n");
 }
 async function rankingSeed(env, force = false) { // one-time deploy step: mark the current official release as already-handled, so the first cron run does not re-post it (the module still holds 7 Oct until FIFA publishes 18 Nov)
-  const last = JSON.parse((await env.STATE.get("ranking:last")) || "null"); if (last && !force) return { ok: false, err: "already-seeded", seeded: last.updated, kind: last.kind || null };
+  let last = null; try { last = JSON.parse((await env.STATE.get("ranking:last")) || "null"); } catch { last = null; } // 2026-12-03 (Wave 6 G2-P2-4): a corrupt ranking:last reads as null, never throws — same guarded shape as rankingTick's lastSeal re-read below
+  if (last && !force) return { ok: false, err: "already-seeded", seeded: last.updated, kind: last.kind || null };
   const d = await fifaRankingFetch(env);
   if (d.err) return { ok: false, err: d.err };
   await env.STATE.put("ranking:last", JSON.stringify({ updated: d.updated.iso, kind: "seeded", postedAt: new Date().toISOString(), top1: d.rows[0] ? d.rows[0].team : "", via: "seed", src: d.via }), { expirationTtl: 365 * 86400 });
@@ -4756,6 +4758,14 @@ function srcF1ParseJolpicaStandings(json) { // Ergast driver standings -> [{pos,
     return out;
   } catch { return []; }
 }
+function srcF1FmtRace(sec) { // total race time (float seconds) -> "H:MM:SS.mmm", e.g. 5038.209 -> "1:23:58.209"; pure, never throws
+  try {
+    if (!Number.isFinite(sec) || sec < 0) return "";
+    const ms = Math.round(sec * 1000);
+    const h = Math.floor(ms / 3600000), m = Math.floor((ms - h * 3600000) / 60000), s = (ms - h * 3600000 - m * 60000) / 1000;
+    return h + ":" + String(m).padStart(2, "0") + ":" + s.toFixed(3).padStart(6, "0");
+  } catch { return ""; }
+}
 function srcF1ParseOpenf1(json) { // OpenF1 session_result -> [{pos, driver:"#<number>", driver_number, team:"", time:"M:SS.mmm"|DNF/DNS/DSQ, pts:null}]; pure, never throws
   try {
     if (!Array.isArray(json)) return [];
@@ -4769,6 +4779,7 @@ function srcF1ParseOpenf1(json) { // OpenF1 session_result -> [{pos, driver:"#<n
       else if (r.dnf) time = "DNF";
       else if (r.dns) time = "DNS";
       else if (r.dsq) time = "DSQ";
+      else if (typeof r.duration === "number" && Number.isFinite(r.duration)) time = srcF1FmtRace(r.duration); // 2026-12-03 (Wave 6 G2-P2-1): OpenF1 session_result carries the TOTAL race time as a float (Qatar 5038.209) — the array branch is lap durations; a bare float is the race total, not a lap. DNF/DNS/DSQ labels keep precedence above.
       out.push({ pos: srcF1Num(r.position), driver: r.driver_number != null ? "#" + r.driver_number : "", driver_number: r.driver_number != null ? r.driver_number : null, team: "", time, pts: null });
     }
     return out.filter((x) => x.driver);
@@ -4914,7 +4925,7 @@ async function f1Tick(env, o = {}) { // activation tick (2026-11-28): results + 
     const season = String(o.season || new Date(now).getUTCFullYear());
     let round = o.round != null && o.round !== "" ? String(o.round) : null;
     if (!round) { try { const kv = await env.STATE.get(SRC_F1_CURRENT_ROUND_KEY); if (kv) round = String(kv).trim() || null; } catch {} }
-    if (!round) round = "22"; // fallback: 2026 Qatar GP, verified LIVE vs the Jolpica 2026 schedule 28 Nov 2026 (Las Vegas r21, Qatar r22, Abu Dhabi r23); advance via o.round or the KV key when the round moves
+    if (!round) round = "23"; // fallback: 2026 Abu Dhabi GP — Qatar (r22) ran 29-30 Nov, so the stale r22 fallback would re-serve a finished round; advance via o.round or the KV key when the round moves
     const res = await srcF1Results(env, season, round, o);
     const st = await srcF1Standings(env, season);
     const summary = { ok: !!(res.ok || st.ok), season, round, via: res.via || "none", results: Array.isArray(res.results) ? res.results.length : 0, standings: Array.isArray(st.standings) ? st.standings.length : 0, standingsCached: !!st.cached, standingsStale: !!st.stale, standingsVia: st.via || "", reason: res.ok ? "" : (res.reason || st.reason || "") };
@@ -4923,13 +4934,13 @@ async function f1Tick(env, o = {}) { // activation tick (2026-11-28): results + 
   } catch { return { ok: false, season: String((o && o.season) || ""), round: String((o && o.round) || ""), via: "none", results: 0, standings: 0, standingsCached: false, standingsVia: "", reason: "tick_failed" }; }
 }
 
-export { srcF1Results, srcF1Standings, srcF1ParseJolpica, srcF1ParseOpenf1, srcF1ParseEspn, SRC_F1_ON, f1Tick };
+export { srcF1Results, srcF1Standings, srcF1ParseJolpica, srcF1ParseOpenf1, srcF1ParseEspn, srcF1FmtLap, srcF1FmtRace, SRC_F1_ON, f1Tick };
 async function rankingTick(env, o = {}) { // -> {ok, dup?, posted?, updated, ...}; dry=1 builds without posting; dedupe on ranking:last (official release date)
   const dry = !!o.dry;
   if (!dry && env.ENABLED === "false") return { ok: false, dry, disabled: true }; // B1-Q1 (2026-11-30): route-only tick (?/ranking) that publishes directly via bufferPost/makeAccept — same direct-publisher gap as awardsTick. Explicit-false per the pinned G6 contract.
   const d = await fifaRankingFetch(env);
   if (d.err) return { ok: false, err: d.err };
-  const last = JSON.parse((await env.STATE.get("ranking:last")) || "null");
+  let last = null; try { last = JSON.parse((await env.STATE.get("ranking:last")) || "null"); } catch { last = null; } // 2026-12-03 (Wave 6 G2-P2-4): a corrupt ranking:last reads as null, never throws — the tick then proceeds to fetch and compare, instead of dying before the dedupe
   if (last && last.updated === d.updated.iso) return { ok: true, dup: true, updated: d.updated.iso, next: d.next ? d.next.iso : null, src: d.via };
   const top20 = d.rows.slice(0, 20);
   const card = rankingCardUrl(d.rows, d.updated); // full rows: the Arab section needs ranks 25-81 (outside the Top 20); the card slices the world Top 10 itself
@@ -5444,7 +5455,7 @@ async function srcTennisDay(env, day) { // PRIMARY -> ALT1 -> ALT2; never throws
   try { m = await srcTnFetch365(env, d); } catch { m = null; }
   if (Array.isArray(m) && m.length) return { ok: true, via: "365scores", matches: m }; // 2026-12-01 (g46-F01): an empty parse is not a successful leg — continue the failover (ESPN may still answer).
   try { m = await srcTnFetchEspn(env, d); } catch { m = null; }
-  if (Array.isArray(m)) return { ok: true, via: "espn", matches: m };
+  if (Array.isArray(m) && m.length) return { ok: true, via: "espn", matches: m }; // 2026-12-03 (Wave 6 G2-P2-5): an empty parse is not a successful leg — same g46-F01 rule as the LiveScore/365 legs above; an all-empty day reports ok:false via none
   return { ok: false, via: "none", matches: [] };
 }
 async function tennisTick(env) { // activation tick (2026-11-28): today's day via srcTennisDay; one summary guard line; never throws; no posts, no claims, no KV writes beyond the leg's own caches. NOT wired into scheduled() or the per-minute chain yet — the coordinator wires the chain in a separate final PR.
@@ -15359,7 +15370,7 @@ const GOALBOT = {
     if (new URL(req.url).pathname === "/ranking") { // FIFA ranking post (owner 2026-11-15): daily cron-job.org GET ?t=BULLETIN_TOKEN ; dry=1 builds without posting; check=1 reports current vs stored
       const q = new URL(req.url).searchParams;
       if (!env.BULLETIN_TOKEN || q.get("t") !== env.BULLETIN_TOKEN) return new Response("no", { status: 403 });
-      if (q.get("check") === "1") { const d = await fifaRankingFetch(env); if (d.err) return Response.json({ ok: false, err: d.err }); const last = JSON.parse((await env.STATE.get("ranking:last")) || "null"); return Response.json({ ok: true, current: d.updated, next: d.next, stored: last, dup: !!(last && last.updated === d.updated.iso), top1: d.rows[0], alg: d.alg, src: d.via, card: rankingCardUrl(d.rows, d.updated) }); }
+      if (q.get("check") === "1") { const d = await fifaRankingFetch(env); if (d.err) return Response.json({ ok: false, err: d.err }); let last = null; try { last = JSON.parse((await env.STATE.get("ranking:last")) || "null"); } catch { last = null; } return Response.json({ ok: true, current: d.updated, next: d.next, stored: last, dup: !!(last && last.updated === d.updated.iso), top1: d.rows[0], alg: d.alg, src: d.via, card: rankingCardUrl(d.rows, d.updated) }); }
       if (q.get("clear") === "1") { await env.STATE.delete("ranking:last"); const c = JSON.parse((await env.STATE.get("ranking:last")) || "null"); return Response.json({ ok: true, cleared: true, stored: c }); } // 2026-11-18 FIFA re-trigger: delete the DO+KV dup guard (ranking:last lives in the QuotaDO, not KV — API deletes cannot reach it)
       if (q.get("seed") === "1") { const r = await rankingSeed(env, q.get("force") === "1"); return Response.json(r, { status: r.ok ? 200 : 409 }); } // one-time deploy step: seed ranking:last with the current official release (7 Oct) so the first cron run does not re-post it — re-seed needs force=1
       return Response.json(await rankingTick(env, { dry: q.get("dry") === "1" }));
