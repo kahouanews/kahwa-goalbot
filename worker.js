@@ -4539,7 +4539,8 @@ async function fifaRankingFetchFifa(env) { // FIFA-first; null on ANY failure (c
       return { team: en, rank: +x.Rank, move: +x.RankingMovement, pts: +x.TotalPoints };
     }).filter((x) => x.team && x.rank > 0).sort((a, b) => a.rank - b.rank);
     if (rows.length < 20) return null;
-    return { updated, next, rows, alg: rows.find((x) => x.team === "Algeria") || null, via: "fifa" };
+    const rowsHash = await sha16(rows.map((r) => r.rank + "|" + r.team + "|" + r.pts).join("\n"));
+    return { updated, next, rows, rowsHash, alg: rows.find((x) => x.team === "Algeria") || null, via: "fifa" };
   } catch { return null; }
 }
 async function fifaRankingFetchWiki(env) { // -> {updated, next, rows:[{team,rank,move,pts}], alg} | {err} (fallback leg)
@@ -4556,7 +4557,8 @@ async function fifaRankingFetchWiki(env) { // -> {updated, next, rows:[{team,ran
     if (rows.length < 20) return { err: "wiki only " + rows.length + " rows" };
     const updated = fifaDateStr({ day: +up[1], month: up[2], year: +up[3] }); if (!updated) return { err: "wiki bad month " + up[2] }; // 2026-12-01 (fix-everything g39-F01): fail loudly like every other wiki parse failure — a bad month must not reach the ranking date gate as YYYY-00-DD.
     const next = nx ? fifaDateStr({ day: +nx[1], month: nx[2], year: +nx[3] }) : null; if (nx && !next) return { err: "wiki bad next month " + nx[2] };
-    return { updated, next, rows, alg: rows.find((x) => x.team === "Algeria") || null };
+    const rowsHash = await sha16(rows.map((r) => r.rank + "|" + r.team + "|" + r.pts).join("\n"));
+    return { updated, next, rows, rowsHash, alg: rows.find((x) => x.team === "Algeria") || null };
   } catch (e) { return { err: "wiki fetch " + String(e).slice(0, 80) }; }
 }
 async function fifaRankingFetch(env) { // -> {updated, next, rows, alg, via:"fifa"|"wiki"} | {err}; FIFA first, Wikipedia fallback
@@ -4923,6 +4925,23 @@ async function rankingTick(env, o = {}) { // -> {ok, dup?, posted?, updated, ...
   // pre-write value and post the same release again (KV ~60s eventual
   // consistency, cron every minute). A thrown claim holds (retry next tick);
   // a false claim is a genuine dup. ranking:last stays as the cosmetic record.
+  const CONFIRM_MS = 45 * 60 * 1000;
+  let pend = null;
+  try { pend = JSON.parse((await env.STATE.get("ranking:pending")) || "null"); } catch (e) { pend = null; }
+  if (!pend || pend.iso !== d.updated.iso || pend.hash !== d.rowsHash) {
+    await env.STATE.put("ranking:pending", JSON.stringify({ iso: d.updated.iso, hash: d.rowsHash, firstSeen: Date.now() }), { expirationTtl: 7 * 86400 });
+    await guardLog(env, "ranking_edition_unconfirmed", d.updated.iso + " :: " + (pend ? "hash_moved" : "first_sight"), []).catch(() => null);
+    return { ok: true, posted: false, reason: "edition_unconfirmed" };
+  }
+  if (Date.now() - pend.firstSeen < CONFIRM_MS) {
+    return { ok: true, posted: false, reason: "edition_settling" };
+  }
+  let lastSeal = null;
+  try { lastSeal = JSON.parse((await env.STATE.get("ranking:last")) || "null"); } catch (e) { lastSeal = null; }
+  if (lastSeal && lastSeal.rowsHash && lastSeal.rowsHash === d.rowsHash && lastSeal.updated !== d.updated.iso) {
+    await guardLog(env, "ranking_edition_stale_replay", d.updated.iso + " :: same fingerprint as sealed " + lastSeal.updated, []).catch(() => null);
+    return { ok: true, posted: false, reason: "edition_stale_replay" };
+  }
   const claimKey = "ranking:" + d.updated.iso;
   let claimed;
   try { claimed = await claimOnce(env, claimKey, 365 * 86400, "ranking"); }
@@ -4944,7 +4963,7 @@ async function rankingTick(env, o = {}) { // -> {ok, dup?, posted?, updated, ...
   } finally {
     if (!done) { try { await unclaim(env, claimKey); } catch {} try { await capUndo(env, capRes && capRes.dayKey); } catch {} }
   }
-  try { await env.STATE.put("ranking:last", JSON.stringify({ updated: d.updated.iso, kind: "official", postedAt: new Date().toISOString(), top1: top20[0] ? top20[0].team : "", via, src: d.via }), { expirationTtl: 365 * 86400 }); } catch (e) { await guardLog(env, "ranking_seal_fail", String(e && e.message || e).slice(0, 120), []).catch(() => null); } // ranking:last is the dedupe (prevents a re-post of this release); via "make_accepted" means handed to Make (2xx only), NOT a verified publish — posted:false below. The seal write is guarded now: a KV failure after a successful publish must not throw with no dedupe record at all (the claim is the real guard).
+  try { await env.STATE.put("ranking:last", JSON.stringify({ updated: d.updated.iso, kind: "official", postedAt: new Date().toISOString(), top1: top20[0] ? top20[0].team : "", via, rowsHash: d.rowsHash, src: d.via }), { expirationTtl: 365 * 86400 }); } catch (e) { await guardLog(env, "ranking_seal_fail", String(e && e.message || e).slice(0, 120), []).catch(() => null); } // ranking:last is the dedupe (prevents a re-post of this release); via "make_accepted" means handed to Make (2xx only), NOT a verified publish — posted:false below. The seal write is guarded now: a KV failure after a successful publish must not throw with no dedupe record at all (the claim is the real guard).
   return { ok: true, posted: via !== "make_accepted", updated: d.updated.iso, next: d.next ? d.next.iso : null, via, card, src: d.via };
 }
 // ---------- Weekly awards (2026-11-26, Momo order + plain-words override 18:20 CET) ----------
