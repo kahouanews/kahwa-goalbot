@@ -6199,7 +6199,23 @@ async function run__0(env, dry = false) {
       } catch {}
       { // P1-16 (audit 2026-11-27): the 30-min freshness rule for non-KO kinds, enforced HERE — the verify hooks below only check ageMin < 30, so a 30–90-min goal/FT/HT would otherwise skip verification and post blind. KOs (🔔) pass through to the KO hook, which verifies them up to 90 min. Aged-out items are counted for the feed_outage_lost_events summary at the HWM resume.
         const ageMin0 = (Date.now() - Date.parse(p.indexedAt || "")) / 60000;
-        if (ageMin0 >= 30 && !ar.startsWith("🔔")) { lostAged++; if (staleLogged < 3) { staleLogged++; await guardLog(env, "stale_drop", String(p.record?.text || "").split("\n")[0], [actor, "age_min=" + Math.round(ageMin0)]); } continue; }
+        if (ageMin0 >= 30 && !ar.startsWith("🔔")) {
+          lostAged++;
+          // 2026-12-03 (wave6 K1-F01, Fable (c)): an FT that ages out still
+          // unsealed is a silent loss — the operator is told the manual-FT
+          // fallback exists. Fires for every stale FT (FTs are rare; the
+          // stale_drop line below stays capped at 3/tick).
+          if (ar.startsWith("🏁")) {
+            try {
+              const scA = parseScore((p.record?.text || "").split("\n")[0].replace(/\s\((?!agg)[^)]*\)/g, ""));
+              let ageFmId = null;
+              try { ageFmId = scA ? await fmFindMatch(env, scA, feedLeagueKey(scA.league, actor)) : null; } catch {}
+              await guardLog(env, "ft_unsealed_ageout", ar, [actor, ageFmId ? "fm" + ageFmId : "fm?", scA ? (scA.hs + "-" + scA.as) : "?-?", "manual FT available"]);
+            } catch {}
+          }
+          if (staleLogged < 3) { staleLogged++; await guardLog(env, "stale_drop", String(p.record?.text || "").split("\n")[0], [actor, "age_min=" + Math.round(ageMin0)]); }
+          continue;
+        }
       }
       { // 2026-11-27 (chunk03 P0-3): a missing/unparseable indexedAt makes ageMin NaN, and every NaN comparison is false — the item skipped ALL verification and published with the truth gate never consulted. The fresh filter above drops such items today (fail-closed, now logged as stale_drop U7 above), but the hooks must not depend on it: hold here, never publish.
         const ts = Date.parse(p.indexedAt || "");
@@ -6370,6 +6386,7 @@ async function run__0(env, dry = false) {
   // summary, not a race; a late correct FT beats an early wrong one. The
   // verified FotMob match id is kept for the canonical dedupe key below.
   let ftMid = null;
+  let ftVerify = null; // 2026-12-03 (wave6 K1-F01, E-2): the FT verify verdict for the seal-terminal counter at the gate below — the block-scoped `v` is gone by then
   if (ar.startsWith("🏁") && verified < 8 && runCtx(env).subN < SUB_LIM) { // P2-35: same budget gate as the goal hook — the FT the gate skips is held (verify_cap_hold below), never posted unverified
     const firstLine = (p.record?.text || "").split("\n")[0];
     const sc0 = parseScore(firstLine.replace(/\s\((?!agg)[^)]*\)/g, ""));
@@ -6398,6 +6415,7 @@ async function run__0(env, dry = false) {
       if (tF.state === "unknown" && tF.outage) { truthOutage = true; }
       else if (TRUTH_HOLD_STATES.includes(tF.state)) { await guardLog(env, "truth_" + tF.state, ar, [actor, tF.why]); blockedAny = true; continue; }
       const v = truthOutage ? { v: "confirmed", why: "outage-text-only", mid: tF.fmId } : await verifyFeedFt(env, sc0, actor);
+      ftVerify = v; // 2026-12-03 (wave6 K1-F01, E-2): kept for the seal-terminal counter at the gate below
       if (v.v === "contradicted") { if (v.why === "P3-not-finished") { await guardLog(env, "truth_not_finished_yet", ar, [actor, v.why]); blockedAny = true; continue; } await guardLog(env, "verify_drop_ft", ar, [actor, v.why]); if (!dry) { try { await trustDec(env, actor, TRUTH_TRUST_DEC_SCORE, "truth_score_mismatch"); } catch {} } continue; }
       if (v.v === "unknown") { await guardLog(env, "verify_unknown_ft", ar, [actor, v.why]); blockedAny = true; continue; }
       if (v.v === "confirmed" && !truthOutage) { try { await trustBump(env, actor); } catch {} } // 2026-11-26 (radical fix, PR B): a truth-confirmed FT feeds the actor's trust streak
@@ -6683,9 +6701,35 @@ async function run__0(env, dry = false) {
         const sealFmId = kind === "goal" ? goalMid : kind === "ft" ? ftMid : kind === "ht" ? htMid : kind === "red" ? redMid : null;
         const sealHome = card && card.homeEn, sealAway = card && card.awayEn;
         if (sealFmId || (sealHome && sealAway)) {
-          const sealScore = kind === "goal" && goalScore ? String(goalScore).split("-") : null;
+          // 2026-12-03 (wave6 K1-F01, trio 3/3 (a)): the seal probe takes the
+          // card's hs/as for ANY kind that carries them (goal/ht/ft) — the
+          // old goal-only form left every HT/FT unsealed whenever no KO had
+          // posted, so a lone FT held forever (C-EVK-02 Troyes). goalScore
+          // stays the fallback for goals whose card carries no hs/as.
+          const sealScore = (card && card.hs != null && card.as != null) ? [String(card.hs), String(card.as)] : (kind === "goal" && goalScore ? String(goalScore).split("-") : null);
           const sealSrc = await koSealSource(env, { fmId: sealFmId ? String(sealFmId) : null, day: ymd(new Date(p.indexedAt || Date.now())), home: sealHome, away: sealAway, hs: sealScore ? sealScore[0] : undefined, as: sealScore ? sealScore[1] : undefined }, gateTruth, {});
-          if (!sealSrc) { try { await guardLog(env, "ko_order_hold", ar, [actor, kind, "no KO card yet"]); } catch {} try { await capUndo(env, capRes && capRes.dayKey); } catch {} blockedAny = true; continue; } // (rebase 2026-12-02: dayCap refund on hold — g58, like every other hold path)
+          if (!sealSrc) {
+            try { await guardLog(env, "ko_order_hold", ar, [actor, kind, "no KO card yet"]); } catch {}
+            // 2026-12-03 (wave6 K1-F01, E-2): LOG-ONLY counter — where p5
+            // (the held FT-only self-seal) would fire. The decision is
+            // unchanged: the FT still holds. p5's gate: kind ft +
+            // verifyFeedFt confirmed C3-final-score + truth finished + card
+            // hs/as numbers (equal to FotMob's final by the C3 confirmation
+            // itself). Reason "both" (no KO post AND no prior in-match post
+            // — a null seal means koSealSource probed both and missed)
+            // unless the KO probe itself is unreadable ("unknown"); a seal
+            // appearing on re-probe means p5 would NOT fire, so no row.
+            if (kind === "ft" && ftVerify && ftVerify.v === "confirmed" && ftVerify.why === "C3-final-score" && gateTruth && gateTruth.state === "finished" && card && Number.isInteger(+card.hs) && Number.isInteger(+card.as)) {
+              try {
+                const koP = await koSealedFor(env, { fmId: sealFmId ? String(sealFmId) : null, day: ymd(new Date(p.indexedAt || Date.now())), home: sealHome, away: sealAway });
+                if (koP !== true) {
+                  const prior = koP === "unknown" ? false : await hasInMatchPost(env, sealFmId ? String(sealFmId) : null, +card.hs, +card.as);
+                  if (!prior) await guardLog(env, "seal_terminal_would_fire", ar, [actor, "fm" + (sealFmId || "?"), card.hs + "-" + card.as, koP === "unknown" ? "unknown" : "both"]);
+                }
+              } catch {}
+            }
+            try { await capUndo(env, capRes && capRes.dayKey); } catch {} blockedAny = true; continue;
+          } // (rebase 2026-12-02: dayCap refund on hold — g58, like every other hold path)
           if (sealSrc !== "ko_posted") { try { await guardLog(env, "ko_seal_source", ar, [actor, kind, sealSrc]); } catch {} }
         }
       }
@@ -11934,7 +11978,13 @@ async function mcPublish(env, ar, kind, top, ev, claimKey, dry, cardObj, score =
     const sealFmId = ev && ev.fmId ? String(ev.fmId) : (ev && typeof ev.id === "string" && ev.id.startsWith("fm") ? ev.id.slice(2) : null);
     const sealDay = (ev && ev.day) || (ev && ev.koDay) || "";
     if (sealFmId && /^\d{8}$/.test(sealDay)) {
-      const sealScore = kind === "goal" && score ? String(score).split("-") : null;
+      // 2026-12-03 (wave6 K1-F01, trio 3/3 (a)): same fix as the feed loop —
+      // the seal probe takes the card's hs/as (FT/HT/red callers pass the
+      // header score explicitly, per the score comment above) for any kind
+      // that carries them, not only goals. The score param stays the
+      // fallback. Without this a mustCover/manual FT with a prior post but
+      // no KO held here exactly like the feed loop did.
+      const sealScore = (cardObj && cardObj.hs != null && cardObj.as != null) ? [String(cardObj.hs), String(cardObj.as)] : (score ? String(score).split("-") : null);
       const sealSrc = await koSealSource(env, { fmId: sealFmId, day: sealDay, home: ev.home, away: ev.away, hs: sealScore ? sealScore[0] : undefined, as: sealScore ? sealScore[1] : undefined }, null, { manualFt: !!env.__manualFt });
       if (!sealSrc) { try { await guardLog(env, "ko_order_hold", `${ev.home || ""} vs ${ev.away || ""} :: ${kind} held, KO not sealed yet (no KO card)`, ["mustcover", "fm" + sealFmId]); } catch {} return false; }
       if (sealSrc !== "ko_posted" && sealSrc !== "released") { try { await guardLog(env, "ko_seal_source", `${ev.home || ""} vs ${ev.away || ""} :: ${kind} sealed via ${sealSrc}`, ["mustcover", "fm" + sealFmId]); } catch {} }

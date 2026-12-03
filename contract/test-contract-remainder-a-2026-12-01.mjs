@@ -380,9 +380,240 @@ console.log("== C-EVK-02 ==");
   const out = await runFeed(env, false);
   check("C-EVK-02 feed Troyes FT posts", posted.length - m0 === 1, JSON.stringify(out).slice(0, 200));
   check("C-EVK-02 feed FT claims ev:ft:fm7000004", (await env.STATE.get("ev:ft:fm7000004")) != null);
-  const r = await mcPublish(env, out[0].message, "ft", true, { id: "fm7000004" }, "mcft:7000004", false, { home: "تروا", away: "باريس سان جيرمان", homeEn: "ESTAC Troyes", awayEn: "Paris Saint-Germain", hs: 2, as: 1, lgEn: "Ligue 1" });
-  check("C-EVK-02 mustCover FT for the same fmId does NOT post (same key held)", r === false, String(r));
+  // 2026-12-03 (wave6 K1-F01, Fable (c) test hygiene): the mcPublish call
+  // below used to read out[0].message unguarded — when runFeed returns []
+  // the file crashed (TypeError) and every later section never ran. Assert
+  // the shape first; a short feed records a failure instead of killing
+  // the suite.
+  check("C-EVK-02 feed returns exactly one item", out.length === 1, JSON.stringify(out).slice(0, 200));
+  let r = null;
+  if (out.length === 1) {
+    r = await mcPublish(env, out[0].message, "ft", true, { id: "fm7000004" }, "mcft:7000004", false, { home: "تروا", away: "باريس سان جيرمان", homeEn: "ESTAC Troyes", awayEn: "Paris Saint-Germain", hs: 2, as: 1, lgEn: "Ligue 1" });
+    check("C-EVK-02 mustCover FT for the same fmId does NOT post (same key held)", r === false, String(r));
+  } else {
+    check("C-EVK-02 mustCover FT for the same fmId does NOT post (same key held)", false, "runFeed returned " + out.length + " items, mcPublish not attempted");
+  }
   check("C-EVK-02 total publishes for the match is exactly 1", posted.length - m0 === 1, String(posted.length - m0));
+  globalThis.fetch = realFetch;
+}
+
+// ---------- C-EVK-02 (K1-F01 negatives): the seal's hold side ----------
+// Added 2026-12-03 (wave6 K1-F01, trio comparison §6). Each case pins one
+// boundary of the adopted (a)+(c): a lone FT/HT holds exactly when no seal
+// source exists, posts as soon as one does, and every hold leaves the
+// counter/ageout evidence Fable's (c) requires. Fresh fmIds throughout so
+// no case can inherit another's claims (CLAIM_MEM is module-level).
+console.log("== C-EVK-02 (K1-F01 negatives) ==");
+{
+  stubRunFetch();
+  bufferMode = "ok";
+  const troyesBundle = (fmId, hs, as, finished) => ({ leagues: [{ name: "Ligue 1", ccode: "FRA", matches: [{ id: fmId, home: { name: "ESTAC Troyes" }, away: { name: "Paris Saint-Germain" }, status: { started: true, finished } }] }] });
+  const troyesDet = (fmId, hs, as, goals, live) => ({ header: { status: { started: true, ongoing: false, finished: true, cancelled: false, liveTime: { short: live, long: "" } }, teams: [{ name: "ESTAC Troyes", score: hs }, { name: "Paris Saint-Germain", score: as }] }, content: { matchFacts: { events: { events: goals } } } });
+  const ftFix = (fmId, hs, as, goals) => ({ fmId: String(fmId), home: "ESTAC Troyes", away: "Paris Saint-Germain", hs, as, goals });
+  const hasRow = (g, what, tag) => g.some((x) => x.what === what && (x.issues || []).includes(tag));
+  // (1) 0–0 FT holds, and its held FT logs seal_terminal_would_fire.
+  {
+    const FIX = ftFix(7000005, 0, 0, []);
+    bsky = new Map([[LIGUE1, [{ uri: "ft-00", at: iso(5), text: "🏁 FULLTIME. ESTAC Troyes 0–0 Paris Saint-Germain. Ligue 1" }]]]);
+    bundle = troyesBundle(7000005, 0, 0, true);
+    details = new Map([[7000005, troyesDet(7000005, 0, 0, [], "FT")]]);
+    const env = makeEnv(BASE_ENV);
+    await seedMcDay(env, FIX);
+    await env.STATE.put("last:" + LIGUE1, iso(10));
+    const m0 = posted.length;
+    const out = await runFeed(env, false);
+    check("C-EVK-02-neg 0-0 FT holds (no prior post, no KO)", posted.length - m0 === 0 && out.length === 0, JSON.stringify(out).slice(0, 200));
+    check("C-EVK-02-neg 0-0 FT claims nothing", (await env.STATE.get("ev:ft:fm7000005")) === null);
+    const g = await readGuardLog();
+    check("C-EVK-02-neg 0-0 FT logs seal_terminal_would_fire", hasRow(g, "seal_terminal_would_fire", "fm7000005") && g.some((x) => x.what === "seal_terminal_would_fire" && (x.issues || []).includes("0-0") && (x.issues || []).includes("both")), JSON.stringify(g.filter((x) => x.what === "seal_terminal_would_fire").map((x) => x.issues)));
+  }
+  // (2) A 3-0-only goal key does NOT seal a 2–1 FT (grid capped at H,A).
+  {
+    const FIX = ftFix(7000006, 2, 1, [G(15, true, "Mama Baldé", 0, 0), G(60, true, "Rafiki Saïd", 1, 0), G(75, false, "Ousmane Dembélé", 2, 0)]);
+    bsky = new Map([[LIGUE1, [{ uri: "ft-30", at: iso(5), text: FT_TROY }]]]);
+    bundle = troyesBundle(7000006, 2, 1, true);
+    details = new Map([[7000006, troyesDet(7000006, 2, 1, [...FIX.goals].reverse(), "FT")]]);
+    const env = makeEnv(BASE_ENV);
+    await seedMcDay(env, FIX);
+    await env.STATE.put(goalEvKey("7000006", "3-0"), "feed:80");
+    await env.STATE.put("last:" + LIGUE1, iso(10));
+    const m0 = posted.length;
+    const out = await runFeed(env, false);
+    check("C-EVK-02-neg 3-0-only key holds a 2-1 FT", posted.length - m0 === 0 && out.length === 0, JSON.stringify(out).slice(0, 200));
+    check("C-EVK-02-neg 3-0-only key claims nothing", (await env.STATE.get("ev:ft:fm7000006")) === null);
+    const g = await readGuardLog();
+    check("C-EVK-02-neg 3-0-only key logs seal_terminal_would_fire", hasRow(g, "seal_terminal_would_fire", "fm7000006"), JSON.stringify(g.filter((x) => x.what === "seal_terminal_would_fire").map((x) => x.issues)));
+  }
+  // (3) Goal markers for ANOTHER fmId do not seal this FT.
+  {
+    const FIX = ftFix(7000007, 2, 1, [G(15, true, "Mama Baldé", 0, 0), G(60, true, "Rafiki Saïd", 1, 0), G(75, false, "Ousmane Dembélé", 2, 0)]);
+    bsky = new Map([[LIGUE1, [{ uri: "ft-oth", at: iso(5), text: FT_TROY }]]]);
+    bundle = troyesBundle(7000007, 2, 1, true);
+    details = new Map([[7000007, troyesDet(7000007, 2, 1, [...FIX.goals].reverse(), "FT")]]);
+    const env = makeEnv(BASE_ENV);
+    await seedMcDay(env, FIX);
+    await seedGoalMarkers(env, "7000008", FIX);
+    await env.STATE.put("last:" + LIGUE1, iso(10));
+    const m0 = posted.length;
+    const out = await runFeed(env, false);
+    check("C-EVK-02-neg other-fmId markers hold this FT", posted.length - m0 === 0 && out.length === 0, JSON.stringify(out).slice(0, 200));
+    const g = await readGuardLog();
+    check("C-EVK-02-neg other-fmId markers log seal_terminal_would_fire", hasRow(g, "seal_terminal_would_fire", "fm7000007"), JSON.stringify(g.filter((x) => x.what === "seal_terminal_would_fire").map((x) => x.issues)));
+  }
+  // (4) No keys at all: the lone FT holds (the pure F5 case).
+  {
+    const FIX = ftFix(7000009, 2, 1, [G(15, true, "Mama Baldé", 0, 0), G(60, true, "Rafiki Saïd", 1, 0), G(75, false, "Ousmane Dembélé", 2, 0)]);
+    bsky = new Map([[LIGUE1, [{ uri: "ft-nok", at: iso(5), text: FT_TROY }]]]);
+    bundle = troyesBundle(7000009, 2, 1, true);
+    details = new Map([[7000009, troyesDet(7000009, 2, 1, [...FIX.goals].reverse(), "FT")]]);
+    const env = makeEnv(BASE_ENV);
+    await seedMcDay(env, FIX);
+    await env.STATE.put("last:" + LIGUE1, iso(10));
+    const m0 = posted.length;
+    const out = await runFeed(env, false);
+    check("C-EVK-02-neg no-keys FT holds", posted.length - m0 === 0 && out.length === 0, JSON.stringify(out).slice(0, 200));
+    const g = await readGuardLog();
+    check("C-EVK-02-neg no-keys FT logs seal_terminal_would_fire", hasRow(g, "seal_terminal_would_fire", "fm7000009"), JSON.stringify(g.filter((x) => x.what === "seal_terminal_would_fire").map((x) => x.issues)));
+  }
+  // (5) Tick 1 holds, tick 2 posts once the goal markers exist (retry works:
+  // the hold keeps the high-water mark, so the same item is re-read).
+  // Nice–Marseille (not Troyes): the Buffer pub: claim is TEXT-derived, so
+  // reusing C-EVK-02's Troyes caption would dup_block tick 2's post.
+  {
+    const FIX = { fmId: "7000010", home: "OGC Nice", away: "Olympique Marseille", hs: 2, as: 1, goals: [G(20, true, "Evann Guessand", 0, 0), G(55, true, "Hicham Boudaoui", 1, 0), G(70, false, "Mason Greenwood", 2, 0)] };
+    bsky = new Map([[LIGUE1, [{ uri: "ft-t12", at: iso(5), text: "🏁 FULLTIME. OGC Nice 2–1 Olympique Marseille. Ligue 1" }]]]);
+    bundle = { leagues: [{ name: "Ligue 1", ccode: "FRA", matches: [{ id: 7000010, home: { name: "OGC Nice" }, away: { name: "Olympique Marseille" }, status: { started: true, finished: true } }] }] };
+    details = new Map([[7000010, { header: { status: { started: true, ongoing: false, finished: true, cancelled: false, liveTime: { short: "FT", long: "" } }, teams: [{ name: "OGC Nice", score: 2 }, { name: "Olympique Marseille", score: 1 }] }, content: { matchFacts: { events: { events: [...FIX.goals].reverse() } } } }]]);
+    const env = makeEnv(BASE_ENV);
+    await seedMcDay(env, FIX);
+    const lastMark = iso(10);
+    await env.STATE.put("last:" + LIGUE1, lastMark);
+    const m0 = posted.length;
+    const out1 = await runFeed(env, false);
+    check("C-EVK-02-neg tick 1 holds the FT", posted.length - m0 === 0 && out1.length === 0, JSON.stringify(out1).slice(0, 200));
+    check("C-EVK-02-neg tick 1 keeps the high-water mark (retry possible)", (await env.STATE.get("last:" + LIGUE1)) === lastMark);
+    const g1 = await readGuardLog();
+    check("C-EVK-02-neg tick 1 logs seal_terminal_would_fire", hasRow(g1, "seal_terminal_would_fire", "fm7000010"), JSON.stringify(g1.filter((x) => x.what === "seal_terminal_would_fire").map((x) => x.issues)));
+    await seedGoalMarkers(env, "7000010", FIX);
+    const out2 = await runFeed(env, false);
+    check("C-EVK-02-neg tick 2 posts the FT once markers exist", posted.length - m0 === 1 && out2.length === 1, JSON.stringify(out2).slice(0, 200));
+    check("C-EVK-02-neg tick 2 claims ev:ft:fm7000010", (await env.STATE.get("ev:ft:fm7000010")) != null);
+    const g2 = await readGuardLog();
+    check("C-EVK-02-neg tick 2 seals via index_prior_post", g2.some((x) => x.what === "ko_seal_source" && (x.issues || []).includes("index_prior_post") && (x.issues || []).includes("ft")), JSON.stringify(g2.filter((x) => x.what === "ko_seal_source").map((x) => x.issues)));
+  }
+  // (6) A stale FT ages out with the ft_unsealed_ageout line (manual-FT note),
+  // not silently, and never reaches the seal gate (no counter row).
+  {
+    const FIX = ftFix(7000011, 2, 1, [G(15, true, "Mama Baldé", 0, 0), G(60, true, "Rafiki Saïd", 1, 0), G(75, false, "Ousmane Dembélé", 2, 0)]);
+    bsky = new Map([[LIGUE1, [{ uri: "ft-age", at: iso(31), text: FT_TROY }]]]);
+    bundle = troyesBundle(7000011, 2, 1, true);
+    details = new Map([[7000011, troyesDet(7000011, 2, 1, [...FIX.goals].reverse(), "FT")]]);
+    const env = makeEnv(BASE_ENV);
+    await seedMcDay(env, FIX);
+    await env.STATE.put("last:" + LIGUE1, iso(40));
+    const m0 = posted.length;
+    const out = await runFeed(env, false);
+    check("C-EVK-02-neg 31-min-old FT posts nothing (aged out)", posted.length - m0 === 0 && out.length === 0, JSON.stringify(out).slice(0, 200));
+    const g = await readGuardLog();
+    check("C-EVK-02-neg aged-out FT logs ft_unsealed_ageout with the manual-FT note", g.some((x) => x.what === "ft_unsealed_ageout" && (x.issues || []).includes("fm7000011") && (x.issues || []).includes("2-1") && (x.issues || []).includes("manual FT available")), JSON.stringify(g.filter((x) => x.what === "ft_unsealed_ageout").map((x) => x.issues)));
+    check("C-EVK-02-neg aged-out FT never reaches the seal gate (no counter row)", !hasRow(g, "seal_terminal_would_fire", "fm7000011"), JSON.stringify(g.filter((x) => x.what === "seal_terminal_would_fire").map((x) => x.issues)));
+  }
+  // (7) HT 1–0 posts with its goal marker, holds without one.
+  {
+    const HT_TROY10 = "⏸️ HALFTIME. ESTAC Troyes 1–0 Paris Saint-Germain. Ligue 1";
+    const FIX = { fmId: "7000012", home: "ESTAC Troyes", away: "Paris Saint-Germain", hs: 1, as: 0, goals: [G(15, true, "Mama Baldé", 0, 0)] };
+    bsky = new Map([[LIGUE1, [{ uri: "ht-10p", at: iso(5), text: HT_TROY10 }]]]);
+    bundle = { leagues: [{ name: "Ligue 1", ccode: "FRA", matches: [{ id: 7000012, home: { name: "ESTAC Troyes" }, away: { name: "Paris Saint-Germain" }, status: { started: true, finished: false } }] }] };
+    details = new Map([[7000012, detGoal(7000012, "ESTAC Troyes", "Paris Saint-Germain", 1, 0, FIX.goals, "HT")]]);
+    const env = makeEnv(BASE_ENV);
+    await seedMcDay(env, FIX);
+    await seedGoalMarkers(env, "7000012", FIX);
+    await env.STATE.put("last:" + LIGUE1, iso(10));
+    const m0 = posted.length;
+    const out = await runFeed(env, false);
+    check("C-EVK-02-neg HT 1-0 posts with its goal marker", posted.length - m0 === 1 && out.length === 1, JSON.stringify(out).slice(0, 200));
+    check("C-EVK-02-neg HT 1-0 claims ev:ht:fm7000012", (await env.STATE.get("ev:ht:fm7000012")) != null);
+  }
+  {
+    const HT_TROY10 = "⏸️ HALFTIME. ESTAC Troyes 1–0 Paris Saint-Germain. Ligue 1";
+    const FIX = { fmId: "7000017", home: "ESTAC Troyes", away: "Paris Saint-Germain", hs: 1, as: 0, goals: [G(15, true, "Mama Baldé", 0, 0)] };
+    bsky = new Map([[LIGUE1, [{ uri: "ht-10h", at: iso(5), text: HT_TROY10 }]]]);
+    bundle = { leagues: [{ name: "Ligue 1", ccode: "FRA", matches: [{ id: 7000017, home: { name: "ESTAC Troyes" }, away: { name: "Paris Saint-Germain" }, status: { started: true, finished: false } }] }] };
+    details = new Map([[7000017, detGoal(7000017, "ESTAC Troyes", "Paris Saint-Germain", 1, 0, FIX.goals, "HT")]]);
+    const env = makeEnv(BASE_ENV);
+    await seedMcDay(env, FIX);
+    await env.STATE.put("last:" + LIGUE1, iso(10));
+    const m0 = posted.length;
+    const out = await runFeed(env, false);
+    check("C-EVK-02-neg HT 1-0 holds with no goal marker", posted.length - m0 === 0 && out.length === 0, JSON.stringify(out).slice(0, 200));
+    const g = await readGuardLog();
+    check("C-EVK-02-neg held HT logs ko_order_hold (kind ht)", g.some((x) => x.what === "ko_order_hold" && (x.issues || [])[1] === "ht"), JSON.stringify(g.filter((x) => x.what === "ko_order_hold").map((x) => x.issues)));
+  }
+  // (8) mcPublish FT seals via the card's hs/as (the (a) fix at the second
+  // choke point): posts with a prior-post marker, holds without one.
+  // Fresh fixture (Nice–Marseille) so the Buffer text claim is fresh.
+  {
+    const FT_NICE_AR = "🏁 نهاية المباراة بفوز نيس على مارسيليا\n\n🔸 نيس: 2\n🔸 مارسيليا: 1\n\n🏆 الدوري الفرنسي\n\n#الدوري_الفرنسي #نيس #مارسيليا #مع_قهوة_سبور";
+    const CARD_NICE = { home: "نيس", away: "مارسيليا", homeEn: "OGC Nice", awayEn: "Olympique Marseille", hs: 2, as: 1, lgEn: "Ligue 1" };
+    const env = makeEnv(BASE_ENV);
+    await env.STATE.put(goalEvKey("7000019", "2-1"), "feed:75");
+    const m0 = posted.length;
+    const r = await mcPublish(env, FT_NICE_AR, "ft", true, { id: "fm7000019", day: ymdOf(new Date()) }, "mcft:7000019", false, { ...CARD_NICE });
+    check("C-EVK-02-neg mcPublish FT posts with a prior-post marker", r === true && posted.length - m0 === 1, `r=${r} posts=${posted.length - m0}`);
+    check("C-EVK-02-neg mcPublish FT claims ev:ft:fm7000019", (await env.STATE.get("ev:ft:fm7000019")) != null);
+  }
+  {
+    const FT_NICE_AR = "🏁 نهاية المباراة بفوز نيس على مارسيليا\n\n🔸 نيس: 2\n🔸 مارسيليا: 1\n\n🏆 الدوري الفرنسي\n\n#الدوري_الفرنسي #نيس #مارسيليا #مع_قهوة_سبور";
+    const CARD_NICE = { home: "نيس", away: "مارسيليا", homeEn: "OGC Nice", awayEn: "Olympique Marseille", hs: 2, as: 1, lgEn: "Ligue 1" };
+    const env = makeEnv(BASE_ENV);
+    const m0 = posted.length;
+    const r = await mcPublish(env, FT_NICE_AR, "ft", true, { id: "fm7000020", day: ymdOf(new Date()) }, "mcft:7000020", false, { ...CARD_NICE });
+    check("C-EVK-02-neg mcPublish FT holds with no prior post", r === false && posted.length - m0 === 0, `r=${r} posts=${posted.length - m0}`);
+    const g = await readGuardLog();
+    check("C-EVK-02-neg held mcPublish FT logs ko_order_hold (mustcover, fm7000020)", g.some((x) => x.what === "ko_order_hold" && (x.issues || []).includes("mustcover") && (x.issues || []).includes("fm7000020")), JSON.stringify(g.filter((x) => x.what === "ko_order_hold").map((x) => x.issues)));
+  }
+  // (9) 02d — FT FotMob cannot confirm (no fixture in the day bundle) holds
+  // at the truth gate (truth_absent: fixtureTruth returns state "absent",
+  // U1-no-match, when the pair is in neither bundle and there is no outage),
+  // never reaches the seal gate.
+  {
+    const FIX = ftFix(7000021, 2, 1, [G(15, true, "Mama Baldé", 0, 0), G(60, true, "Rafiki Saïd", 1, 0), G(75, false, "Ousmane Dembélé", 2, 0)]);
+    bsky = new Map([[LIGUE1, [{ uri: "ft-unk", at: iso(5), text: FT_TROY }]]]);
+    bundle = { leagues: [] };
+    details = new Map();
+    const env = makeEnv(BASE_ENV);
+    await seedMcDay(env, FIX);
+    const lastMark = iso(10);
+    await env.STATE.put("last:" + LIGUE1, lastMark);
+    const m0 = posted.length;
+    const out = await runFeed(env, false);
+    check("C-EVK-02-neg unconfirmed FT holds (truth_absent)", posted.length - m0 === 0 && out.length === 0, JSON.stringify(out).slice(0, 200));
+    check("C-EVK-02-neg unconfirmed FT keeps the high-water mark", (await env.STATE.get("last:" + LIGUE1)) === lastMark);
+    const g = await readGuardLog();
+    check("C-EVK-02-neg unconfirmed FT logs truth_absent", g.some((x) => x.what === "truth_absent"), JSON.stringify(g.filter((x) => x.what === "truth_absent").map((x) => x.issues)));
+    check("C-EVK-02-neg unconfirmed FT never reaches the seal gate (no counter row)", !hasRow(g, "seal_terminal_would_fire", "fm7000021"), JSON.stringify(g.filter((x) => x.what === "seal_terminal_would_fire").map((x) => x.issues)));
+  }
+  // (10) 02e — FT arrives while FotMob still says the match is LIVE holds
+  // (truth_not_finished_yet), never reaches the seal gate. The det is built
+  // inline: troyesDet hardcodes finished:true in the det header, so it
+  // cannot express a live match — fixtureTruth decides from the det.
+  {
+    const FIX = ftFix(7000022, 2, 1, [G(15, true, "Mama Baldé", 0, 0), G(60, true, "Rafiki Saïd", 1, 0), G(75, false, "Ousmane Dembélé", 2, 0)]);
+    bsky = new Map([[LIGUE1, [{ uri: "ft-live", at: iso(5), text: FT_TROY }]]]);
+    bundle = troyesBundle(7000022, 2, 1, false);
+    details = new Map([[7000022, { header: { status: { started: true, ongoing: true, finished: false, cancelled: false, liveTime: { short: "85'", long: "" } }, teams: [{ name: "ESTAC Troyes", score: 2 }, { name: "Paris Saint-Germain", score: 1 }] }, content: { matchFacts: { events: { events: [...FIX.goals].reverse() } } } }]]);
+    const env = makeEnv(BASE_ENV);
+    await seedMcDay(env, FIX);
+    const lastMark = iso(10);
+    await env.STATE.put("last:" + LIGUE1, lastMark);
+    const m0 = posted.length;
+    const out = await runFeed(env, false);
+    check("C-EVK-02-neg live-truth FT holds (truth_not_finished_yet)", posted.length - m0 === 0 && out.length === 0, JSON.stringify(out).slice(0, 200));
+    check("C-EVK-02-neg live-truth FT keeps the high-water mark", (await env.STATE.get("last:" + LIGUE1)) === lastMark);
+    const g = await readGuardLog();
+    check("C-EVK-02-neg live-truth FT logs truth_not_finished_yet", g.some((x) => x.what === "truth_not_finished_yet"), JSON.stringify(g.filter((x) => x.what === "truth_not_finished_yet").map((x) => x.issues)));
+    check("C-EVK-02-neg live-truth FT never reaches the seal gate (no counter row)", !hasRow(g, "seal_terminal_would_fire", "fm7000022"), JSON.stringify(g.filter((x) => x.what === "seal_terminal_would_fire").map((x) => x.issues)));
+  }
   globalThis.fetch = realFetch;
 }
 
@@ -397,13 +628,28 @@ console.log("== C-EVK-03 ==");
   bundle = { leagues: [{ name: "Saudi Pro League", ccode: "SAU", matches: [{ id: 7000001, home: { name: "Al Nassr" }, away: { name: "Al Hilal" }, status: { started: true, finished: false } }] }] };
   details = new Map([[7000001, detGoal(7000001, "Al Nassr", "Al Hilal", 1, 0, [G(37, true, "Cristiano Ronaldo", 0, 0)], "50'")]]);
   const env = makeEnv(BASE_ENV);
+  // 2026-12-03 (wave6 K1-F01): the Auxerre KO-order invariant seals every
+  // first in-match post on the KO card — this goal can only post once the
+  // KO has posted. Seed the KO claim (the pair shared key the feed KO
+  // claims) so the test exercises its real intent (the score-key dedupe),
+  // not the seal gate. Without it the goal holds and out[0] below crashes.
+  await env.STATE.put(koSharedKey("Al Nassr", "Al Hilal", ymdOf(new Date())), "1");
+  await env.STATE.put("mcday:" + ymdOf(new Date()), JSON.stringify([{ espnId: "7000001", fmId: "7000001", lg: "ksa.1" }]));
   await env.STATE.put("last:" + SAUDI, iso(10));
   const m0 = posted.length;
   const out = await runFeed(env, false);
   check("C-EVK-03 feed Ronaldo goal posts", posted.length - m0 === 1, JSON.stringify(out).slice(0, 200));
   check("C-EVK-03 feed goal claims ev:goal:fm7000001:1-0", (await env.STATE.get("ev:goal:fm7000001:1-0")) != null);
-  const r = await mcPublish(env, out[0].message, "goal", true, { id: "fm7000001" }, "mcgoal:7000001", false, { ...CARD_RON }, "1-0", "37");
-  check("C-EVK-03 mustCover goal for the same match+minute does NOT post", r === false, String(r));
+  // Same out[0] hygiene as C-EVK-02 (2026-12-03 K1-F01): a short feed must
+  // record a failure, never crash the file.
+  check("C-EVK-03 feed returns exactly one item", out.length === 1, JSON.stringify(out).slice(0, 200));
+  let r = null;
+  if (out.length === 1) {
+    r = await mcPublish(env, out[0].message, "goal", true, { id: "fm7000001" }, "mcgoal:7000001", false, { ...CARD_RON }, "1-0", "37");
+    check("C-EVK-03 mustCover goal for the same match+minute does NOT post", r === false, String(r));
+  } else {
+    check("C-EVK-03 mustCover goal for the same match+minute does NOT post", false, "runFeed returned " + out.length + " items, mcPublish not attempted");
+  }
   check("C-EVK-03 total publishes for the goal is exactly 1", posted.length - m0 === 1, String(posted.length - m0));
   globalThis.fetch = realFetch;
 }
@@ -589,6 +835,10 @@ console.log("== C-MIN-01 ==");
     bundle = { leagues: [{ name: lgName, ccode: lgCode, matches: [{ id: fmId, home: { name: home }, away: { name: away }, status: { started: true, finished: false } }] }] };
     details = new Map([[fmId, detGoal(fmId, home, away, 1, 0, [G(min, true, player, 0, 0)], live)]]);
     const env = makeEnv({ ...BASE_ENV, ...extraEnv });
+    // 2026-12-03 (wave6 K1-F01): same KO seed as C-EVK-03 — the Auxerre
+    // invariant seals a first in-match post on the KO card. Without it the
+    // control goal holds and out[0] below crashes.
+    await env.STATE.put(koSharedKey(home, away, ymdOf(new Date())), "1");
     await env.STATE.put("last:" + actor, iso(10));
     const out = await runFeed(env, dry);
     return { env, out };
@@ -599,8 +849,10 @@ console.log("== C-MIN-01 ==");
   {
     const { env, out } = await runGoal("laliga.goalbot.dev", "La Liga", "ESP", 7000021, GOAL_BEL, "Real Madrid", "Barcelona", "Jude Bellingham", 66, "80'", false);
     check("C-MIN-01 control: the goal posts", out.length === 1, JSON.stringify(out).slice(0, 120));
-    const mk = await minuteKeysOf(env, out[0].message, 7000021);
-    check("C-MIN-01 control: minute keys ARE claimed", mk.length >= 1, JSON.stringify(mk));
+    // 2026-12-03 (wave6 K1-F01): out[0] hygiene, same as C-EVK-02 — a short
+    // feed records a failure, never crashes the file.
+    const mk = out.length === 1 ? await minuteKeysOf(env, out[0].message, 7000021) : [];
+    check("C-MIN-01 control: minute keys ARE claimed", mk.length >= 1, out.length === 1 ? JSON.stringify(mk) : "runFeed returned " + out.length + " items");
   }
   {
     // Dry mode: the goal IS processed — a preview out entry is pushed (the
@@ -631,8 +883,9 @@ console.log("== C-MIN-01 ==");
     const { env, out } = await runGoal("epl.goalbot.dev", "English Premier League", "ENG", 7000023, "GOAL! 10' — Mohamed Salah scores for Liverpool. Liverpool 1–0 Brentford. English Premier League", "Liverpool", "Brentford", "Mohamed Salah", 10, "25'", false, { EV_DEDUPE: "false" });
     check("C-MIN-01 EV_DEDUPE=false: the item is still processed and posts", out.length === 1 && posted.length - m0 === 1, JSON.stringify(out).slice(0, 120));
     check("C-MIN-01 EV_DEDUPE=false: NO ev: keys claimed at all (whole dedupe block skipped)", ![...env._store.keys()].some((k) => k.startsWith("ev:")), JSON.stringify([...env._store.keys()].filter((k) => k.startsWith("ev:"))));
-    const mk = await minuteKeysOf(env, out[0].message, 7000023);
-    check("C-MIN-01 EV_DEDUPE=false: NO minute keys claimed", mk.length === 0, JSON.stringify(mk));
+    // 2026-12-03 (wave6 K1-F01): out[0] hygiene, same as C-EVK-02.
+    const mk3 = out.length === 1 ? await minuteKeysOf(env, out[0].message, 7000023) : [];
+    check("C-MIN-01 EV_DEDUPE=false: NO minute keys claimed", mk3.length === 0, out.length === 1 ? JSON.stringify(mk3) : "runFeed returned " + out.length + " items");
   }
   globalThis.fetch = realFetch;
 }
@@ -653,30 +906,39 @@ console.log("== C-MIN-03 ==");
   bundle = { leagues: [{ name: "Saudi Pro League", ccode: "SAU", matches: [{ id: 7000024, home: { name: "Al Nassr" }, away: { name: "Al Hilal" }, status: { started: true, finished: false } }] }] };
   details = new Map([[7000024, detGoal(7000024, "Al Nassr", "Al Hilal", 2, 0, [G(55, true, "Cristiano Ronaldo", 1, 0)], "70'")]]);
   const env = makeEnv(BASE_ENV);
+  // 2026-12-03 (wave6 K1-F01): KO seed, same as C-EVK-03 — the Auxerre
+  // invariant seals a first goal on the KO card; without it run 1 holds
+  // and out1[0] below crashes.
+  await env.STATE.put(koSharedKey("Al Nassr", "Al Hilal", ymdOf(new Date())), "1");
   await env.STATE.put("last:" + SAUDI, iso(10));
   const m0 = posted.length;
   const out1 = await runFeed(env, false);
   check("C-MIN-03 run 1 posts the goal", posted.length - m0 === 1, JSON.stringify(out1).slice(0, 120));
   const day = new Date().toISOString().slice(0, 10);
-  const evK = "ev:" + (await sha16(evKey("goal", out1[0].message, day)));
+  // 2026-12-03 (wave6 K1-F01): out[0] hygiene — a short feed records a
+  // failure instead of crashing; the run-2 checks below are skipped when
+  // run 1 posted nothing (their keys do not exist).
+  const evK = out1.length === 1 ? "ev:" + (await sha16(evKey("goal", out1[0].message, day))) : null;
   const scoreK = goalEvKey(7000024, "2-0");
   const pdayK = [...env._store.keys()].find((k) => k.startsWith("pday:"));
   const pday1 = pdayK ? await env.STATE.get(pdayK) : null;
-  await unclaim(env, evK);
-  await unclaim(env, scoreK);
+  if (evK) {
+    await unclaim(env, evK);
+    await unclaim(env, scoreK);
+  }
   await env.STATE.put("last:" + SAUDI, iso(10));
   const out2 = await runFeed(env, false);
-  check("C-MIN-03 run 2 posts nothing new", posted.length - m0 === 1, JSON.stringify(out2).slice(0, 200));
+  check("C-MIN-03 run 2 posts nothing new", evK !== null && posted.length - m0 === 1, evK === null ? "run 1 posted nothing, run 2 not attempted" : JSON.stringify(out2).slice(0, 200));
   const g = await readGuardLog();
-  check("C-MIN-03 run 2 logs dup_goal_min", g.some((x) => x.what === "dup_goal_min"), JSON.stringify(g.map((x) => x.what).slice(-8)));
+  check("C-MIN-03 run 2 logs dup_goal_min", evK !== null && g.some((x) => x.what === "dup_goal_min"), JSON.stringify(g.map((x) => x.what).slice(-8)));
   const pday2 = pdayK ? await env.STATE.get(pdayK) : null;
   // Net zero: run 2's tick reserves a day-cap slot at tick start and the dup
   // branch's capUndo releases it again, so the dup consumes no slot — the
   // count after run 2 equals the count after run 1. (An earlier draft asserted
   // a strict decrement; that misreads capUndo, which undoes THIS run's
   // reservation, not run 1's post.)
-  check("C-MIN-03 run 2 capUndos the day cap (dup consumes no net slot)", pday2 === pday1, `pday ${pday1} -> ${pday2}`);
-  check("C-MIN-03 run 2 leaves the ev: key unclaimed", (await env.STATE.get(evK)) === null);
+  check("C-MIN-03 run 2 capUndos the day cap (dup consumes no net slot)", evK !== null && pday2 === pday1, `pday ${pday1} -> ${pday2}`);
+  check("C-MIN-03 run 2 leaves the ev: key unclaimed", evK !== null && (await env.STATE.get(evK)) === null);
   globalThis.fetch = realFetch;
 }
 
@@ -818,7 +1080,9 @@ console.log("== C-INV-01 ==");
     await env.STATE.put("last:" + LIGUE1, iso(10));
     const m0 = posted.length;
     const out = await runFeed(env, false);
-    const r = await mcPublish(env, out[0].message, "ft", true, { id: "fm7000014" }, "mcft:7000014", false, { home: "تروا", away: "باريس سان جيرمان", homeEn: "ESTAC Troyes", awayEn: "Paris Saint-Germain", hs: 3, as: 1, lgEn: "Ligue 1" });
+    // 2026-12-03 (wave6 K1-F01): out[0] hygiene — a short feed records a
+    // failure, never crashes the file.
+    const r = out.length === 1 ? await mcPublish(env, out[0].message, "ft", true, { id: "fm7000014" }, "mcft:7000014", false, { home: "تروا", away: "باريس سان جيرمان", homeEn: "ESTAC Troyes", awayEn: "Paris Saint-Germain", hs: 3, as: 1, lgEn: "Ligue 1" }) : null;
     check("C-INV-01(a) Troyes FT: feed+mc publishes exactly once", posted.length - m0 === 1 && r === false, `posts=${posted.length - m0} mc=${r}`);
   }
   // (b) Arsenal-Chelsea HT feed+mc (2-1 variant: EVK-05's control already
@@ -834,7 +1098,8 @@ console.log("== C-INV-01 ==");
     await env.STATE.put("last:epl.goalbot.dev", iso(10));
     const m0 = posted.length;
     const out = await runFeed(env, false);
-    const r = await mcPublish(env, out[0].message, "ht", true, { id: "fm7000015" }, "mcht:7000015", false, { home: "أرسنال", away: "تشيلسي", homeEn: "Arsenal", awayEn: "Chelsea", hs: 2, as: 1, lgEn: "English Premier League" });
+    // 2026-12-03 (wave6 K1-F01): out[0] hygiene, same as (a).
+    const r = out.length === 1 ? await mcPublish(env, out[0].message, "ht", true, { id: "fm7000015" }, "mcht:7000015", false, { home: "أرسنال", away: "تشيلسي", homeEn: "Arsenal", awayEn: "Chelsea", hs: 2, as: 1, lgEn: "English Premier League" }) : null;
     check("C-INV-01(b) Arsenal-Chelsea HT: feed+mc publishes exactly once", posted.length - m0 === 1 && r === false, `posts=${posted.length - m0} mc=${r}`);
   }
   // (c) Salah goal feed+mc (45' 2-0: MIN-01's EV_DEDUPE run already claimed
@@ -845,10 +1110,14 @@ console.log("== C-INV-01 ==");
     bundle = { leagues: [{ name: "English Premier League", ccode: "ENG", matches: [{ id: 7000016, home: { name: "Liverpool" }, away: { name: "Brentford" }, status: { started: true, finished: false } }] }] };
     details = new Map([[7000016, detGoal(7000016, "Liverpool", "Brentford", 2, 0, [G(45, true, "Mohamed Salah", 1, 0)], "60'")]]);
     const env = makeEnv(BASE_ENV);
+    // 2026-12-03 (wave6 K1-F01): KO seed, same as C-EVK-03 — a lone goal
+    // holds on the Auxerre invariant without it.
+    await env.STATE.put(koSharedKey("Liverpool", "Brentford", ymdOf(new Date())), "1");
     await env.STATE.put("last:epl.goalbot.dev", iso(10));
     const m0 = posted.length;
     const out = await runFeed(env, false);
-    const r = await mcPublish(env, out[0].message, "goal", true, { id: "fm7000016" }, "mcgoal:7000016", false, { home: "ليفربول", away: "برينتفورد", homeEn: "Liverpool", awayEn: "Brentford", hs: 2, as: 0, lgEn: "English Premier League" }, "2-0", "45");
+    // 2026-12-03 (wave6 K1-F01): out[0] hygiene, same as (a).
+    const r = out.length === 1 ? await mcPublish(env, out[0].message, "goal", true, { id: "fm7000016" }, "mcgoal:7000016", false, { home: "ليفربول", away: "برينتفورد", homeEn: "Liverpool", awayEn: "Brentford", hs: 2, as: 0, lgEn: "English Premier League" }, "2-0", "45") : null;
     check("C-INV-01(c) Salah goal: feed+mc publishes exactly once", posted.length - m0 === 1 && r === false, `posts=${posted.length - m0} mc=${r}`);
   }
   // (d) Sabah HT mcPublish T+41 replay, fresh fmId.
@@ -914,6 +1183,11 @@ console.log("== C-INV-03 ==");
   bundle = { leagues: [{ name: "Ligue 1", ccode: "FRA", matches: [{ id: 7000025, home: { name: "Paris Saint-Germain" }, away: { name: "Marseille" }, status: { started: true, finished: false } }] }] };
   details = new Map([[7000025, detGoal(7000025, "Paris Saint-Germain", "Marseille", 1, 0, [G(23, true, "Ousmane Dembele", 0, 0)], "40'")]]);
   const env = makeEnv(BASE_ENV);
+  // 2026-12-03 (wave6 K1-F01): KO seed, same as C-EVK-03 — a lone goal
+  // holds on the Auxerre invariant without it. The day is the EVENT day
+  // (20261130, from indexedAt), not the wall-clock day: the seal gate keys
+  // on the item's indexedAt, and run 2 happens after midnight.
+  await env.STATE.put(koSharedKey("Paris Saint-Germain", "Marseille", "20261130"), "1");
   const m0 = posted.length;
   Date.now = () => Date.parse("2026-11-30T23:55:00Z");
   try {
