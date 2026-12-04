@@ -15957,14 +15957,14 @@ const SAU_CUP_RE = /King'?s Cup|King Cup/i; // FotMob name unverified — v2 sou
 // 2026-11-21 (Momo approved 11:53 CET, Q10: add Qadsiah; deadline Fri 4 Dec
 // 18:30 CET, Al-Nassr vs Qadsiah). Qadsiah 2nd,
 // 28 pts (Hilal 30, Nassr 28, Ittihad 24, NEOM 22, Ahli 21). NEOM added
-// 2026-11-24 (radical fix, audit 24 Nov — PROPOSED, needs Momo's approval).
+// 2026-11-24 (radical fix, audit 24 Nov — APPROVED by Momo 4 Dec 2026).
 // teamKey collapses hyphens, so "Al Qadsiah" covers "Al-Qadsiah" and
 // "Al Qadisiyah" covers "Al-Qadisiyah" (two distinct keys: qadsiah/qadisiyah).
 const SAU_BIG4 = ["Al-Hilal Saudi FC", "Al Hilal", "Al-Hilal", "Al Hilal SFC",
   "Al-Nassr", "Al Nassr", "Al Nassr FC", "Al-Ittihad FC", "Al Ittihad",
   "Al-Ahli Jeddah", "Al Ahli", "Al Ahli SFC",
   "Al-Qadsiah", "Al Qadsiah", "Al Qadisiyah",
-  "NEOM", "Neom SC", "Neom"]; // 2026-11-24 (radical fix, audit 24 Nov — PROPOSED, needs Momo's approval): NEOM 8th in debut season 2025-26, 5th/6th in 2026-27 (22 pts) — same PIF-backed riser profile as Qadsiah when it was added. Caveat: ~140K followers, zero titles, zero history — sporting merit only.
+  "NEOM", "Neom SC", "Neom"]; // 2026-11-24 (radical fix, audit 24 Nov — APPROVED by Momo 4 Dec 2026): NEOM 8th in debut season 2025-26, 5th/6th in 2026-27 (22 pts) — same PIF-backed riser profile as Qadsiah when it was added. Caveat: ~140K followers, zero titles, zero history — sporting merit only.
 const SAU_BIG4_K = keySet(SAU_BIG4);
 const isSauBig = (n) => { const t = teamKey(n || ""); return !!t.k && !t.women && !t.youth && SAU_BIG4_K.has(t.k); };
 // Keys on the LEAGUE STRING only — never on team names ("Al Ahli" collides with
@@ -15998,7 +15998,7 @@ const BRA_BIG8 = ["Flamengo", "Corinthians", "Santos", "Palmeiras",
   "Grêmio", "Gremio", "Atlético Mineiro", "Atletico Mineiro",
   "Atlético-MG", "Atletico-MG",
   "Botafogo",
-  "Cruzeiro", "Fluminense"]; // owner 2026-11-24 (Momo): Botafogo added — 2024 Brasileirão + Libertadores champions; BOT–SAO 2026-11-23 missed every live event without it. Cruzeiro/Fluminense added 2026-11-24 (radical fix, audit 24 Nov — PROPOSED, needs Momo's approval): Cruzeiro 3rd in 2025 AND 2026, 11.1M followers (above the list's own ~7M cut); Fluminense 5th/4th, 10M followers, 2023 Libertadores winners. Name kept (now 11 clubs) to avoid churning every reference.
+  "Cruzeiro", "Fluminense"]; // owner 2026-11-24 (Momo): Botafogo added — 2024 Brasileirão + Libertadores champions; BOT–SAO 2026-11-23 missed every live event without it. Cruzeiro/Fluminense added 2026-11-24 (radical fix, audit 24 Nov — APPROVED by Momo 4 Dec 2026): Cruzeiro 3rd in 2025 AND 2026, 11.1M followers (above the list's own ~7M cut); Fluminense 5th/4th, 10M followers, 2023 Libertadores winners. Name kept (now 11 clubs) to avoid churning every reference.
 const BRA_BIG8_K = keySet(BRA_BIG8);
 const isBraBig = (n) => { const t = teamKey(n || ""); return !!t.k && !t.women && !t.youth && BRA_BIG8_K.has(t.k); };
 function isBraDomestic(league, actor) {
@@ -16029,7 +16029,7 @@ const ARG_BIG6 = ["River Plate", "Club Atlético River Plate",
   "San Lorenzo", "San Lorenzo de Almagro",
   "Estudiantes de La Plata", "Estudiantes La Plata",
   "Rosario Central", "Club Atlético Rosario Central",
-  "Talleres", "Club Atlético Talleres", "Talleres de Córdoba"]; // 2026-11-24 (radical fix, audit 24 Nov — PROPOSED, needs Momo's approval): Rosario Central 2025 aggregate champions (66 pts), 1.83M followers (more than listed Estudiantes); Talleres 2.44M followers, runners-up 2023 AND 2024. Name kept (now 8 clubs) to avoid churning every reference.
+  "Talleres", "Club Atlético Talleres", "Talleres de Córdoba"]; // 2026-11-24 (radical fix, audit 24 Nov — APPROVED by Momo 4 Dec 2026): Rosario Central 2025 aggregate champions (66 pts), 1.83M followers (more than listed Estudiantes); Talleres 2.44M followers, runners-up 2023 AND 2024. Name kept (now 8 clubs) to avoid churning every reference.
 const ARG_BIG6_K = keySet(ARG_BIG6);
 const isArgBig = (n) => { const t = teamKey(n || ""); return !!t.k && !t.women && !t.youth && ARG_BIG6_K.has(t.k); };
 function isArgDomestic(league, actor) {
