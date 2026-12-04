@@ -297,7 +297,7 @@ console.log("== I. kickoff cold burst still fits under the new reserve ==");
   fetchCalls = 0;
   const out = await kickoffTick(env);
   check("cold kickoff: no KO posts on empty boards", out.length, 0);
-  check("cold kickoff: 30 ESPN scoreboards (M4 pin, by category)", cat.scoreboard, 30);
+  check("cold kickoff: 32 ESPN scoreboards (M4 pin, by category)", cat.scoreboard, 32); // 2026-12-04 (Coppa Italia coverage): was 30, +2 for the ita.coppa_italia ESPN arm (16 leagues x 2 days)
   // 2026-12-02 rebase: midnight straddle — fmStartedSet loads the UTC days
   // [yesterday, today] while fotmobDay loads the Algiers days [today,
   // yesterday] (Africa/Algiers is UTC+1, no DST). When CET and UTC share a
@@ -307,17 +307,17 @@ console.log("== I. kickoff cold burst still fits under the new reserve ==");
   // written for the evening case. straddle is 1 exactly in that window.
   const straddle = ymd(new Date(Date.now() + 3600000)) !== ymd(new Date()) ? 1 : 0;
   check("cold kickoff: 2 FotMob bundles (M4 pin, by category)", cat.bundle, 2 + straddle);
-  // True total is 38, not the budget test's 32: its stub THROWS (uncounted) on the
+  // True total is 40, not the budget test's 34: its stub THROWS (uncounted) on the
   // 6 src-leg fetches (365Scores/TSDB/FotMob-fixtures for alg/sau/egy KO detection).
-  // 4 of those 6 are counted, so cold-tick subN lands at 36 — 1 past the 35 reserve
+  // 4 of those 6 are counted, so cold-tick subN lands at 38 — 3 past the 35 reserve
   // stop. That is PRE-EXISTING (verified identical on pristine main): the reserve
   // stop governs the ESPN burst loop only; the src legs run outside it. mustCover
-  // still starts a cold tick with 9 left, and the wrapper's loud crossing log +
+  // still starts a cold tick with 7 left, and the wrapper's loud crossing log +
   // the rescue leg's hard refusal are the backstop if a busier tick spends more.
   // No assertion on the reserve here beyond the constant pin in block A + the burst pins above.
-  check("cold kickoff: true total fetches incl. src legs", fetchCalls, 38 + straddle);
-  check("cold kickoff: subN is 36 (pre-existing, same on pristine)", subCount(env), 36 + straddle);
-  check("cold kickoff: budget left is 9", mcBudgetLeft(env), 9 - straddle);
+  check("cold kickoff: true total fetches incl. src legs", fetchCalls, 40 + straddle);
+  check("cold kickoff: subN is 38 (Coppa arm +2; reserve stop governs the ESPN burst loop only)", subCount(env), 38 + straddle);
+  check("cold kickoff: budget left is 7", mcBudgetLeft(env), 7 - straddle);
 }
 
 console.log("== J. rescue resolves by team names when the record has no real ESPN id ==");
