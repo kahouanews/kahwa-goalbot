@@ -382,17 +382,40 @@ const okJob = async () => ({ ok: true, status: 200, json: async () => ({ ok: tru
   check("feedSplitTick via binding: logs feed_split_ok", (await guardWhats(env)).includes("feed_split_ok"));
 }
 {
-  // 2026-11-25 (subrequest-budget fix): feedSplitTick binding throw -> SKIPPED (same as a URL failure — never inline)
+  // 2026-12-04 (feed-outage fix F2): feedSplitTick binding throw -> the retry
+  // uses the OTHER transport (URL self-fetch) instead of re-calling the dead
+  // binding — the split RECOVERS when the URL transport works. Never inline:
+  // the feed still runs in its own invocation (fresh budget), 0 feed fetches.
+  // (Before F2 the retry re-called the binding and the tick SKIPPED.)
   await drainGuard();
   const binding = makeBinding(async () => { throw new Error("binding down"); });
   const env = makeEnv({ FEED_SELF: binding });
   await env.STATE.put("feed:lastrun", new Date(Date.now() - 30000).toISOString());
   jobCalls = []; bskyCalls = 0; bskyMode = "empty";
+  jobBehavior = async () => ({ ok: true, status: 200, json: async () => ({ ok: true, dry: false, posted: 0, ms: 5 }) });
   const r = await feedSplitTick(env);
-  check("feedSplitTick binding-throw: returns 'skipped'", r === "skipped", String(r));
-  check("feedSplitTick binding-throw: NO global fetch, 0 feed fetches", jobCalls.length === 0 && bskyCalls === 0, JSON.stringify({ jobCalls, bskyCalls }));
+  check("feedSplitTick binding-throw: returns 'split-recovered' (retry via URL)", r === "split-recovered", String(r));
+  check("feedSplitTick binding-throw: binding called ONCE, exactly one URL self-fetch (the retry)", binding.calls.length === 1 && jobCalls.length === 1, JSON.stringify({ binding: binding.calls.length, jobCalls }));
+  check("feedSplitTick binding-throw: 0 feed fetches (never inline)", bskyCalls === 0, String(bskyCalls));
   const whats = await guardWhats(env);
-  check("feedSplitTick binding-throw: logs feed_split_fail + feed_split_skip, NO feed_inline_fallback", whats.includes("feed_split_fail") && whats.includes("feed_split_skip") && !whats.includes("feed_inline_fallback"), JSON.stringify(whats));
+  check("feedSplitTick binding-throw: logs feed_split_fail + feed_split_ok + feed_watchdog_recover, NO feed_split_skip, NO feed_inline_fallback", whats.includes("feed_split_fail") && whats.includes("feed_split_ok") && whats.includes("feed_watchdog_recover") && !whats.includes("feed_split_skip") && !whats.includes("feed_inline_fallback"), JSON.stringify(whats));
+}
+{
+  // 2026-12-04 (feed-outage fix F2): binding down AND URL down -> SKIPPED
+  // (both transports tried once each); never inline; HWM held.
+  await drainGuard();
+  const binding = makeBinding(async () => { throw new Error("binding down"); });
+  const env = makeEnv({ FEED_SELF: binding });
+  await env.STATE.put("feed:lastrun", new Date(Date.now() - 30000).toISOString());
+  const before = await env.STATE.get("feed:lastrun");
+  jobCalls = []; bskyCalls = 0; bskyMode = "empty";
+  jobBehavior = async () => { throw new Error("self-fetch blocked"); };
+  const r = await feedSplitTick(env);
+  check("feedSplitTick both-transports-down: returns 'skipped'", r === "skipped", String(r));
+  check("feedSplitTick both-transports-down: binding called ONCE + one URL retry (2 attempts, 0 feed fetches)", binding.calls.length === 1 && jobCalls.length === 1 && bskyCalls === 0, JSON.stringify({ binding: binding.calls.length, jobCalls, bskyCalls }));
+  check("feedSplitTick both-transports-down: lastrun UNCHANGED (HWM held)", (await env.STATE.get("feed:lastrun")) === before);
+  const whats = await guardWhats(env);
+  check("feedSplitTick both-transports-down: logs feed_split_fail + feed_split_skip, NO feed_inline_fallback", whats.includes("feed_split_fail") && whats.includes("feed_split_skip") && !whats.includes("feed_inline_fallback"), JSON.stringify(whats));
 }
 
 // ---------- (10) Stage 2 wiring pin: the per-minute scheduled chain splits the feed, not run() directly ----------
