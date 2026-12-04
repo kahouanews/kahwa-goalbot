@@ -57,9 +57,9 @@ const TEAMS = {
 // Only popular clubs: a match is posted only if one side is in this list (user, 2026-10-25)
 const BIG = new Set([
   "Manchester City","Man City","Manchester United","Man United","Liverpool","Arsenal","Chelsea","Tottenham","Newcastle","Newcastle United", // 2026-11-29 (pre-flight HIGH-1): the full spelling — BIG held bare "Newcastle" only, so bigTeam("Newcastle United") was false and Brighton–Newcastle went silent on the automated paths (lineup posts via popular(), KO/goals/HT/FT all null). Mirrors the literal "Manchester United" entry; TEAMS is NOT changed (mapping the full form to نيوكاسل would corrupt the rendered name).
-  "Real Madrid","Barcelona","Atletico Madrid","Atlético Madrid",
-  "Inter","AC Milan","Juventus","Napoli","AS Roma","Roma",
-  "Bayern München","Bayern Munich","Borussia Dortmund",
+  "Real Madrid","Barcelona","Atletico Madrid","Atlético Madrid","Sevilla","Villarreal", // 2026-12-04 (Momo, BIG-list): Sevilla + Villarreal join BIG
+  "Inter","AC Milan","Juventus","Napoli","AS Roma","Roma","Atalanta","Fiorentina", // 2026-12-04 (Momo, BIG-list): Atalanta + Fiorentina join BIG
+  "Bayern München","Bayern Munich","Borussia Dortmund","Bayer Leverkusen","Leverkusen", // 2026-12-04 (Momo, BIG-list): Leverkusen joins BIG (bare form needed — teamKey does not normalize it to "bayer leverkusen")
   "Paris Saint-Germain","Paris Saint Germain","PSG","Marseille",
   "Al-Hilal Saudi FC","Al Hilal","Al-Hilal","Al-Nassr","Al Nassr","Al-Ittihad FC","Al Ittihad","Al-Ahli Jeddah","Al Ahli","Al Ahli SFC","Al-Qadsiah","Al Qadsiah","Al Qadisiyah","NEOM","Neom SC","Neom", // 2026-11-24: Qadsiah was in SAU_BIG4 (Momo Q10, 21 Nov) but not in BIG — same latent mismatch as Botafogo. NEOM added 2026-11-24 (radical fix, audit 24 Nov: 8th debut season, 5th/6th now — same riser profile as Qadsiah)
   "Flamengo","Corinthians","Santos","Palmeiras","São Paulo","Sao Paulo","Vasco da Gama","Vasco Da Gama","Grêmio","Gremio","Atlético Mineiro","Atletico Mineiro","Atlético-MG","Atletico-MG","Botafogo","Cruzeiro","Fluminense","Bahia", // 2026-11-24 (Botafogo incident): a league-list club MUST also be in BIG, or the general small-match gate + popular() disagree with the league gate. Cruzeiro/Fluminense added 2026-11-24 (radical fix, audit 24 Nov: 3rd/4th, 11.1M/10M followers). Bahia added 2026-12-04 (Momo: "إيه، زيدو" — 5th, 60 pts; same league-list invariant)

@@ -244,15 +244,16 @@ console.log("== 6. FotMob bundle arm: ESPN empty, 26 Nov bundle resolves the key
 console.log("== 7. no-new-posts guard: every UECL pairing still gates 'small' ==");
 {
   // All 18 UECL matches, ESPN displayNames (FIXTURES-2026-11-26.md, live 25 Nov).
-  // No UECL team is big/popular/top, so koGatePass must return "small" for all —
-  // the CREST_ALL addition changes crest resolution only, never posting.
+  // 17 pairings stay "small" (no big team); Borac–Atalanta now PASSES —
+  // Atalanta joined BIG on 4 Dec 2026 (Momo BIG-list), so the one-big rule
+  // applies. The CREST_ALL addition still changes crest resolution only.
   const pairings = [
     ["Kairat Almaty", "Mjällby AIF"], ["Ajax Amsterdam", "FC Thun"],
     ["Brighton & Hove Albion", "CSU Craiova"], ["Egnatia", "Lincoln Red Imps"],
     ["Heart of Midlothian", "AS Monaco"], ["Iberia 1999", "Getafe"],
     ["Jablonec", "FC Lugano"], ["Kauno Zalgiris", "Riga FC"],
     ["Pafos", "FC Midtjylland"], ["SK Brann", "AGF"],
-    ["Borac Banja Luka", "Atalanta"], ["Braga", "KuPS Kuopio"],
+    ["Braga", "KuPS Kuopio"],
     ["CSKA Sofia", "Trabzonspor"], ["FC Nordsjælland", "Panathinaikos"],
     ["Hajduk Split", "Sint-Truidense"], ["Inter D'Escaldes", "F.C. København"],
     ["KAA Gent", "Red Star Belgrade"], ["SC Freiburg", "FC Twente"],
@@ -261,6 +262,7 @@ console.log("== 7. no-new-posts guard: every UECL pairing still gates 'small' ==
     const g = koGatePass({ home, away, lgName: "UEFA Conference League" }, "UEFA Conference League");
     ok("koGatePass small: " + home + " vs " + away, g === "small", "got=" + JSON.stringify(g));
   }
+  ok("koGatePass passes: Borac Banja Luka vs Atalanta (Atalanta BIG, 4 Dec)", koGatePass({ home: "Borac Banja Luka", away: "Atalanta", lgName: "UEFA Conference League" }, "UEFA Conference League") === "");
   ok("spec example: KAA Gent vs Red Star Belgrade is small", koGatePass({ home: "KAA Gent", away: "Red Star Belgrade", lgName: "UEFA Conference League" }, "UEFA Conference League") === "small");
 }
 
