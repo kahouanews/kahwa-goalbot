@@ -69,10 +69,11 @@ const g4 = "GOAL! 44' — R. Veiga scores for Palmeiras. Palmeiras 1–0 Corinth
 const ar4 = await toArabic(g4, BRA);
 check("Copa do Brasil Palmeiras–Corinthians posts (both big)", ar4 !== null && ar4.startsWith("⚽") && ar4.includes("كأس البرازيل"), "got: " + (ar4 || "null").slice(0, 80));
 
-// 9. One-big goal — must be suppressed (Momo's strict rule)
-const g5 = "GOAL! 30' — G. Barbosa scores for Flamengo. Flamengo 1–0 Bahia. Serie A";
+// 9. One-big goal — must be suppressed (Momo's strict rule; Mirassol is the
+// one-big example now — Bahia joined BRA_BIG8 2026-12-04, see case 32)
+const g5 = "GOAL! 30' — G. Barbosa scores for Flamengo. Flamengo 1–0 Mirassol. Serie A";
 const ar5 = await toArabic(g5, BRA);
-check("Flamengo–Bahia goal suppressed (one big)", ar5 === null, "got: " + (ar5 || "").slice(0, 60));
+check("Flamengo–Mirassol goal suppressed (one big)", ar5 === null, "got: " + (ar5 || "").slice(0, 60));
 
 // 10. One-big FT — must be suppressed too (gate is above the FT exception)
 const ft2 = "🏁 FULLTIME — Corinthians 2–0 Mirassol. Serie A";
@@ -114,15 +115,17 @@ const ft6 = "🏁 FULLTIME — Flamengo U20 2–0 Palmeiras U20. Copa do Brasil 
 const arFt6 = await toArabic(ft6, BRA);
 check("Copa do Brasil U20 FT suppressed (youth cup)", arFt6 === null, "got: " + (arFt6 || "").slice(0, 60));
 
-// 18. Senior Copa do Brasil one-big — must be suppressed
-const g9 = "GOAL! 71' — G. Barbosa scores for Flamengo. Flamengo 1–0 Bahia. Copa do Brasil";
+// 18. Senior Copa do Brasil one-big — must be suppressed (Mirassol is the
+// one-big example now — Bahia joined BRA_BIG8 2026-12-04, see case 32)
+const g9 = "GOAL! 71' — G. Barbosa scores for Flamengo. Flamengo 1–0 Mirassol. Copa do Brasil";
 const ar9 = await toArabic(g9, BRA);
-check("Copa do Brasil Flamengo–Bahia suppressed (one big)", ar9 === null, "got: " + (ar9 || "").slice(0, 60));
+check("Copa do Brasil Flamengo–Mirassol suppressed (one big)", ar9 === null, "got: " + (ar9 || "").slice(0, 60));
 
-// 19. Must-cover one-big — must be suppressed
-const g10 = "GOAL! 23' — G. Barbosa scores for Flamengo. Flamengo 1–0 Bahia. Brazilian Serie A";
+// 19. Must-cover one-big — must be suppressed (Mirassol is the one-big
+// example now — Bahia joined BRA_BIG8 2026-12-04, see case 32)
+const g10 = "GOAL! 23' — G. Barbosa scores for Flamengo. Flamengo 1–0 Mirassol. Brazilian Serie A";
 const ar10 = await toArabic(g10, MC);
-check("must-cover Flamengo–Bahia suppressed (one big)", ar10 === null, "got: " + (ar10 || "").slice(0, 60));
+check("must-cover Flamengo–Mirassol suppressed (one big)", ar10 === null, "got: " + (ar10 || "").slice(0, 60));
 
 // 20. ITALY CONTROL: seriea actor "Serie A" both-big posts, labelled Italian (unchanged)
 const gi = "GOAL! 10' — L. Martinez scores for Inter. Inter 1–0 Juventus. Serie A";
@@ -145,9 +148,10 @@ check("manual Serie A posts as Italian (documented, unchanged)", arm !== null &&
 const ko0 = koGatePass({ home: "Flamengo", away: "Palmeiras" }, "Brazilian Serie A");
 check("kickoff Flamengo–Palmeiras passes (both big)", ko0 === "", "got: " + ko0);
 
-// 24. KICKOFF gate: Brazil one-big kickoff blocked
-const ko1 = koGatePass({ home: "Flamengo", away: "Bahia" }, "Brazilian Serie A");
-check("kickoff Flamengo–Bahia blocked (one big)", ko1 === "brazil", "got: " + ko1);
+// 24. KICKOFF gate: Brazil one-big kickoff blocked (Mirassol is the one-big
+// example now — Bahia joined BRA_BIG8 2026-12-04, see case 34)
+const ko1 = koGatePass({ home: "Flamengo", away: "Mirassol" }, "Brazilian Serie A");
+check("kickoff Flamengo–Mirassol blocked (one big)", ko1 === "brazil", "got: " + ko1);
 
 // 25. KICKOFF gate: Italy unaffected
 const ko2 = koGatePass({ home: "Inter", away: "Lecce" }, "Italian Serie A");
@@ -200,6 +204,28 @@ check("pl Diógenes Vinicius da Silva -> ديوغينيس", pl("Diógenes Vinici
 // Diego Caito (no K); pin the table entry (the published Arabic "ديغو كايتو"
 // was already the correct rendering of "Caito", so this is a pin, not a fix).
 check("pl Diego Caito -> دييغو كايتو", pl("Diego Caito", "Santos") === "دييغو كايتو", "got: " + pl("Diego Caito", "Santos"));
+
+// 32. BAHIA (owner 2026-12-04, Momo: "إيه، زيدو" — finished 5th, 60 pts,
+// beat Atlético-MG 2–1 in the finale): Bahia–Atlético-MG goal posts.
+const gBah = "GOAL! 55' — E. Santos scores for Bahia. Bahia 1–0 Atlético-MG. Serie A";
+const arBah = await toArabic(gBah, BRA);
+check("Bahia–Atlético-MG goal posts (Bahia big now)", arBah !== null && arBah.startsWith("⚽") && arBah.includes("باهيا") && arBah.includes("أتلتيكو مينيرو"), "got: " + (arBah || "null").slice(0, 80));
+
+// 33. BAHIA: Bahia–Atlético-MG FT posts (the real finale score)
+const ftBah = "🏁 FULLTIME — Bahia 2–1 Atlético-MG. Serie A";
+const arFtBah = await toArabic(ftBah, BRA);
+check("Bahia–Atlético-MG FT posts (Bahia big now)", arFtBah !== null && arFtBah.startsWith("🏁") && arFtBah.includes("باهيا"), "got: " + (arFtBah || "null").slice(0, 60));
+
+// 34. BAHIA: kickoff Bahia–Flamengo passes (both big)
+const koBah = koGatePass({ home: "Bahia", away: "Flamengo" }, "Brazilian Serie A");
+check("kickoff Bahia–Flamengo passes (both big)", koBah === "", "got: " + koBah);
+
+// 35. BAHIA: Bahia vs a non-big club still blocked (both-big rule unchanged)
+const koBah2 = koGatePass({ home: "Bahia", away: "Mirassol" }, "Brazilian Serie A");
+check("kickoff Bahia–Mirassol blocked (one big)", koBah2 === "brazil", "got: " + koBah2);
+const gBah2 = "GOAL! 30' — E. Santos scores for Bahia. Bahia 1–0 Mirassol. Serie A";
+const arBah2 = await toArabic(gBah2, BRA);
+check("Bahia–Mirassol goal suppressed (one big)", arBah2 === null, "got: " + (arBah2 || "").slice(0, 60));
 
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
