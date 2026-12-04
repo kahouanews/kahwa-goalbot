@@ -137,12 +137,13 @@ const resetScenario = (s = {}) => { Object.assign(scenario, { s365: "ok", ihf: "
 
 // ---------- (4) EMPTY-LIST RULE — comp 644 has no fixtures yet ----------
 // Empty PRIMARY + no TSDB game for the day (20261130) is the comp-644 shape:
-// { ok:true, via:"none", games:[] } — no post, no error, no throw.
+// { ok:true, via:"tsdb", games:[], reason:"no_games_today" } — no post, no
+// error, no throw. G4-06: a clean empty day is via tsdb, never via none.
 {
   resetScenario({ s365: "empty" });
   const env = fakeEnv();
   const out = await srcHandballDay(env, "20261130");
-  ok("E1 empty everywhere on an off-day -> ok:true via:none games:[]", out.ok === true && out.via === "none" && Array.isArray(out.games) && out.games.length === 0, JSON.stringify(out));
+  ok("E1 empty everywhere on an off-day -> ok:true via:tsdb games:[] reason:no_games_today", out.ok === true && out.via === "tsdb" && Array.isArray(out.games) && out.games.length === 0 && out.reason === "no_games_today", JSON.stringify(out));
   // Same empty PRIMARY, but TSDB has a game for the day -> failover still works.
   resetScenario({ s365: "empty" });
   const env2 = fakeEnv();
@@ -163,11 +164,13 @@ const resetScenario = (s = {}) => { Object.assign(scenario, { s365: "ok", ihf: "
 }
 
 // ---------- (6) TSDB schedule-only (scores in payload are ignored) ----------
+// G4-06: srcHbFetchTsdb returns the typed { ok, games, reason } result.
 {
   resetScenario();
   const env = fakeEnv();
-  const games = await srcHbFetchTsdb(env, "20261128");
-  ok("T1 TSDB returns only the 20261128 game (day filter)", games.length === 1 && games[0].id === "tsdb:9001", JSON.stringify(games));
+  const r = await srcHbFetchTsdb(env, "20261128");
+  const games = r.games;
+  ok("T1 TSDB returns only the 20261128 game (day filter) as {ok:true, games}", r.ok === true && games.length === 1 && games[0].id === "tsdb:9001", JSON.stringify(r));
   ok("T2 TSDB game is schedule-only (hs/as null despite scores in payload, st pre)", games[0].hs === null && games[0].as === null && games[0].st === "pre" && games[0].min === null && games[0].home === "THW Kiel" && games[0].away === "Barca" && games[0].ko === "2026-11-28T18:45:00Z", JSON.stringify(games[0]));
   ok("T3 TSDB league list cached (24h) + events cached", env._store.has("src:hb:tsdb:leagues") && env._store.has("src:hb:tsdb:ev:5001"), [...env._store.keys()].join(","));
   const leagues = JSON.parse(env._store.get("src:hb:tsdb:leagues"));
@@ -189,31 +192,31 @@ const resetScenario = (s = {}) => { Object.assign(scenario, { s365: "ok", ihf: "
   const env2 = fakeEnv();
   const out2 = await srcHandballDay(env2, "20261128");
   ok("O3 PRIMARY throw -> failover still yields TSDB (never throws)", out2.ok === true && out2.via === "tsdb" && out2.games.length === 1, JSON.stringify(out2));
-  // IHF down -> TSDB is NOT tried, via none
+  // IHF down -> TSDB is STILL tried, via tsdb (G4-06: the IHF verifier never gates TSDB)
   resetScenario({ s365: "fail500", ihf: "down" });
   const env3 = fakeEnv();
   const out3 = await srcHandballDay(env3, "20261128");
-  ok("O4 IHF down -> via:none, TSDB never fetched", out3.ok === true && out3.via === "none" && out3.games.length === 0 && !fetched.some((u) => u.includes("thesportsdb.com")), JSON.stringify(out3) + " | " + fetched.join(","));
+  ok("O4 IHF down -> via:tsdb, TSDB fetched and games returned", out3.ok === true && out3.via === "tsdb" && out3.games.length === 1 && out3.games[0].id === "tsdb:9001" && fetched.some((u) => u.includes("thesportsdb.com")), JSON.stringify(out3) + " | " + fetched.join(","));
 }
 
 // ---------- (8) a 429 on TSDB never throws ----------
 {
   resetScenario({ tsdbLeagues: "down429" });
   const env = fakeEnv();
-  let threw = false, games = null;
-  try { games = await srcHbFetchTsdb(env, "20261128"); } catch { threw = true; }
-  ok("R1 429 on TSDB leagues -> [] without throwing", !threw && Array.isArray(games) && games.length === 0, JSON.stringify(games));
+  let threw = false, r = null;
+  try { r = await srcHbFetchTsdb(env, "20261128"); } catch { threw = true; }
+  ok("R1 429 on TSDB leagues -> {ok:false, games:[]} without throwing", !threw && !!r && r.ok === false && Array.isArray(r.games) && r.games.length === 0, JSON.stringify(r));
   resetScenario({ tsdbEvents: "down429" });
   const env2 = fakeEnv();
-  let threw2 = false, games2 = null;
-  try { games2 = await srcHbFetchTsdb(env2, "20261128"); } catch { threw2 = true; }
-  ok("R2 429 on TSDB events -> [] without throwing", !threw2 && Array.isArray(games2) && games2.length === 0, JSON.stringify(games2));
-  // 429 inside the full entry path: PRIMARY empty, IHF up, TSDB 429 -> via none, no throw
+  let threw2 = false, r2 = null;
+  try { r2 = await srcHbFetchTsdb(env2, "20261128"); } catch { threw2 = true; }
+  ok("R2 429 on TSDB events -> {ok:false, games:[]} without throwing", !threw2 && !!r2 && r2.ok === false && Array.isArray(r2.games) && r2.games.length === 0, JSON.stringify(r2));
+  // 429 inside the full entry path: PRIMARY empty, IHF up, TSDB 429 -> ok:false via:tsdb_error, no throw
   resetScenario({ s365: "empty", tsdbEvents: "down429" });
   const env3 = fakeEnv();
   let threw3 = false, out3 = null;
   try { out3 = await srcHandballDay(env3, "20261128"); } catch { threw3 = true; }
-  ok("R3 entry with TSDB 429 -> ok:true via:none games:[] (no throw)", !threw3 && out3.ok === true && out3.via === "none" && out3.games.length === 0, JSON.stringify(out3));
+  ok("R3 entry with TSDB 429 -> ok:false via:tsdb_error games:[] (no throw)", !threw3 && out3.ok === false && out3.via === "tsdb_error" && out3.games.length === 0, JSON.stringify(out3));
 }
 
 // ---------- (9) ACTIVATION (2026-11-28): flag default ON + handballTick ----------
@@ -253,12 +256,14 @@ const resetScenario = (s = {}) => { Object.assign(scenario, { s365: "ok", ihf: "
   const env3d = fakeEnv({ SRC_HANDBALL: "0" });
   const tick3d = await handballTick(env3d, { ymd: "20261128" });
   ok("A3d tick with flag \"0\" -> {ok:false, via:off, games:0}, zero fetches", tick3d.ok === false && tick3d.via === "off" && tick3d.games === 0 && tick3d.live === 0 && tick3d.final === 0 && fetched.length === 0, JSON.stringify(tick3d) + " | " + fetched.join(","));
-  // A4 tick never throws: (a) every leg down, (b) null env -> ok:false via:error summary
+  // A4 tick never throws: (a) 365 + IHF down, TSDB up -> the tick returns the
+  // TSDB games (G4-06: the IHF gate no longer suppresses a working TSDB day),
+  // (b) null env -> ok:false via:error summary
   resetScenario({ s365: "throw", ihf: "throw" });
   const env4 = fakeEnv();
   let threw4 = false, tick4 = null;
   try { tick4 = await handballTick(env4, { ymd: "20261128" }); } catch { threw4 = true; }
-  ok("A4a all legs down -> tick returns a summary, no throw (via:none, games:0 — empty is a normal outcome per the Phase 2 empty-list rule)", !threw4 && !!tick4 && tick4.ok === true && tick4.via === "none" && tick4.games === 0, JSON.stringify(tick4));
+  ok("A4a 365 + IHF down, TSDB up -> tick returns a summary, no throw (via:tsdb, games:1)", !threw4 && !!tick4 && tick4.ok === true && tick4.via === "tsdb" && tick4.games === 1, JSON.stringify(tick4));
   let threw4b = false, tick4b = null;
   try { tick4b = await handballTick(fakeEnv(), { now: {} }); } catch { threw4b = true; } // invalid now -> t2ymdDZ throws inside the tick -> caught, ok:false summary
   ok("A4b invalid now -> tick returns {ok:false, via:error, games:0}, no throw", !threw4b && !!tick4b && tick4b.ok === false && tick4b.via === "error" && tick4b.games === 0, JSON.stringify(tick4b));
@@ -266,13 +271,13 @@ const resetScenario = (s = {}) => { Object.assign(scenario, { s365: "ok", ihf: "
   let threw4c = false, tick4c = null;
   try { tick4c = await handballTick(null, { ymd: "20261128" }); } catch { threw4c = true; } // null env: flag helper is null-safe, leg catches its own STATE errors
   ok("A4c null env -> tick still returns a summary, no throw", !threw4c && !!tick4c && tick4c.ok === true && tick4c.via === "365scores" && tick4c.games === 3, JSON.stringify(tick4c));
-  // A5 empty comp-644 list -> tick ok with games 0 (leg games:[] per E1)
+  // A5 empty comp-644 list -> tick ok with games 0 (leg games:[] per E1, via:tsdb)
   resetScenario({ s365: "empty" });
   const env5 = fakeEnv();
   const tick5 = await handballTick(env5, { ymd: "20261130" });
-  ok("A5 empty comp-644 list -> tick {ok:true, via:none, games:0}", tick5.ok === true && tick5.via === "none" && tick5.games === 0 && tick5.live === 0 && tick5.final === 0, JSON.stringify(tick5));
+  ok("A5 empty comp-644 list -> tick {ok:true, via:tsdb, games:0}", tick5.ok === true && tick5.via === "tsdb" && tick5.games === 0 && tick5.live === 0 && tick5.final === 0, JSON.stringify(tick5));
   const out5 = await srcHandballDay(env5, "20261130");
-  ok("A5b leg itself returns games:[] on the empty day", out5.ok === true && Array.isArray(out5.games) && out5.games.length === 0, JSON.stringify(out5));
+  ok("A5b leg itself returns {ok:true, via:tsdb, games:[]} on the empty day", out5.ok === true && out5.via === "tsdb" && Array.isArray(out5.games) && out5.games.length === 0, JSON.stringify(out5));
 }
 
 console.log(`\nhandball-src: ${pass} passed, ${fail} failed`);

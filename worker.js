@@ -10540,20 +10540,26 @@ async function srcHbFetch365(env) { // never throws; KV-cached (TTL 300). Return
   }
 }
 
-async function srcHbVerifyIhf(env) { // never throws; VERIFIER ONLY — fetches the IHF home page, returns { ok, status, bytes }, parses no scores.
+async function srcHbVerifyIhf(env) { // never throws; VERIFIER ONLY — fetches the IHF home page, returns { ok, status, bytes }, parses no scores. status is 0 when the fetch itself failed (timeout/network), never undefined.
   try {
     runCtx(env).subN++;
     const r = await fetch(SRC_HB_IHF_URL, { ...EH, signal: AbortSignal.timeout(15000) });
     let bytes = 0;
     try { const t = await r.text(); bytes = t ? t.length : 0; } catch {}
     return { ok: !!r.ok, status: r.status, bytes };
-  } catch (e) {
-    await guardLog(env, "src_hb_fail", "IHF verify failed: " + String((e && e.message) || e).slice(0, 120), ["src", "handball"]);
+  } catch {
+    // G4-06: the verifier logs nothing itself — srcHandballDay logs ONE
+    // src_hb_verify_warn per tick when !ihf.ok, so a verifier failure is
+    // never logged as src_hb_fail and never logged twice.
     return { ok: false, status: 0, bytes: 0 };
   }
 }
 
 async function srcHbFetchTsdb(env, ymd) { // never throws; schedule/ID map only, sparse + KV-cached. A 429 skips that leg, never throws.
+  // G4-06: returns a TYPED result { ok, games, reason } — ok:true means the
+  // leg completed its fetch (games may be []: a clean empty day); ok:false
+  // means NO schedule data could be fetched at all (reason names the failure).
+  // Callers must NOT treat games:[] as failure or ok:false as empty.
   try {
     let leagues = null;
     try { leagues = await env.STATE.get("src:hb:tsdb:leagues", "json"); } catch {}
@@ -10561,20 +10567,22 @@ async function srcHbFetchTsdb(env, ymd) { // never throws; schedule/ID map only,
       try {
         runCtx(env).subN++;
         const r = await fetch(SRC_HB_TSDB_LEAGUES_URL, { ...EH, signal: AbortSignal.timeout(10000) });
-        if (r.status === 429) return []; // silent fallback (Phase 1: shared egress IP is rate-limited intermittently)
-        if (!r.ok) { await guardLog(env, "src_hb_fail", "TSDB handball leagues HTTP " + r.status, ["src", "handball"]); return []; }
+        if (r.status === 429) return { ok: false, games: [], reason: "tsdb_error: leagues HTTP 429" }; // silent fallback (Phase 1: shared egress IP is rate-limited intermittently)
+        if (!r.ok) { await guardLog(env, "src_hb_fail", "TSDB handball leagues HTTP " + r.status, ["src", "handball"]); return { ok: false, games: [], reason: "tsdb_error: leagues HTTP " + r.status }; }
         leagues = srcHbParseTsdbLeagues(await r.json());
         if (leagues.length) { try { await env.STATE.put("src:hb:tsdb:leagues", JSON.stringify(leagues), { expirationTtl: SRC_HB_TSDB_LEAGUES_TTL }); } catch {} }
       } catch (e) {
         await guardLog(env, "src_hb_fail", "TSDB handball leagues failed: " + String((e && e.message) || e).slice(0, 120), ["src", "handball"]);
-        return [];
+        return { ok: false, games: [], reason: "tsdb_error: leagues fetch failed: " + String((e && e.message) || e).slice(0, 120) };
       }
     }
-    if (!leagues || !leagues.length) return [];
+    if (!leagues || !leagues.length) return { ok: false, games: [], reason: "tsdb_error: no handball leagues in TSDB response" };
     const day = (ymd && String(ymd).length === 8) ? String(ymd).slice(0, 4) + "-" + String(ymd).slice(4, 6) + "-" + String(ymd).slice(6, 8) : null;
     const pick = [...leagues].sort((a, b) => srcHbTsdbRank(a.name) - srcHbTsdbRank(b.name)).slice(0, SRC_HB_TSDB_MAX_LEAGUES);
     const out = [];
     const seen = new Set();
+    let fetchedAny = false; // >=1 league answered 200 + valid JSON (even with zero events)
+    let firstFailure = null; // first per-league failure reason, for the ok:false case
     for (const lg of pick) {
       const key = "src:hb:tsdb:ev:" + lg.id;
       let j = null;
@@ -10583,15 +10591,25 @@ async function srcHbFetchTsdb(env, ymd) { // never throws; schedule/ID map only,
         try {
           runCtx(env).subN++;
           const r = await fetch("https://www.thesportsdb.com/api/v1/json/123/eventsnextleague.php?id=" + encodeURIComponent(lg.id), { ...EH, signal: AbortSignal.timeout(10000) });
-          if (r.status === 429) continue; // skip this league, never throw
-          if (!r.ok) { await guardLog(env, "src_hb_fail", "TSDB handball events HTTP " + r.status + " league " + lg.id, ["src", "handball"]); continue; }
+          if (r.status === 429) { if (!firstFailure) firstFailure = "tsdb_error: events HTTP 429 league " + lg.id; continue; } // skip this league, never throw
+          if (!r.ok) { await guardLog(env, "src_hb_fail", "TSDB handball events HTTP " + r.status + " league " + lg.id, ["src", "handball"]); if (!firstFailure) firstFailure = "tsdb_error: events HTTP " + r.status + " league " + lg.id; continue; }
           j = await r.json();
           try { await env.STATE.put(key, JSON.stringify(j), { expirationTtl: SRC_HB_TSDB_TTL }); } catch {}
         } catch (e) {
           await guardLog(env, "src_hb_fail", "TSDB handball events failed league " + lg.id + ": " + String((e && e.message) || e).slice(0, 120), ["src", "handball"]);
+          if (!firstFailure) firstFailure = "tsdb_error: events fetch failed league " + lg.id + ": " + String((e && e.message) || e).slice(0, 120);
           continue;
         }
       }
+      // G4-06: malformed payloads are leg failures, not clean empties — the
+      // parsers never throw, so validate the shape before parsing. A 200 with
+      // events:null (TSDB's real "no events") is valid and counts as fetched.
+      if (!j || typeof j !== "object" || (j.events !== undefined && j.events !== null && !Array.isArray(j.events))) {
+        await guardLog(env, "src_hb_fail", "TSDB handball events malformed league " + lg.id, ["src", "handball"]);
+        if (!firstFailure) firstFailure = "tsdb_error: events malformed league " + lg.id;
+        continue;
+      }
+      fetchedAny = true;
       if (j) {
         const games = srcHbParseTsdb(j);
         for (const g of (day ? games.filter((x) => x.ko && x.ko.slice(0, 10) === day) : games)) {
@@ -10601,11 +10619,17 @@ async function srcHbFetchTsdb(env, ymd) { // never throws; schedule/ID map only,
         }
       }
     }
-    return out;
-  } catch { return []; }
+    if (out.length) return { ok: true, games: out };
+    if (fetchedAny) return { ok: true, games: [] };
+    return { ok: false, games: [], reason: firstFailure || "tsdb_error: no TSDB league answered" };
+  } catch (e) { return { ok: false, games: [], reason: "tsdb_error: unexpected: " + String((e && e.message) || e).slice(0, 120) }; }
 }
 
 async function srcHandballDay(env, ymd) { // PRIMARY -> ALT1(verify) -> ALT2. Never throws, never fabricates a game.
+  // G4-06: TSDB (ALT2) runs ALWAYS, regardless of the IHF verifier — IHF
+  // yields no games, so its result can never gate the schedule source.
+  // A clean empty day is via tsdb and a failed leg is via tsdb_error / error
+  // with ok:false; the old via none value never appears here.
   if (!SRC_HANDBALL_ON(env)) return { ok: false, via: "off", games: [] };
   try {
     const j365 = await srcHbFetch365(env);
@@ -10613,21 +10637,27 @@ async function srcHandballDay(env, ymd) { // PRIMARY -> ALT1(verify) -> ALT2. Ne
       const games = srcHbParse365(j365).filter((g) => SRC_HB_COMPS.includes(g.lg));
       if (games.length) return { ok: true, via: "365scores", games };
     }
-    // PRIMARY empty or failed: ALT1 verifies IHF is up (it yields no games);
-    // if it is, still try ALT2. Empty everywhere is a normal outcome
-    // (e.g. comp 644 World Championship has no fixtures until Jan 2027):
-    // { ok: true, via: "none", games: [] } — no post, no error, no throw.
+    // PRIMARY empty or failed: ALT1 verifies IHF is up (it yields no games)
+    // — advisory only, logged once as a warning. ALT2 (TSDB) is attempted
+    // regardless of the outcome. Empty everywhere is a normal outcome
+    // (e.g. comp 644 World Championship has no fixtures until Jan 2027).
     const ihf = await srcHbVerifyIhf(env);
-    if (ihf && ihf.ok) {
-      const tsdb = await srcHbFetchTsdb(env, ymd);
-      if (tsdb && tsdb.length) return { ok: true, via: "tsdb", games: tsdb };
-    } else {
-      await guardLog(env, "src_hb_fail", "IHF verify down status=" + (ihf && ihf.status), ["src", "handball"]);
+    const verify = (ihf && ihf.ok) ? "ihf_ok" : "ihf_down";
+    const verifyStatus = (ihf && typeof ihf.status === "number") ? ihf.status : 0;
+    if (!ihf || !ihf.ok) {
+      await guardLog(env, "src_hb_verify_warn", "IHF verifier down status=" + verifyStatus + "; continuing with TSDB", ["src", "handball"]);
     }
-    return { ok: true, via: "none", games: [] };
+    const tsdb = await srcHbFetchTsdb(env, ymd);
+    if (tsdb && tsdb.ok) {
+      if (tsdb.games && tsdb.games.length) return { ok: true, via: "tsdb", games: tsdb.games, verify, verify_status: verifyStatus };
+      return { ok: true, via: "tsdb", games: [], reason: "no_games_today", verify, verify_status: verifyStatus };
+    }
+    const reason = (tsdb && tsdb.reason) || "tsdb_error: no TSDB result";
+    await guardLog(env, "src_hb_fail", "TSDB handball failed source=tsdb role=schedule reason=" + reason, ["src", "handball"]);
+    return { ok: false, via: "tsdb_error", games: [], reason, verify, verify_status: verifyStatus };
   } catch (e) {
     await guardLog(env, "src_hb_fail", "srcHandballDay failed: " + String((e && e.message) || e).slice(0, 120), ["src", "handball"]);
-    return { ok: true, via: "none", games: [] };
+    return { ok: false, via: "error", games: [], error: "srcHandballDay failed: " + String((e && e.message) || e).slice(0, 120) };
   }
 }
 
@@ -10641,12 +10671,16 @@ async function handballTick(env, o = {}) { // activation tick (2026-11-28): fetc
     const games = (out && Array.isArray(out.games)) ? out.games : [];
     const live = games.filter((g) => g.st === "in").length;
     const fin = games.filter((g) => g.st === "post").length;
-    const summary = { ok: !!(out && out.ok), via: (out && out.via) || "none", games: games.length, live, final: fin, ymd: ymdDZ };
-    await guardLog(env, "src_hb_tick", `via=${summary.via} games=${games.length} live=${live} final=${fin}`, ["src", "handball"]);
+    // G4-06: the reason rides verbatim on ok:false so a broken leg is
+    // distinguishable from a genuinely empty day in the log; success lines
+    // keep their exact existing text.
+    const reason = (out && (out.reason || out.error)) || "";
+    const summary = { ok: !!(out && out.ok), via: (out && out.via) || "none", games: games.length, live, final: fin, ymd: ymdDZ, reason };
+    await guardLog(env, "src_hb_tick", `via=${summary.via} games=${games.length} live=${live} final=${fin}` + (summary.ok ? "" : ` reason=${reason || "unknown"}`), ["src", "handball"]);
     return summary;
   } catch (e) {
     try { await guardLog(env, "src_hb_tick", "handballTick failed: " + String((e && e.message) || e).slice(0, 120), ["src", "handball"]); } catch {}
-    return { ok: false, via: "error", games: 0, live: 0, final: 0, ymd: ymdDZ };
+    return { ok: false, via: "error", games: 0, live: 0, final: 0, ymd: ymdDZ, reason: "handballTick failed: " + String((e && e.message) || e).slice(0, 120) };
   }
 }
 async function nbaGameTick(env, opts = {}) { // per-game FT trigger (Cup knockout / Play-In / conf semis / conf finals / Finals): Final status only, claimOnce on the CANONICAL cid "nba:ft:v1:<ETDATE>:<AAA>-<BBB>", caption = result + series standing + top scorer. Runs on the per-minute tick; never posts live/quarter scores. G4-01 (2026-12-03): the tick collects + resolves all candidates first, clusters same-game copies (nbaSameGame), blocks same-pair collisions, then processes one representative per game — the leg id never keys a claim again.
