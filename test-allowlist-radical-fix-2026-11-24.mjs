@@ -48,14 +48,18 @@ check("bra-fluminense-palmeiras", braImportantMatch("Fluminense", "Palmeiras", "
 check("bra-cruzeiro-mirassol-one-big", braImportantMatch("Cruzeiro", "Mirassol", "Brazilian Serie A", BRA), false);
 check("bra-ko-cruzeiro-fluminense", koGatePass({ home: "Cruzeiro", away: "Fluminense" }, "Brazilian Serie A"), "");
 check("bra-ko-botafogo-saopaulo-still-passes", koGatePass({ home: "Botafogo", away: "São Paulo" }, "Brazilian Serie A"), "");
+// BAHIA (owner 2026-12-04, Momo: "إيه، زيدو" — finished 5th, 60 pts, beat Atlético-MG 2–1 in the finale)
+check("bra-bahia-big", isBraBig("Bahia"), true);
+check("bra-bahia-flamengo", braImportantMatch("Bahia", "Flamengo", "Brazilian Serie A", BRA), true);
+check("bra-ko-bahia-atletico-mg", koGatePass({ home: "Bahia", away: "Atlético-MG" }, "Brazilian Serie A"), "");
+check("bra-bahia-mirassol-one-big", braImportantMatch("Bahia", "Mirassol", "Brazilian Serie A", BRA), false);
 checkHas("bra-goal-cruzeiro-posts", toArabic("GOAL! 28' — Gabriel scores for Cruzeiro. Cruzeiro 1–0 Flamengo. Brazilian Serie A", BRA), "⚽ هدف!");
 checkHas("bra-ft-fluminense-posts", toArabic("🏁 FULLTIME — Fluminense 2–1 Palmeiras. Brazilian Serie A", BRA), "🏁");
 checkNull("bra-goal-cruzeiro-mirassol-blocked", toArabic("GOAL! 28' — Gabriel scores for Cruzeiro. Cruzeiro 1–0 Mirassol. Brazilian Serie A", BRA));
-// negative controls: borderline/NO stay out
+// negative controls: borderline/NO stay out (Bahia left this list 2026-12-04 — added to BRA_BIG8)
 check("bra-mirassol-not-big", isBraBig("Mirassol"), false);
 check("bra-fortaleza-not-big", isBraBig("Fortaleza"), false);
 check("bra-internacional-not-big", isBraBig("Internacional"), false);
-check("bra-bahia-not-big", isBraBig("Bahia"), false);
 
 // ---------- (3) Argentina: Rosario Central + Talleres ----------
 console.log("== argentina adds ==");

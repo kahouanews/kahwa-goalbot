@@ -43,12 +43,13 @@ const ft0 = "🏁 FULLTIME — Atlético-MG 1–0 Corinthians. Serie A";
 const arFt0 = await toArabic(ft0, BRA);
 ok("Atlético-MG FT posts (feed)", arFt0 !== null && arFt0.includes("أتلتيكو مينيرو") && arFt0.includes("كورينثيانز"), "got: " + (arFt0 || "null").slice(0, 120));
 
-// ---- both-big rule unchanged: a non-big club still blocks ----
-ok("ko Atlético-MG vs Bahia blocked", koGatePass({ home: MG, away: "Bahia" }, L) === "brazil");
-ok("ko Flamengo vs Bahia blocked", koGatePass({ home: "Flamengo", away: "Bahia" }, L) === "brazil");
-ok("feed Atlético-MG vs Bahia blocked", braImportantMatch(MG, "Bahia", L, BRA) === false);
-const ft1 = "🏁 FULLTIME — Atlético-MG 1–0 Bahia. Serie A";
-ok("Atlético-MG vs Bahia FT stays blocked", (await toArabic(ft1, BRA)) === null);
+// ---- both-big rule unchanged: a non-big club still blocks (Mirassol is the
+// non-big example now — Bahia joined BRA_BIG8 2026-12-04) ----
+ok("ko Atlético-MG vs Mirassol blocked", koGatePass({ home: MG, away: "Mirassol" }, L) === "brazil");
+ok("ko Flamengo vs Mirassol blocked", koGatePass({ home: "Flamengo", away: "Mirassol" }, L) === "brazil");
+ok("feed Atlético-MG vs Mirassol blocked", braImportantMatch(MG, "Mirassol", L, BRA) === false);
+const ft1 = "🏁 FULLTIME — Atlético-MG 1–0 Mirassol. Serie A";
+ok("Atlético-MG vs Mirassol FT stays blocked", (await toArabic(ft1, BRA)) === null);
 
 // ---- Argentina untouched: Boca–Belgrano still blocked ----
 ok("ko Boca-Belgrano still blocked", koGatePass({ home: "Boca Juniors", away: "Belgrano" }, "Argentine Liga Profesional de Fútbol") === "argentina");
