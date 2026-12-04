@@ -22,16 +22,16 @@ function makeEnv() {
 }
 
 // ---------- (1) the gate: tonight's two ties pass, the other three stay dark ----------
-console.log("== 1. koGatePass: Plzen–Benfica + Torreense–Celtic pass; the other three stay small ==");
+console.log("== 1. koGatePass: Plzen–Benfica + Torreense–Celtic pass; Dinamo–Leverkusen + Borac–Atalanta pass too (4 Dec BIG-list); Ajax–Thun stays small ==");
 ok("ko plzen-benfica", koGatePass({ home: "Viktoria Plzen", away: "Benfica" }, "UEFA Europa League") === "", JSON.stringify(koGatePass({ home: "Viktoria Plzen", away: "Benfica" }, "UEFA Europa League")));
 ok("ko benfica-plzen (reversed)", koGatePass({ home: "Benfica", away: "Viktoria Plzen" }, "UEFA Europa League") === "");
 ok("ko torreense-celtic", koGatePass({ home: "Torreense", away: "Celtic" }, "UEFA Europa League") === "", JSON.stringify(koGatePass({ home: "Torreense", away: "Celtic" }, "UEFA Europa League")));
 ok("ko celtic-torreense (reversed)", koGatePass({ home: "Celtic", away: "Torreense" }, "UEFA Europa League") === "");
 ok("ko sl-benfica spelling", koGatePass({ home: "Viktoria Plzen", away: "SL Benfica" }, "UEFA Europa League") === "");
 ok("ko celtic-fc spelling", koGatePass({ home: "Torreense", away: "Celtic FC" }, "UEFA Europa League") === "");
-ok("ko dinamo-leverkusen stays small", koGatePass({ home: "Dinamo Zagreb", away: "Bayer Leverkusen" }, "UEFA Europa League") === "small");
+ok("ko dinamo-leverkusen passes (Leverkusen BIG, 4 Dec BIG-list)", koGatePass({ home: "Dinamo Zagreb", away: "Bayer Leverkusen" }, "UEFA Europa League") === "");
 ok("ko ajax-thun stays small", koGatePass({ home: "Ajax", away: "Thun" }, "UEFA Conference League") === "small");
-ok("ko borac-atalanta stays small", koGatePass({ home: "Borac Banja Luka", away: "Atalanta" }, "UEFA Conference League") === "small");
+ok("ko borac-atalanta passes (Atalanta BIG, 4 Dec BIG-list)", koGatePass({ home: "Borac Banja Luka", away: "Atalanta" }, "UEFA Conference League") === "");
 ok("ko marseille-levski still passes (control)", koGatePass({ home: "Marseille", away: "Levski Sofia" }, "UEFA Europa League") === "");
 
 // ---------- (2) BIG + POP: the four spellings, in both sets (the 24 Nov invariant) ----------
@@ -41,9 +41,9 @@ for (const n of ["Benfica", "SL Benfica", "Celtic", "Celtic FC"]) {
   ok("pop-" + n, isPopTeam(n) === true);
   ok("popular-" + n, popular(n) === true);
 }
-ok("big-leverkusen-not-big", bigTeam("Bayer Leverkusen") === false);
+ok("big-leverkusen-is-big (4 Dec BIG-list)", bigTeam("Bayer Leverkusen") === true);
 ok("big-ajax-not-big", bigTeam("Ajax") === false);
-ok("big-atalanta-not-big", bigTeam("Atalanta") === false);
+ok("big-atalanta-is-big (4 Dec BIG-list)", bigTeam("Atalanta") === true);
 ok("pop-leverkusen-not-pop", isPopTeam("Bayer Leverkusen") === false);
 
 // ---------- (3) Arabic names resolve ----------
