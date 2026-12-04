@@ -60,7 +60,7 @@ globalThis.fetch = async (url) => {
 
 console.log("== 1. NM_DROP: the 7 new suffix tokens ==");
 for (const t of ["1899", "hnk", "nk", "kaa", "tsg", "tc", "aif"]) ok("NM_DROP contains " + t, NM_DROP.has(t));
-ok("NM_DROP has 43 entries (35 + 7 + 1 cp, P2-8 2026-11-27)", NM_DROP.size === 43, "size=" + NM_DROP.size);
+ok("NM_DROP has 44 entries (35 + 7 + 1 cp + 1 07, pre-flight 2026-12-04)", NM_DROP.size === 44, "size=" + NM_DROP.size);
 ok("NM_DROP does NOT contain nv (evaluated twice, no proven need)", !NM_DROP.has("nv"));
 ok("NM_DROP does NOT contain red/bull (Red Star would collapse)", !NM_DROP.has("red") && !NM_DROP.has("bull"));
 ok('teamKey("1899 Hoffenheim") === "hoffenheim"', teamKey("1899 Hoffenheim").k === "hoffenheim", JSON.stringify(teamKey("1899 Hoffenheim").k));
@@ -110,7 +110,7 @@ console.log("== 2. no-collision proof over the full name pool ==");
   const groups = new Map();
   for (const n of names) { const k = teamKey(n).k; if (!groups.has(k)) groups.set(k, new Set()); groups.get(k).add(arOf(n)); }
   const collisions = [...groups.entries()].filter(([, g]) => g.size > 1);
-  ok("no-collision audit: exactly the 1 pre-existing collision, nothing new", collisions.length === 1 && collisions[0][0] === "temouchent", JSON.stringify(collisions.map(([k]) => k)));
+  ok("no-collision audit: ZERO collisions (the 1 pre-existing temouchent collision was unified 1 Dec, test-temouchent-canon-2026-12-01; re-pinned 2026-12-04)", collisions.length === 0, JSON.stringify(collisions.map(([k]) => k)));
   ok('"paris" maps to exactly one Arabic value (Paris FC only)', groups.get("paris")?.size === 1 && groups.get("paris").has("باريس إف سي"), JSON.stringify([...(groups.get("paris") || [])]));
   ok('"paris s g" still maps to Paris Saint-Germain', groups.get("paris s g")?.size === 1 && groups.get("paris s g").has("باريس سان جيرمان"), JSON.stringify([...(groups.get("paris s g") || [])]));
   // intended merges (same club, two spellings, one Arabic value)

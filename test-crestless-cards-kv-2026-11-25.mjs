@@ -46,7 +46,7 @@ const NOTIMG = () => ({ ok: false, headers: { get: () => "text/html" }, arrayBuf
 
 console.log("== 1. the trigger: Club Brugge KV normalises to brugge ==");
 ok("NM_DROP contains kv", NM_DROP.has("kv"));
-ok("NM_DROP has 43 entries (42 + cp, P2-8 2026-11-27)", NM_DROP.size === 43, "size=" + NM_DROP.size);
+ok("NM_DROP has 44 entries (43 + 07, pre-flight 2026-12-04)", NM_DROP.size === 44, "size=" + NM_DROP.size);
 ok('teamKey("Club Brugge KV") === "brugge"', teamKey("Club Brugge KV").k === "brugge", JSON.stringify(teamKey("Club Brugge KV").k));
 ok('teamKey("Club Brugge KV") == teamKey("Club Brugge")', teamKey("Club Brugge KV").k === teamKey("Club Brugge").k);
 ok('teamKey("Club Brugge KV") == teamKey("Brugge")', teamKey("Club Brugge KV").k === teamKey("Brugge").k);
@@ -85,7 +85,7 @@ ok('FSV Mainz 05 != FSV Zwickau', teamKey("FSV Mainz 05").k !== teamKey("FSV Zwi
   const groups = new Map();
   for (const n of names) { const k = teamKey(n).k; if (!groups.has(k)) groups.set(k, new Set()); groups.get(k).add(arOf(n)); }
   const collisions = [...groups.entries()].filter(([, g]) => g.size > 1);
-  ok("no-collision audit: exactly the 1 pre-existing collision, nothing new", collisions.length === 1 && collisions[0][0] === "temouchent", JSON.stringify(collisions.map(([k]) => k)));
+  ok("no-collision audit: ZERO collisions (the 1 pre-existing temouchent collision was unified 1 Dec, test-temouchent-canon-2026-12-01; re-pinned 2026-12-04)", collisions.length === 0, JSON.stringify(collisions.map(([k]) => k)));
 }
 
 console.log("== 3. crestFor resolves Club Brugge KV (ESPN arm + FotMob arm) ==");
