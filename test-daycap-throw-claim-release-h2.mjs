@@ -5,7 +5,11 @@
 // on the dayCap call turns the throw falsy, so the existing false branch
 // handles both; err "cap_error"; capUndo deliberately NOT called on the throw
 // path (no slot was taken); dayCap itself unchanged (still throws for
-// unguarded callers — P2-2 nba_summary_throw contract).
+// unguarded callers — but since Wave 6 G4-03 (PR #387, 2026-12-03) the NBA
+// callers are GUARDED too: nbaSummaryTick/nbaGameTick catch the dayCap
+// throw, log cap_throw, release the claim and return skip:"cap", so the
+// 08:00 caller logs nba_summary skip=cap and nba_summary_throw never
+// fires — assert 11 below pins that new contract, not the old P2-2 one).
 // Run: node test-daycap-throw-claim-release-h2.mjs (from the repo root; the
 // MD5 TOTW oracle fixture fixtures-md5-totw-min.json sits beside this file).
 // No live network: global fetch is stubbed per section.
@@ -250,9 +254,11 @@ let threw11a = null;
   const env6 = throwingEnv("pday:", {});
   try { await dayCap(env6); } catch (e) { threw11a = e; }
 }
-// (b) NBA-summary path still behaves exactly as P2-2 pins it: the throw is
-// logged as nba_summary_throw (not swallowed, no nba_summary line). Minimal
-// copy of the P2-2 harness from test-p1p2-publish-2026-11-27.mjs.
+// (b) NBA-summary path under the Wave 6 G4-03 contract (PR #387, 2026-12-03):
+// the dayCap throw is now CAUGHT inside nbaSummaryTick — cap_throw is
+// guard-logged, the claim is released, the tick returns skip:"cap", and the
+// 08:00 caller logs nba_summary skip=cap (nba_summary_throw never fires).
+// Minimal copy of the P2-2 harness from test-p1p2-publish-2026-11-27.mjs.
 {
   const jsonResp = (o, status = 200) => new Response(JSON.stringify(o), { status, headers: { "content-type": "application/json" } });
   const zOk = { ok: true, status: 200, headers: { get: () => null }, json: async () => ({ post: { _id: "z1", platforms: [{ platform: "facebook", status: "published" }] } }) };
@@ -292,9 +298,11 @@ let threw11a = null;
   const { log } = await drive(env7, 2026, 11, 28, 8);
   globalThis.fetch = realFetch;
   freezeDate(PIN_MS);
-  const hasThrow = logHas(log, "nba_summary_throw"), hasSilent = logHas(log, "nba_summary");
+  const hasThrow = logHas(log, "nba_summary_throw");
+  const sumRow = log.find((l) => l.what === "nba_summary");
+  const hasSummaryCap = !!sumRow && String(sumRow.text || "").includes("skip=cap");
   const ok11a = threw11a !== null && String(threw11a.message || threw11a).includes("kv down");
-  check("11. no collateral on unguarded callers: dayCap still rejects + NBA still P2-2 (nba_summary_throw, no silent nba_summary)", ok11a && hasThrow && !hasSilent, "dayCapThrew=" + String(threw11a) + " log=" + JSON.stringify(log.map((l) => l.what)));
+  check("11. no collateral on unguarded callers: dayCap still rejects + NBA now G4-03 (cap_throw logged, nba_summary skip=cap, no nba_summary_throw)", ok11a && logHas(log, "cap_throw") && hasSummaryCap && !hasThrow, "dayCapThrew=" + String(threw11a) + " log=" + JSON.stringify(log.map((l) => l.what)));
 }
 
 unfreezeDate();

@@ -3,8 +3,11 @@
 // parser — as a successful leg, so 365Scores/ESPN were never consulted, and
 // the empty result was cached for 300 s (the cached [] read back as a hit).
 // Fix: only a non-empty array counts as a successful leg for LiveScore and
-// 365Scores (ESPN, the last leg, may still accept [] as a genuinely empty
-// day); empty parses are never cached.
+// 365Scores; empty parses are never cached.
+// 2026-12-03 (Wave 6 G2-P2-5, PR #385): the SAME rule now applies to the
+// terminal ESPN leg — an all-empty day reports ok:false via "none" instead
+// of ok:true via espn with 0 matches (case 3 below pins the new rule;
+// #385's own regression test test-wave6-g2-p2-2026-12-03.mjs asserts it too).
 // Run: node test-phase2-g12-empty-parse.mjs (exit 1 on any FAIL)
 import {
   srcTennisDay, srcTnFetch365, subReset, guardFlush,
@@ -82,12 +85,17 @@ const setup = (m) => { modes = { ...m }; calls = { ls: 0, s365: 0, espn: 0 }; su
   ok("empty first two legs fall through to ESPN", r.ok === true && r.via === "espn" && r.matches.length === 1, JSON.stringify(r));
 }
 
-// ---------- (3) all legs empty: last leg may accept [] as a genuinely empty day ----------
+// ---------- (3) all legs empty: NO leg accepts [] — ok:false via none ----------
+// 2026-12-03 (Wave 6 G2-P2-5, PR #385): the terminal ESPN leg follows the
+// same g46-F01 rule as LiveScore/365 — an empty parse is not a successful
+// leg, so an all-empty day reports ok:false via "none" (worker.js
+// srcTennisDay). The old expectation (ok:true via espn, 0 matches) pinned
+// the pre-#385 behaviour.
 {
   const env = fakeEnv();
   setup({ ls: "empty", s365: "empty", espn: "empty" });
   const r = await srcTennisDay(env, today);
-  ok("all-empty day is accepted by the last leg (ok, via espn, 0 matches)", r.ok === true && r.via === "espn" && r.matches.length === 0, JSON.stringify(r));
+  ok("all-empty day is accepted by NO leg (ok:false, via none, 0 matches)", r.ok === false && r.via === "none" && r.matches.length === 0, JSON.stringify(r));
 }
 
 // ---------- (4) empty parses are never cached; non-empty results are ----------
