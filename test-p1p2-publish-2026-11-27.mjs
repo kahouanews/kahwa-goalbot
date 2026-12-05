@@ -381,8 +381,12 @@ const nbaStub = (byDate) => async (url) => {
 const nbaEnv = (seeds = {}) => makeEnv({ ENABLED: "true", ZERNIO_ON: "true", ZERNIO_KEY: "test-key" }, { ["pday:" + todayDash()]: "0", ...seeds });
 {
   // Slot-throw FIRST (frozen to 28 Nov so usDay=20261127 — a day no other
-  // scenario claims; the claim stays held after the throw, so nothing later
-  // may need that day). The throw comes from dayCap's pday read (KV outage).
+  // scenario claims). The throw comes from dayCap's pday read (KV outage).
+  // 2026-12-03 (Wave 6 G4-03, PR #387): the throw is now CAUGHT inside
+  // nbaSummaryTick — cap_throw is guard-logged, the claim is released, the
+  // tick returns skip:"cap", and the 08:00 caller logs nba_summary skip=cap
+  // (nba_summary_throw never fires). The old P2-2 contract (throw escapes,
+  // nba_summary_throw logged, no nba_summary line) is superseded.
   const NIGHT_27 = { events: [nbaMkEvent(401910101, { ...NT("19", "Orlando Magic", "Magic", "ORL"), score: 100, star: "Desmond Bane", pts: 20 }, { ...NT("2", "Boston Celtics", "Celtics", "BOS"), score: 108, star: "Jayson Tatum", pts: 28 })] };
   freezeDate(Date.UTC(2026, 10, 28, 8, 0, 0));
   const env = throwingEnv("pday:", { ENABLED: "true", ZERNIO_ON: "true", ZERNIO_KEY: "test-key" });
@@ -390,8 +394,8 @@ const nbaEnv = (seeds = {}) => makeEnv({ ENABLED: "true", ZERNIO_ON: "true", ZER
   const { log } = await drive(env, 2026, 11, 28, 8);
   globalThis.fetch = realFetch;
   unfreezeDate();
-  check("P2-2 slot throw: nba_summary_throw logged (not swallowed)", logHas(log, "nba_summary_throw"), JSON.stringify(log.map((l) => l.what)));
-  check("P2-2 slot throw: no silent nba_summary line on a throw", !logHas(log, "nba_summary"), JSON.stringify(log.map((l) => l.what)));
+  check("P2-2 slot throw: dayCap throw is guard-logged as cap_throw (Wave 6 G4-03, no longer escapes)", logHas(log, "cap_throw"), JSON.stringify(log.map((l) => l.what)));
+  check("P2-2 slot throw: nba_summary line reports skip=cap (tick survived; no nba_summary_throw)", logHas(log, "nba_summary", /skip=cap/) && !logHas(log, "nba_summary_throw"), JSON.stringify(log.map((l) => l.what)));
 }
 {
   // Catch-up: previous night's claim absent -> both nights post.
@@ -423,14 +427,18 @@ const nbaEnv = (seeds = {}) => makeEnv({ ENABLED: "true", ZERNIO_ON: "true", ZER
 // ---------- P2-3 06:00 chain ----------
 console.log("== P2-3 06:00 chain: one step's throw must not kill the day ==");
 {
-  // fixturesRun throws at its first KV read (fx: key — KV outage). The chain
-  // must still run mapping + phantom and log one daily_06 summary line.
+  // fixturesRun's fx: seal read throws (KV outage). 2026-12-03 (Wave 6
+  // G4-04, PR #387): the seal read now fails CLOSED — the day is skipped
+  // and NO throw escapes, so the chain still runs mapping + phantom and
+  // logs one daily_06 summary line with fixtures=ok. The old expectation
+  // (fixtures=throw + daily_06_throw) pinned the pre-#387 throw-up.
   const env = throwingEnv("fx:", { FIXTURES_CARD: "true" });
   globalThis.fetch = async () => new Response("{}", { status: 404 });
   const { log } = await drive(env, 2026, 11, 27, 6);
   globalThis.fetch = realFetch;
-  check("P2-3 chain: daily_06 summary line present", logHas(log, "daily_06", /fixtures=throw mapping=ok phantom=ok/), JSON.stringify(log.filter((l) => l.what === "daily_06")));
-  check("P2-3 chain: the fixtures throw itself is logged", logHas(log, "daily_06_throw", /fixtures/), JSON.stringify(log.map((l) => l.what)));
+  check("P2-3 chain: daily_06 summary line present", logHas(log, "daily_06", /fixtures=ok mapping=ok phantom=ok/), JSON.stringify(log.filter((l) => l.what === "daily_06")));
+  check("P2-3 chain: no daily_06_throw — the failing fx: seal read fails CLOSED (Wave 6 G4-04)", !logHas(log, "daily_06_throw"), JSON.stringify(log.map((l) => l.what)));
+  check("P2-3 source: fixturesRun seal read fails closed (sealed=true on a read throw)", SRC.includes('try { sealed = !!(await env.STATE.get(fk)); } catch { sealed = true; } if (sealed) return out;'), "fail-closed seal read not found");
 }
 
 // ---------- P2-4 slot guard lines ----------
