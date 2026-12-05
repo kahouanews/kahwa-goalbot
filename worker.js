@@ -8300,8 +8300,12 @@ async function bufferPost0(env, text, image = "", video = "", fbType = "post") {
     if (!bResp) { if (isPreSendErr(why)) { bBudget = true; } // 2026-11-22: subrequest budget — the createPost never left the Worker; skip the lookup entirely (it would throw too and phantom-assume a publish that never happened)
       else { // createPost sent, no answer: look it up (it may be out already)
       for (let li = 0; li < 2; li++) { // 2026-11-30 (g73 F01): ONE retry (6 s) before assuming, mirroring zernioFind — a single transient Buffer list failure used to become an immediate phantom publish recorded as a VERIFIED success (bok + bokday)
+      // D3 fix 5 Dec 2026: the org id comes from env.BUFFER_ORG_ID (live plain
+      // var, same as kahwa-worker). The previous hardcoded id was a STALE org
+      // (Buffer: FORBIDDEN) — the lookup could never succeed, so every
+      // ambiguous Buffer send became "assumed". Never hardcode it again.
       try {
-        const q = `query { posts(first: 8, input:{organizationId:"6adf23d9fdbdc81be0f3a049", filter:{channelIds:[${JSON.stringify(input.channelId)}]}, sort:[{field: dueAt, direction: desc}]}) { edges { node { id status text createdAt } } } }`;
+        const q = `query { posts(first: 8, input:{organizationId:"${env.BUFFER_ORG_ID}", filter:{channelIds:[${JSON.stringify(input.channelId)}]}, sort:[{field: dueAt, direction: desc}]}) { edges { node { id status text createdAt } } } }`;
         const r2 = await fetch("https://api.buffer.com", { method: "POST", signal: AbortSignal.timeout(12000), headers: { "content-type": "application/json", authorization: "Bearer " + env.BUFFER_KEY.trim() }, body: JSON.stringify({ query: q }) });
         const E = (await r2.json().catch(() => null))?.data?.posts?.edges; // unguarded r2.json() used to turn a malformed (HTML) error body alone into an assume
         if (!E) throw new Error("no list");
