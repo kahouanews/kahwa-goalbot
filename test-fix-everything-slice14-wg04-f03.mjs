@@ -31,7 +31,7 @@ const extra = new Function("return (" + extract("const TEAMS_EXTRA = {") + ")")(
 const overlap = Object.keys(extra).filter((k) => k in teams);
 
 check("no TEAMS_EXTRA key duplicates a TEAMS key", overlap.length === 0, `overlap=${overlap.length}: ${overlap.slice(0, 5).join(",")}`);
-check("TEAMS_EXTRA shrank by 26 (489 = 488 + Chapecoense, pre-flight 2026-12-04)", Object.keys(extra).length === 489, `got ${Object.keys(extra).length}`);
+check("TEAMS_EXTRA shrank by 26 (491 = 489 + FAR Rabat, Deportivo La Coruña, pre-flight 2026-12-05)", Object.keys(extra).length === 491, `got ${Object.keys(extra).length}`);
 for (const k of ["ASO Chlef", "CR Belouizdad", "JS Kabylie", "MC Alger", "PSG", "USM Alger"]) {
   check(`${k} still resolves via TEAMS`, typeof teamLookup(k) === "string" && teamLookup(k).length > 0, JSON.stringify(teamLookup(k)));
 }
