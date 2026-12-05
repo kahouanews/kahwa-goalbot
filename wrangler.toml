@@ -1,4 +1,4 @@
-# GENERATED FROM LIVE — kahwa-goalbot — 2026-12-01T21:50:49Z
+# GENERATED FROM LIVE — kahwa-goalbot — 2026-12-05T14:17:10Z
 # Source: Cloudflare API settings GET + schedules GET (fresh reads).
 # DO NOT hand-edit [vars] values: re-run gen_toml.py after any live change.
 # Secrets are NEVER in this file (names only, in the comment at the end).
@@ -46,6 +46,7 @@ ASIAN_CUP_UAE = "true"
 BUFFER_CHANNEL = "6b083dab8541f09ecbb01000"
 BUFFER_DAILY = "95"
 BUFFER_ON = "true"
+BUFFER_ORG_ID = "6ae20e35308b90c0ffb63392"
 CAL_ALBUM = "true"
 CAP_TIERS = "true"
 CUPS_X = "true"
@@ -97,4 +98,4 @@ ZERNIO_ON = "true"
 #   WOOP_KEY
 #   ZERNIO_KEY
 
-# Live bindings at generation: 60 total (44 plain, 11 secret, 1 KV, 1 DO, 2 service, 1 D1, 0 queue, 0 AI); crons: ['* * * * *'].
+# Live bindings at generation: 61 total (45 plain, 11 secret, 1 KV, 1 DO, 2 service, 1 D1, 0 queue, 0 AI); crons: ['* * * * *'].

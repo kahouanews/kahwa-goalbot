@@ -10,8 +10,9 @@
 // diagnostics channel query (L14674). Fix: fallback is now the real Sports
 // channel 6b083dab8541f09ecbb01000 at both sites.
 //
-// Checks 1, 3, 4, 5 FAIL on pristine (dead fallback present) and PASS
-// patched; check 2 passes on both (an explicit BUFFER_CHANNEL still wins).
+// Checks 1, 3, 4, 5, 6, 7 FAIL on pristine (dead fallback / stale org id
+// present) and PASS patched; check 2 passes on both (an explicit
+// BUFFER_CHANNEL still wins).
 
 const _setTimeout = globalThis.setTimeout;
 globalThis.setTimeout = (fn, ..._a) => _setTimeout(fn, 0);
@@ -21,6 +22,7 @@ import { bufferPost0 } from "./worker.js";
 
 const DEAD = "6adf24302f1f5ed648d6e3a0";
 const SPORTS = "6b083dab8541f09ecbb01000";
+const STALE_ORG = "6adf23d9fdbdc81be0f3a049";
 
 let pass = 0, fail = 0;
 const check = (name, cond, extra = "") => { console.log((cond ? "PASS" : "FAIL") + " — " + name + (cond ? "" : " " + extra)); cond ? pass++ : fail++; };
@@ -72,6 +74,13 @@ check("4 real Sports channel id occurs exactly 2x in worker.js", count(SPORTS) =
 
 // 5. the diagnostics /health channel query uses the real id too
 check("5 /health diagnostics channel query uses the real Sports channel", src.includes(`channel(input:{id:\${JSON.stringify(env.BUFFER_CHANNEL || "${SPORTS}")}})`), "diagnostics fallback string not found");
+
+// 6. (D3 fix 5 Dec 2026) the stale Buffer org id appears nowhere in worker.js
+check("6 stale Buffer org id absent from worker.js", count(STALE_ORG) === 0, `occurrences=${count(STALE_ORG)}`);
+
+// 7. (D3 fix 5 Dec 2026) bufferPost0's ambiguity lookup reads the org id from
+// env.BUFFER_ORG_ID (live plain var, same as kahwa-worker) — never a literal
+check("7 bufferPost0 lookup uses env.BUFFER_ORG_ID", src.includes('organizationId:"${env.BUFFER_ORG_ID}"'), "lookup org expression not found");
 
 console.log(`\n${pass} passed, ${fail} failed`);
 if (fail) process.exitCode = 1;

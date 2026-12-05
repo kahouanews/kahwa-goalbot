@@ -1,6 +1,6 @@
 {
  "worker": "kahwa-goalbot",
- "generated_utc": "2026-12-03T15:57:16Z",
+ "generated_utc": "2026-12-05T14:17:10Z",
  "main": "worker.js",
  "compatibility_date": "2025-10-01",
  "crons": [
@@ -14,6 +14,7 @@
   "BUFFER_CHANNEL",
   "BUFFER_DAILY",
   "BUFFER_ON",
+  "BUFFER_ORG_ID",
   "CAL_ALBUM",
   "CAP_TIERS",
   "CUPS_X",
@@ -80,7 +81,7 @@
  ],
  "queues": [],
  "ai": [],
- "total_bindings": 60,
+ "total_bindings": 61,
  "toml_path": "/home/hatch/workspace/kahwa-project/live-sync/kahwa-goalbot/wrangler.toml",
  "carryover": {
   "migrations": 0,

@@ -55,6 +55,11 @@
     "type": "plain_text"
    },
    {
+    "name": "BUFFER_ORG_ID",
+    "text": "6ae20e35308b90c0ffb63392",
+    "type": "plain_text"
+   },
+   {
     "name": "BULLETIN_TOKEN",
     "type": "secret_text"
    },
