@@ -95,11 +95,12 @@ console.log("== F01 kickoffTick TSDB burst budget ==");
 {
   const s365 = { games: [{ id: 4890799, startTime: koISO(5), statusGroup: 3, statusText: "مباشر", gameTime: 5, homeCompetitor: { id: 1, name: "MC Alger", score: 0 }, awayCompetitor: { id: 2, name: "USM Alger", score: 0 } }] };
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  let t0 = 0; // tick start, set before each kickoffTick call — the stub records fetch times against it
   const stub = (delayEspnMs) => {
-    const count = { espn: 0, s365list: 0, fmBundle: 0, tsdb: 0, other: 0 };
+    const count = { espn: 0, s365list: 0, s365times: [], fmBundle: 0, tsdb: 0, other: 0 };
     globalThis.fetch = async (url) => {
       const u = String(url);
-      if (u.includes("365scores.com/web/games/current")) { count.s365list++; return jsonResp(s365); }
+      if (u.includes("365scores.com/web/games/current")) { count.s365list++; count.s365times.push(Date.now() - t0); return jsonResp(s365); }
       if (u.includes("365scores.com/web/game/")) return new Response("{}", { status: 500 });
       if (u.includes("fotmob.com/api/data/matches?date=")) { count.fmBundle++; return jsonResp({ leagues: [] }); }
       if (u.includes("fotmob.com/api/data/matchDetails?matchId=")) return new Response("{}", { status: 500 });
@@ -111,17 +112,24 @@ console.log("== F01 kickoffTick TSDB burst budget ==");
   };
   // Spent budget: 2 s per ESPN fetch spends the 45 s wall-clock budget
   // mid-ESPN-loop (ESPN loop itself stops, 23 fetches) — the TSDB leg must
-  // then fire ZERO times.
+  // NOT run AFTER the budget is spent.
+  // 2026-12-06 (FIX 1 PR A): the Algeria leg moved to the PREFIX (before the
+  // ESPN burst) — it runs while the budget is fresh, never after it is spent.
+  // The old pin (s365list === 0) assumed the leg could only run after the
+  // ESPN loop; the invariant is TIMING, so the test now records WHEN the 365
+  // list fetches happened and asserts they all landed in the prefix (first
+  // second of the tick, long before the 45 s budget was spent).
   const cSpent = stub(2000);
-  const t0 = Date.now();
+  t0 = Date.now();
   const envSpent = makeEnv({ ENABLED: "true", KO_DETECT: "true" });
   await kickoffTick(envSpent, true);
   const elapsed = Date.now() - t0;
   console.log("  spent-budget tick: elapsedMs=" + elapsed, JSON.stringify(cSpent), "subN=" + subCount(envSpent));
   check("budget was spent mid-tick (elapsed > 45 s, ESPN loop stopped early)", elapsed > 45000 && cSpent.espn < 30, "elapsed=" + elapsed + " espn=" + cSpent.espn);
-  check("TSDB leg does NOT run after budget spent (s365list === 0)", cSpent.s365list === 0, JSON.stringify(cSpent));
+  check("TSDB leg ran only in the prefix (both 365 fetches before the budget was spent)", cSpent.s365list === 2 && cSpent.s365times.every((t) => t < 1000), JSON.stringify(cSpent));
   // Control: fast fetches, fresh budget — the Algeria loop still runs.
   const cFresh = stub(0);
+  t0 = Date.now();
   const envFresh = makeEnv({ ENABLED: "true", KO_DETECT: "true" });
   const outFresh = await kickoffTick(envFresh, true);
   console.log("  fresh-budget tick:", JSON.stringify(cFresh), "tickOut=" + outFresh.length);
