@@ -299,7 +299,8 @@ console.log("== I. kickoff cold burst still fits under the new reserve ==");
   check("cold kickoff: no KO posts on empty boards", out.length, 0);
   // 2026-12-06 (FIX 1 PR A, burst lanes): the cold burst is now a LANE PLAN, not a per-fetch trip.
   // This stub's Algeria legs both fail (365 404 + FotMob-fixtures 404 per day), so the measured prefix is
-  // 2 bundles + 4 = 6 and the plan slices the ESPN burst to 14 leagues (28 boards): 6+28 = subN 34, room 11.
+  // 2 bundles + 4 = 6 and the plan slices the ESPN burst to 14 of 17 leagues (28 boards, 3 deferred):
+  // 6+28 = subN 34, room 11.
   // The old pins (32 boards / 40 total / subN 38 / room 7) were the pre-plan numbers: the reserve stop governed
   // the ESPN loop only while the src legs ran outside it. Now the reserve governs the WHOLE cold burst —
   // prefix + sliced burst — and the src legs run INSIDE the plan as the prefix, so mustCover starts a cold

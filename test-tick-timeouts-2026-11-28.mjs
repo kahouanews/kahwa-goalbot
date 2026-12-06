@@ -121,14 +121,16 @@ ok("kvFlushInner is exported for tests", typeof kvFlushInner === "function");
 // trip. kickoffTick measures the prefix first (2 FotMob bundles + the Algeria
 // legs — 4 subN in this stub, where 365 + FotMob-fixtures both 404), then
 // slices the ESPN burst league-granular so prefix + boards <= 35 (room >= 10).
-// ESPN_LG carries 16 ESPN leagues x 2 days = 32 scoreboard fetches, so extend
-// it with fake leagues (this process only) so the burst would need 52 fetches:
-// prefix 6 + 28 boards = SUB_N 34, room 11; the last 12 leagues stay unfetched
-// (unseen this tick, retried next tick). The per-fetch burstBudgetLeft check
-// stays as defense-in-depth only. (The old 34-fetch pin was the per-fetch trip
-// firing mid-burst; the plan replaces it — 28 is the design's number, not 30:
-// the comparison's 34->30 assumed a prefix of 4, but this stub's Algeria legs
-// both fail, so the measured prefix is 6.)
+// ESPN_LG carries 17 ESPN leagues x 2 days = 34 scoreboard fetches (Copa arm
+// added 2026-12-06), so extend it with fake leagues (this process only) so the
+// burst would need 54 fetches: prefix 6 + 28 boards = SUB_N 34, room 11; the
+// last 13 leagues stay unfetched (unseen this tick, retried next tick). The
+// per-fetch burstBudgetLeft check stays as defense-in-depth only. (The old
+// 34-fetch pin was the per-fetch trip firing mid-burst; the plan replaces it
+// — 28 is the design's number, not 30: the comparison's 34->30 assumed a prefix
+// of 4, but this stub's Algeria legs both fail, so the measured prefix is 6.)
+// Ring offset is 0 here (STATE.get returns null in this stub), so the deferred
+// set is deterministic: the last leagues in (tier, cold, idx) order.
 {
   const seenUrls = [];
   globalThis.fetch = async (u) => {
@@ -149,7 +151,7 @@ ok("kvFlushInner is exported for tests", typeof kvFlushInner === "function");
   ok("burst reserve: subN stays <= 35 after the burst", subCount(resEnv) <= 35, "subN=" + subCount(resEnv));
   ok("burst reserve: must-cover room stays >= 10", SUB_LIM - subCount(resEnv) >= 10, "room=" + (SUB_LIM - subCount(resEnv)));
   const fetchedLeagues = new Set(espnFetches.map((u) => u.match(/soccer\/([^/]+)\/scoreboard/)?.[1]).filter(Boolean));
-  ok("burst reserve: exactly 14 of 26 leagues fetched (12 deferred whole)", fetchedLeagues.size === 14, "fetched=" + fetchedLeagues.size);
+  ok("burst reserve: exactly 14 of 27 leagues fetched (13 deferred whole)", fetchedLeagues.size === 14, "fetched=" + fetchedLeagues.size);
   ok("burst reserve: the last leagues are never fetched", !seenUrls.some((u) => u.includes("zz.9")), seenUrls.join(","));
   ok("burst reserve: kickoffTick returns [] when the burst is sliced", Array.isArray(out) && out.length === 0, JSON.stringify(out));
 }
