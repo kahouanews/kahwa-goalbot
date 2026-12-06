@@ -206,7 +206,7 @@ const espnKeys = ESPN_LG.filter((x) => !x.src).map((x) => x.k);
   const fetched1 = new Set(s.sbLog.map((p) => p.split(":")[0]));
   const deferred1 = espnKeys.filter((k) => !fetched1.has(k));
   checkEq("L4a tick 1: 14 leagues fetched", fetched1.size, 14);
-  checkEq("L4a tick 1: 2 leagues deferred", deferred1.length, 2);
+  checkEq("L4a tick 1: 3 leagues deferred (17 ESPN leagues, prefix 6)", deferred1.length, 3);
   check("L4a tick 1: burst_deferred guard-logged", getGuardBuf().some((l) => l.what === "burst_deferred"), getGuardBuf().map((l) => l.what).join(","));
   checkEq("L4a tick 1: no KO posts", out1.length, 0);
   // Tick 2, same env (warm caches where boards existed — empty boards are never
@@ -215,7 +215,7 @@ const espnKeys = ESPN_LG.filter((x) => !x.src).map((x) => x.k);
   s.sbLog.length = 0;
   const out2 = await kickoffTick(env);
   const fetched2 = new Set(s.sbLog.map((p) => p.split(":")[0]));
-  check("L4a tick 2: BOTH tick-1-deferred leagues fetched", deferred1.every((k) => fetched2.has(k)), "deferred1=" + deferred1.join(",") + " fetched2=" + [...fetched2].join(","));
+  check("L4a tick 2: ALL tick-1-deferred leagues fetched", deferred1.every((k) => fetched2.has(k)), "deferred1=" + deferred1.join(",") + " fetched2=" + [...fetched2].join(","));
   checkEq("L4a tick 2: no KO posts", out2.length, 0);
 }
 {
@@ -231,11 +231,11 @@ const espnKeys = ESPN_LG.filter((x) => !x.src).map((x) => x.k);
     const fetched = new Set(s.sbLog.map((p) => p.split(":")[0]));
     for (const k of fetched) union.add(k);
     const deferred = espnKeys.filter((k) => !fetched.has(k));
-    checkEq("L4b tick " + (t + 1) + ": 2 deferred", deferred.length, 2);
+    checkEq("L4b tick " + (t + 1) + ": 3 deferred", deferred.length, 3);
     if (prevDeferred && deferred.some((k) => prevDeferred.includes(k))) disjoint = false;
     prevDeferred = deferred;
   }
-  checkEq("L4b 10 fully-cold ticks: every league fetched at least once", union.size, 16);
+  checkEq("L4b 10 fully-cold ticks: every league fetched at least once", union.size, 17);
   check("L4b consecutive deferred sets are disjoint", disjoint, "");
 }
 
@@ -264,7 +264,7 @@ console.log("== L5. telemetry: burst_deferred / tierA_truncated / prefix_overflo
   await kickoffTick(env);
   const fetched = new Set(s.sbLog.map((p) => p.split(":")[0]));
   const deferred = espnKeys.filter((k) => !fetched.has(k));
-  checkEq("L5b all-Tier-A day: 2 leagues deferred (prefix 6)", deferred.length, 2);
+  checkEq("L5b all-Tier-A day: 3 leagues deferred (prefix 6)", deferred.length, 3);
   const truncated = getGuardBuf().some((l) => l.what === "burst_tierA_truncated");
   check("L5b burst_tierA_truncated fires iff >= 15 leagues are Tier A (tierA=" + tierA.size + ")", tierA.size >= 15 ? truncated : !truncated, "tierA=" + [...tierA].join(",") + " deferred=" + deferred.join(","));
   check("L5b burst_deferred also fires", getGuardBuf().some((l) => l.what === "burst_deferred"), "");
@@ -321,7 +321,7 @@ console.log("== L6. no silent loss: whole leagues only; full coverage over 3 tic
   checkEq("L6a 15 leagues fetched (prefix 4)", fetched.length, 15);
   check("L6a every fetched league has BOTH days", fetched.every((k) => perLeague[k] === 2), JSON.stringify(perLeague));
   const deferred = espnKeys.filter((k) => !fetched.includes(k));
-  checkEq("L6a exactly 1 league deferred", deferred.length, 1);
+  checkEq("L6a exactly 2 leagues deferred", deferred.length, 2);
   check("L6a deferred league has ZERO scoreboard fetches (whole-league deferral)", deferred.every((k) => !(k in perLeague)), deferred.join(","));
 }
 {
@@ -336,7 +336,7 @@ console.log("== L6. no silent loss: whole leagues only; full coverage over 3 tic
     s.sbLog.length = 0;
   }
   check("L6b tick never throws", threw === null, String(threw));
-  checkEq("L6b union over 3 ticks covers all 16 leagues x 2 days", union.size, 32);
+  checkEq("L6b union over 3 ticks covers all 17 leagues x 2 days", union.size, 34);
 }
 
 globalThis.fetch = realFetch;
