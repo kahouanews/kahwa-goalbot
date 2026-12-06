@@ -10,10 +10,10 @@
 //  M1  firstGoodImage: 1 fetch for a valid card.
 //  M2  fmLiveRecs: 9 live UCL matches -> 9 records, 1 bundle fetch.
 //  M3  fmFinishedRecs: 6 finished matches -> 6 records, 1 bundle fetch.
-//  M4  kickoffTick cold (empty caches): 32 ESPN scoreboards + 2 FotMob
-//      bundles (the FotMob loop memo-hits) = 34 fetches.
-//      32 = 16 leagues x 2 days (was 15 x 2 = 30; Coppa Italia 2026-12-04 added
-//      ita.coppa_italia to ESPN_LG, newly enabling the Coppa ESPN arm).
+//  M4  kickoffTick cold (empty caches): 34 ESPN scoreboards + 2 FotMob
+//      bundles (the FotMob loop memo-hits) = 36 fetches.
+//      34 = 17 leagues x 2 days (was 16 x 2 = 32; Copa do Brasil 2026-12-06 added
+//      bra.copa_do_brazil to ESPN_LG, newly enabling the Copa ESPN arm).
 //  M5  kickoffTick warm (same env, 2nd call): 0 fetches (all memo hits).
 //  M6  zernioPost fast success: 1 fetch (POST, published immediately).
 //  M7  zernioPost slow (pending -> published on poll 2): 3 fetches.
@@ -253,9 +253,9 @@ const GOAL_URL = "https://res.cloudinary.com/l7scqr2u/image/upload/l_text:Cairo@
   const env = makeEnv();
   const out = await kickoffTick(env);
   check("M4 kickoffTick cold: no KO posts on empty boards", out.length === 0, JSON.stringify(out).slice(0, 200));
-  check("M4 kickoffTick cold: 32 ESPN scoreboard fetches (16 leagues x 2 days)", counts["espn-scoreboard"] === 32, JSON.stringify(counts));
+  check("M4 kickoffTick cold: 34 ESPN scoreboard fetches (17 leagues x 2 days)", counts["espn-scoreboard"] === 34, JSON.stringify(counts));
   check("M4 kickoffTick cold: 2 FotMob bundle fetches (fmStartedSet; fotmob loop memo-hits)", counts["fotmob-bundle"] === 2, JSON.stringify(counts));
-  check("M4 kickoffTick cold: 34 fetches total", totalFetches() === 34, JSON.stringify(counts));
+  check("M4 kickoffTick cold: 36 fetches total", totalFetches() === 36, JSON.stringify(counts));
   resetCounts();
   const out2 = await kickoffTick(env);
   check("M5 kickoffTick warm (same env, 2nd call): no KO posts", out2.length === 0, JSON.stringify(out2).slice(0, 200));

@@ -118,11 +118,12 @@ ok("kvFlushInner is exported for tests", typeof kvFlushInner === "function");
 // MC_BUDGET_RESERVE (35) so mustCoverTick keeps a 10-fetch slice on a cold tick.
 // kickoffTick resets SUB_N at entry (same run__0 precedent), so a preset
 // cannot trip the reserve — the burst itself must spend past it. ESPN_LG
-// carries 16 ESPN leagues x 2 days = 32 scoreboard fetches, under the 35
-// reserve on its own, so extend it with fake leagues (this process only) so
-// the burst would need 52 fetches: fmStartedSet's 2 FotMob bundles + 34
-// koFetchDay fetches bring SUB_N to 36, the 35th check fails, and the rest
-// of the leagues stay unfetched (unseen this tick, retried next tick).
+// carries 17 ESPN leagues x 2 days = 34 scoreboard fetches — the burst still
+// completes on its own (the last fetch starts at SUB_N 35), so extend it
+// with fake leagues (this process only) so the burst would need 54 fetches:
+// fmStartedSet's 2 FotMob bundles + 34 koFetchDay fetches (now all real
+// leagues) bring SUB_N to 36, the 35th check fails, and the rest of the
+// leagues stay unfetched (unseen this tick, retried next tick).
 {
   const seenUrls = [];
   globalThis.fetch = async (u) => {
