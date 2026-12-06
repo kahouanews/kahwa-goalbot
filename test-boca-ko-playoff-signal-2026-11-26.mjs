@@ -33,6 +33,14 @@ const BOCA = "Boca Juniors", RIV = "Independiente Rivadavia", BEL = "Belgrano", 
 const ESPN_LG = "Argentine Liga Profesional de Fútbol";
 const FM_ID = 1000023197, ESPN_ID = "401933757";
 const ymdOf = (ms) => new Date(ms).toISOString().slice(0, 10).replace(/-/g, "");
+// 2026-12-06 (FIX 1 PR A, burst lanes): the bundle's KO times are TODAY (Algiers), not the
+// hardcoded 2026-11-26 of the live incident — the lane plan tiers leagues from the bundle's KO
+// dates, and the stale 26-Nov times tiered arg.1 as C, so the ring could defer it and the
+// single-tick flip never fired. The bundle represents TODAY's FotMob data (as in production,
+// where a league with a live match today is Tier A and never deferred); the ESPN events
+// already use dynamic (today) KO times. Match ids/rounds stay the 26-Nov live values.
+const TODAY_ALG = new Date(Date.now() + 3600000).toISOString().slice(0, 10); // Algiers = UTC+1, no DST
+const FM_KO_UTC = TODAY_ALG + "T00:00:00.000Z";
 
 // ---------- mocked network: ESPN scoreboard + FotMob bundle/details (live-shaped) ----------
 let espnArgEvents = []; // set per scenario: [{id, home, away, koMs, st, detail}]
@@ -48,12 +56,12 @@ const espnEv = (e) => ({
 const FM_BUNDLE = {
   leagues: [
     { name: "Liga Profesional - Clausura - 8th Finals", ccode: "ARG", primaryId: 112, matches: [
-      { id: FM_ID, home: { name: BOCA }, away: { name: RIV }, status: { utcTime: "2026-11-26T00:00:00.000Z", started: true, ongoing: true, finished: false }, tournamentStage: "Clausura - 8th Finals" },
+      { id: FM_ID, home: { name: BOCA }, away: { name: RIV }, status: { utcTime: FM_KO_UTC, started: true, ongoing: true, finished: false }, tournamentStage: "Clausura - 8th Finals" },
     ] },
     { name: "Liga Profesional - Clausura", ccode: "ARG", primaryId: 112, matches: [
-      { id: 1000023200, home: { name: BOCA }, away: { name: BEL }, status: { utcTime: "2026-11-26T00:00:00.000Z", started: true, ongoing: true, finished: false } },
-      { id: 1000023201, home: { name: RIVER }, away: { name: BOCA }, status: { utcTime: "2026-11-26T00:00:00.000Z", started: true, ongoing: true, finished: false } },
-      { id: 1000023202, home: { name: BOCA }, away: { name: "Vélez Sarsfield" }, status: { utcTime: "2026-11-26T00:00:00.000Z", started: true, ongoing: true, finished: false } },
+      { id: 1000023200, home: { name: BOCA }, away: { name: BEL }, status: { utcTime: FM_KO_UTC, started: true, ongoing: true, finished: false } },
+      { id: 1000023201, home: { name: RIVER }, away: { name: BOCA }, status: { utcTime: FM_KO_UTC, started: true, ongoing: true, finished: false } },
+      { id: 1000023202, home: { name: BOCA }, away: { name: "Vélez Sarsfield" }, status: { utcTime: FM_KO_UTC, started: true, ongoing: true, finished: false } },
     ] },
   ],
 };

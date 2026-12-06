@@ -219,11 +219,16 @@ console.log("== G. live 1-0 game: scorer + loop sees it live ==");
 }
 
 // == H. source-level wiring assertions ==
+// 2026-12-06 (FIX 1 PR A, burst lanes): the tsdb loop no longer CALLS srcFootballAlgDay —
+// the PREFIX (before the ESPN burst) fetches Algeria with details budget 0 and the loop
+// consumes the stored results. The call-site count stays 3 (dispatcher + prefix x2 days);
+// the check names below track the prefix-first structure.
 console.log("== H. source-level wiring ==");
 {
   const src = readFileSync("./worker.js", "utf8");
   check("kickoffTick has the tsdb loop", src.includes('ESPN_LG.filter((x) => x.src === "tsdb")'));
-  check("tsdb loop uses srcFootballAlgDay", src.includes("srcFootballAlgDay(env, dz)"));
+  check("prefix fetches Algeria with details 0", src.includes("srcFootballAlgDay(env, dz, { details: 0 })"));
+  check("tsdb loop consumes the prefix results", src.includes("srcAlg.get(dz)"));
   check("tsdb loop uses srcFbKoEvent", src.includes("srcFbKoEvent(L, g)"));
   check("latent comment is gone", !src.includes('latent — Algeria is src:"tsdb" today, unreachable'));
   check("reachable comment present", src.includes("REACHABLE now — kickoffTick feeds Algeria fixtures from the 365Scores leg"));
@@ -231,7 +236,7 @@ console.log("== H. source-level wiring ==");
   check("srcFbKoEvent exported", src.includes("export { srcFootballAlgDay, srcFbKoEvent,"));
   // (the definition takes `ymd`, so `env, d` matches only the three call sites)
   const calls = (src.match(/srcFootballAlgDay\(env, d/g) || []).length;
-  check("srcFootballAlgDay called from exactly three sites (dispatcher + KO loop x2 days)", calls === 3, "calls=" + calls);
+  check("srcFootballAlgDay called from exactly three sites (dispatcher + KO prefix x2 days)", calls === 3, "calls=" + calls);
 }
 
 // == I. KO-only: the change adds no lineup path ==

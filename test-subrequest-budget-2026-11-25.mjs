@@ -10,10 +10,11 @@
 //  M1  firstGoodImage: 1 fetch for a valid card.
 //  M2  fmLiveRecs: 9 live UCL matches -> 9 records, 1 bundle fetch.
 //  M3  fmFinishedRecs: 6 finished matches -> 6 records, 1 bundle fetch.
-//  M4  kickoffTick cold (empty caches): 32 ESPN scoreboards + 2 FotMob
-//      bundles (the FotMob loop memo-hits) = 34 fetches.
-//      32 = 16 leagues x 2 days (was 15 x 2 = 30; Coppa Italia 2026-12-04 added
-//      ita.coppa_italia to ESPN_LG, newly enabling the Coppa ESPN arm).
+//  M4  kickoffTick cold (empty caches): 30 ESPN scoreboards + 2 FotMob
+//      bundles + 2 365Scores lists (the Algeria prefix) = 34 fetches.
+//      30 = 15 leagues x 2 days — the lane plan slices one league (2 boards):
+//      prefix 4 + 30 = subN 34, room 11 (FIX 1 PR A, 2026-12-06; was 32 boards
+//      before the plan, when the burst ran unplanned to the per-fetch trip).
 //  M5  kickoffTick warm (same env, 2nd call): 0 fetches (all memo hits).
 //  M6  zernioPost fast success: 1 fetch (POST, published immediately).
 //  M7  zernioPost slow (pending -> published on poll 2): 3 fetches.
@@ -171,6 +172,7 @@ globalThis.fetch = async (url, opts) => {
   const u = String(url);
   if (u.includes("fotmob.com/api/data/matches?date=")) { bump("fotmob-bundle"); return jsonResp(fmBundle()); }
   if (u.includes("fotmob.com/api/data/matchDetails?matchId=")) { bump("fotmob-details"); return jsonResp({ header: { status: { started: true, finished: false } }, content: {} }); }
+  if (u.includes("365scores.com/web/games/current")) { bump("s365list"); return jsonResp({ games: [] }); } // 2026-12-06 (FIX 1 PR A): the Algeria prefix fetches the 365Scores current-list (comp 560); empty day here so M4 measures the production happy path (365 wins, no failover legs)
   if (u.includes("site.api.espn.com") && u.includes("/scoreboard")) { bump("espn-scoreboard"); return jsonResp({ leagues: [{ name: "UEFA Champions League" }], events: [] }); }
   if (u.includes("site.api.espn.com") && u.includes("/summary")) { bump("espn-summary"); return jsonResp({ header: { competitions: [{ details: [] }] } }); }
   if (u.includes("res.cloudinary.com")) {
@@ -253,8 +255,9 @@ const GOAL_URL = "https://res.cloudinary.com/l7scqr2u/image/upload/l_text:Cairo@
   const env = makeEnv();
   const out = await kickoffTick(env);
   check("M4 kickoffTick cold: no KO posts on empty boards", out.length === 0, JSON.stringify(out).slice(0, 200));
-  check("M4 kickoffTick cold: 32 ESPN scoreboard fetches (16 leagues x 2 days)", counts["espn-scoreboard"] === 32, JSON.stringify(counts));
+  check("M4 kickoffTick cold: 30 ESPN scoreboard fetches (15 leagues x 2 days — lane plan slices 1 league)", counts["espn-scoreboard"] === 30, JSON.stringify(counts));
   check("M4 kickoffTick cold: 2 FotMob bundle fetches (fmStartedSet; fotmob loop memo-hits)", counts["fotmob-bundle"] === 2, JSON.stringify(counts));
+  check("M4 kickoffTick cold: 2 365Scores list fetches (Algeria prefix, dz + dzPrev)", counts["s365list"] === 2, JSON.stringify(counts));
   check("M4 kickoffTick cold: 34 fetches total", totalFetches() === 34, JSON.stringify(counts));
   resetCounts();
   const out2 = await kickoffTick(env);

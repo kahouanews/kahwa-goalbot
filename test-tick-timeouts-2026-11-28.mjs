@@ -12,12 +12,15 @@
 //       Promise.race 5 s on every awaited op inside kvFlushInner.
 //   (B) Behaviour: koFetchDay with a signal-respecting never-resolving fetch
 //       stub returns [] in ~8 s (not forever) and counts exactly 1 subrequest.
-//   (C) Behaviour: kickoffTick stops its own ESPN burst at the reserve —
+//   (C) Behaviour: kickoffTick plans its own ESPN burst to the reserve —
 //       with ESPN_LG extended by 10 fake leagues (52 scoreboard fetches
-//       would be needed), exactly 34 ESPN fetches happen (2 FotMob bundles
-//       + 34 = SUB_N 36, the 35th check fails) and the last leagues are
-//       never fetched; the tick returns [] (leagues unseen, retried next
-//       tick), never throws, never marks stale.
+//       would be needed), the lane plan slices to 28 ESPN fetches (prefix 6
+//       = 2 FotMob bundles + 4 Algeria legs in this stub, 6+28 = SUB_N 34,
+//       room 11) and the last 12 leagues are never fetched; the tick returns
+//       [] (leagues unseen, retried next tick), never throws, never marks
+//       stale. 2026-12-06 (FIX 1 PR A): the reserve is now a PLAN (dynamic
+//       slice on the measured prefix), not a per-fetch trip — the per-fetch
+//       burstBudgetLeft check stays only as defense-in-depth.
 //   (D) Behaviour: kvFlush returns in ~5 s when d1Reconcile hangs — stubbed
 //       via env with a DB binding + D1_PRIMARY "true" whose STATE.get never
 //       resolves (d1Reconcile hangs in d1FbList -> raw.get). GUARD_BUF is
@@ -36,7 +39,7 @@
 import { readFileSync } from "node:fs";
 import {
   koFetchDay, kickoffTick, kvFlush, kvFlushInner, guardLog,
-  subReset, subCount, ESPN_LG,
+  subReset, subCount, ESPN_LG, SUB_LIM,
 } from "./worker.js";
 
 let fails = 0;
@@ -113,16 +116,19 @@ ok("kvFlushInner is exported for tests", typeof kvFlushInner === "function");
   ok("koFetchDay counted exactly one subrequest", subCount(koEnv) === 1, "SUB_N=" + subCount(koEnv));
 }
 
-// ---------- (C) burst reserve stops kickoffTick before the burst spends past 35 ----------
-// 2026-12-01 (must-cover outage fix): stop moved SUB_LIM - 5 (40) -> SUB_LIM -
-// MC_BUDGET_RESERVE (35) so mustCoverTick keeps a 10-fetch slice on a cold tick.
-// kickoffTick resets SUB_N at entry (same run__0 precedent), so a preset
-// cannot trip the reserve — the burst itself must spend past it. ESPN_LG
-// carries 16 ESPN leagues x 2 days = 32 scoreboard fetches, under the 35
-// reserve on its own, so extend it with fake leagues (this process only) so
-// the burst would need 52 fetches: fmStartedSet's 2 FotMob bundles + 34
-// koFetchDay fetches bring SUB_N to 36, the 35th check fails, and the rest
-// of the leagues stay unfetched (unseen this tick, retried next tick).
+// ---------- (C) lane plan slices kickoffTick's ESPN burst to the reserve ----------
+// 2026-12-06 (FIX 1 PR A, burst lanes): the reserve is a PLAN, not a per-fetch
+// trip. kickoffTick measures the prefix first (2 FotMob bundles + the Algeria
+// legs — 4 subN in this stub, where 365 + FotMob-fixtures both 404), then
+// slices the ESPN burst league-granular so prefix + boards <= 35 (room >= 10).
+// ESPN_LG carries 16 ESPN leagues x 2 days = 32 scoreboard fetches, so extend
+// it with fake leagues (this process only) so the burst would need 52 fetches:
+// prefix 6 + 28 boards = SUB_N 34, room 11; the last 12 leagues stay unfetched
+// (unseen this tick, retried next tick). The per-fetch burstBudgetLeft check
+// stays as defense-in-depth only. (The old 34-fetch pin was the per-fetch trip
+// firing mid-burst; the plan replaces it — 28 is the design's number, not 30:
+// the comparison's 34->30 assumed a prefix of 4, but this stub's Algeria legs
+// both fail, so the measured prefix is 6.)
 {
   const seenUrls = [];
   globalThis.fetch = async (u) => {
@@ -139,9 +145,13 @@ ok("kvFlushInner is exported for tests", typeof kvFlushInner === "function");
   globalThis.fetch = realFetch;
   ESPN_LG.splice(ESPN_LG.length - extra.length, extra.length); // restore
   const espnFetches = seenUrls.filter((u) => u.includes("site.api.espn.com"));
-  ok("burst reserve: kickoffTick stops the ESPN burst at SUB_LIM - MC_BUDGET_RESERVE (34 fetches)", espnFetches.length === 34, "espnFetches=" + espnFetches.length);
+  ok("burst reserve: kickoffTick slices the ESPN burst to the lane plan (28 fetches)", espnFetches.length === 28, "espnFetches=" + espnFetches.length);
+  ok("burst reserve: subN stays <= 35 after the burst", subCount(resEnv) <= 35, "subN=" + subCount(resEnv));
+  ok("burst reserve: must-cover room stays >= 10", SUB_LIM - subCount(resEnv) >= 10, "room=" + (SUB_LIM - subCount(resEnv)));
+  const fetchedLeagues = new Set(espnFetches.map((u) => u.match(/soccer\/([^/]+)\/scoreboard/)?.[1]).filter(Boolean));
+  ok("burst reserve: exactly 14 of 26 leagues fetched (12 deferred whole)", fetchedLeagues.size === 14, "fetched=" + fetchedLeagues.size);
   ok("burst reserve: the last leagues are never fetched", !seenUrls.some((u) => u.includes("zz.9")), seenUrls.join(","));
-  ok("burst reserve: kickoffTick returns [] when the burst is stopped", Array.isArray(out) && out.length === 0, JSON.stringify(out));
+  ok("burst reserve: kickoffTick returns [] when the burst is sliced", Array.isArray(out) && out.length === 0, JSON.stringify(out));
 }
 
 if (fails) { console.log(`FAIL ${fails} check(s)`); process.exitCode = 1; }

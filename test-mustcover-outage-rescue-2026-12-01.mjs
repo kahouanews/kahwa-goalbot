@@ -297,7 +297,14 @@ console.log("== I. kickoff cold burst still fits under the new reserve ==");
   fetchCalls = 0;
   const out = await kickoffTick(env);
   check("cold kickoff: no KO posts on empty boards", out.length, 0);
-  check("cold kickoff: 32 ESPN scoreboards (M4 pin, by category)", cat.scoreboard, 32); // 2026-12-04 (Coppa Italia coverage): was 30, +2 for the ita.coppa_italia ESPN arm (16 leagues x 2 days)
+  // 2026-12-06 (FIX 1 PR A, burst lanes): the cold burst is now a LANE PLAN, not a per-fetch trip.
+  // This stub's Algeria legs both fail (365 404 + FotMob-fixtures 404 per day), so the measured prefix is
+  // 2 bundles + 4 = 6 and the plan slices the ESPN burst to 14 leagues (28 boards): 6+28 = subN 34, room 11.
+  // The old pins (32 boards / 40 total / subN 38 / room 7) were the pre-plan numbers: the reserve stop governed
+  // the ESPN loop only while the src legs ran outside it. Now the reserve governs the WHOLE cold burst —
+  // prefix + sliced burst — and the src legs run INSIDE the plan as the prefix, so mustCover starts a cold
+  // tick with 11 left, not 7.
+  check("cold kickoff: 28 ESPN scoreboards (lane plan, 14 leagues x 2 days)", cat.scoreboard, 28);
   // 2026-12-02 rebase: midnight straddle — fmStartedSet loads the UTC days
   // [yesterday, today] while fotmobDay loads the Algiers days [today,
   // yesterday] (Africa/Algiers is UTC+1, no DST). When CET and UTC share a
@@ -307,17 +314,10 @@ console.log("== I. kickoff cold burst still fits under the new reserve ==");
   // written for the evening case. straddle is 1 exactly in that window.
   const straddle = ymd(new Date(Date.now() + 3600000)) !== ymd(new Date()) ? 1 : 0;
   check("cold kickoff: 2 FotMob bundles (M4 pin, by category)", cat.bundle, 2 + straddle);
-  // True total is 40, not the budget test's 34: its stub THROWS (uncounted) on the
-  // 6 src-leg fetches (365Scores/TSDB/FotMob-fixtures for alg/sau/egy KO detection).
-  // 4 of those 6 are counted, so cold-tick subN lands at 38 — 3 past the 35 reserve
-  // stop. That is PRE-EXISTING (verified identical on pristine main): the reserve
-  // stop governs the ESPN burst loop only; the src legs run outside it. mustCover
-  // still starts a cold tick with 7 left, and the wrapper's loud crossing log +
-  // the rescue leg's hard refusal are the backstop if a busier tick spends more.
-  // No assertion on the reserve here beyond the constant pin in block A + the burst pins above.
-  check("cold kickoff: true total fetches incl. src legs", fetchCalls, 40 + straddle);
-  check("cold kickoff: subN is 38 (Coppa arm +2; reserve stop governs the ESPN burst loop only)", subCount(env), 38 + straddle);
-  check("cold kickoff: budget left is 7", mcBudgetLeft(env), 7 - straddle);
+  check("cold kickoff: 6 src-leg fetches (365 x2 + FotMob-fixtures x2 + TSDB x2, by category)", cat.srcleg, 6);
+  check("cold kickoff: true total fetches incl. src legs", fetchCalls, 36 + straddle);
+  check("cold kickoff: subN is 34 (prefix 6 + 28 boards)", subCount(env), 34 + straddle);
+  check("cold kickoff: budget left is 11", mcBudgetLeft(env), 11 - straddle);
 }
 
 console.log("== J. rescue resolves by team names when the record has no real ESPN id ==");

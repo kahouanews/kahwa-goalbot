@@ -320,7 +320,7 @@ function runCtx(env) { if (!env) return RUN_DEFAULT; if (!env.__run) env.__run =
 function runReset(env) { if (!env) { RUN_DEFAULT.subN = 0; RUN_DEFAULT.nmBudget = NM_INIT; return; } env.__run = { subN: 0, nmBudget: NM_INIT }; }
 function subReset(a, n) { if (a === undefined || typeof a === "number") { RUN_DEFAULT.subN = (a === undefined ? 0 : a); return; } runCtx(a).subN = (n === undefined ? 0 : n); } // tests only: subReset(env, n) sets the counter on that env; subReset(n)/subReset() sets the env-less fallback
 function subCount(a) { return runCtx(a).subN; } // tests only: subCount(env) reads that env's counter; subCount() with no arg reads the env-less fallback
-const MC_BUDGET_RESERVE = 10; // 2026-12-01 (must-cover outage fix): subrequests held back for mustCoverTick — the kickoff league burst stops at SUB_LIM - MC_BUDGET_RESERVE (35) instead of SUB_LIM - 5 (40), so the must-cover verify/publish legs + the ESPN rescue below always have budget left even on a cold tick (kickoff cold burst is 32 scoreboards + 2 bundles = 34, still under 35). The reserve is a stop, not a guarantee: the wrapper below only REFUSES secondary fetches (the ESPN rescue); the PRIMARY fmDetails path never refuses — see mcBudgetGuard soft (F14, 2026-12-01: a normal 4-FT must-cover tick legitimately counts 62 subrequests on pristine main, past SUB_LIM 45, and the hard gate starved real FT posts while every other leg kept spending past the cap anyway, so it could never prevent the platform throw).
+const MC_BUDGET_RESERVE = 10; // 2026-12-01 (must-cover outage fix): subrequests held back for mustCoverTick — the kickoff league burst stops at SUB_LIM - MC_BUDGET_RESERVE (35) instead of SUB_LIM - 5 (40), so the must-cover verify/publish legs + the ESPN rescue below always have budget left even on a cold tick (kickoff cold burst is now lane-planned: 30 boards + 4 prefix = 34, still under 35 — FIX 1 PR A, 2026-12-06). The reserve is a stop, not a guarantee: the wrapper below only REFUSES secondary fetches (the ESPN rescue); the PRIMARY fmDetails path never refuses — see mcBudgetGuard soft (F14, 2026-12-01: a normal 4-FT must-cover tick legitimately counts 62 subrequests on pristine main, past SUB_LIM 45, and the hard gate starved real FT posts while every other leg kept spending past the cap anyway, so it could never prevent the platform throw).
 function mcBudgetLeft(env) { return SUB_LIM - runCtx(env).subN; } // test hook: subrequests remaining before the proactive cap (SUB_LIM 45; the platform's 50-cap is the backstop)
 async function mcBudgetGuard(env, tag, soft) { // true = the fetch may proceed; false = budget exhausted — guard-logged ONCE per tick (env.__mcBudgetLogged) with used/limit, never silent, never thrown. Hard callers (the ESPN rescue, a secondary leg) treat false as "hold visibly, retry next tick". Soft callers (fmDetails, the PRIMARY path) ALWAYS get true: SUB_LIM is an advisory lower-bound counter, not a hard budget — a normal multi-FT must-cover tick counts past it (F14 pins 62 on pristine main) and refusing the primary path drops real FT posts (proven 2026-12-01: hard gate refused Y3's FT stats-guard fetch + T1's whole det fetch). The soft crossing is still logged once per tick as the signal.
   if (runCtx(env).subN < SUB_LIM) return true;
@@ -336,6 +336,8 @@ async function mcCountedFetch(env, url, init, tag, opts) { // 2026-12-01 (must-c
     return { ok: !!res.ok, status: res.status, res, reason: res.ok ? undefined : "http" };
   } catch (e) { return { ok: false, reason: "fetch_error", error: String(e && e.message || e).slice(0, 80) }; }
 }
+const SRC_FLOOR = 2; // 2026-12-06 (FIX 1 PR A, burst lanes): nominal fresh cost of the src/Algeria lane per tick — the two 365Scores list fetches (dz + dzPrev). fotmobDay never fetches (it reads the fmBundleCached memo); the FotMob-fixtures + TSDB legs run only when 365 fails. Identity: 2 bundles + SRC_FLOOR + BOARDS_CAP + MC_BUDGET_RESERVE = SUB_LIM (2+2+31+10=45).
+const BOARDS_CAP = 31; // 2026-12-06 (FIX 1 PR A, burst lanes): nominal ESPN-board cap for the cold burst. The plan enforces BOTH the subN stop (35) and this cap; at the nominal prefix 4 they agree (4+31=35). Also the burst_pressure threshold base (BOARDS_CAP/4).
 const SUB_NONCRITICAL_STOP = 35; // 2026-11-29 (Auxerre KO-order fix, trio 3/3): non-critical dispatch stops at 35 — the final 10 subrequests are reserved for due match-critical work (verifications + publishes). Adapted 2026-12-02 (rebase onto main 215312b1): the counter moved to the per-env runCtx (Batch F Q5) — subBudgetOk reads runCtx(env), so the test's env-less calls read the RUN_DEFAULT fallback, exactly like subCount().
 function subBudgetOk(critical, env) { const n = runCtx(env).subN; return critical ? n < SUB_LIM : n < SUB_NONCRITICAL_STOP; } // critical work may spend the reserved 10; non-critical stops at 35
 async function resolveNames(names, env, budget = 6) {
@@ -9319,7 +9321,7 @@ function srcFbParse365(json) { // pure, never throws: current-list {games} or si
     return json.games.map((g) => srcFb365Base(g));
   } catch { return []; }
 }
-async function srcFbFetch365(env, ymd) { // never throws; null = leg failed, [] = confirmed empty day
+async function srcFbFetch365(env, ymd, detailsBudget = SRCFB_DETAILS_CAP) { // never throws; null = leg failed, [] = confirmed empty day
   try {
     const key = "srcfb:365:" + ymd;
     try { const c = await env.STATE.get(key, "json"); if (Array.isArray(c)) return c; } catch {}
@@ -9331,7 +9333,7 @@ async function srcFbFetch365(env, ymd) { // never throws; null = leg failed, [] 
     let details = 0;
     for (const g of games) {
       if ((g.st !== "in" && g.st !== "post") || g.hs === null || g.hs + g.as <= 0) continue;
-      if (details >= SRCFB_DETAILS_CAP || runCtx(env).subN >= SUB_LIM) break;
+      if (details >= detailsBudget || runCtx(env).subN >= SUB_LIM) break; // 2026-12-06 (FIX 1 PR A): the KO pass calls with detailsBudget 0 — the KO loop needs fixtures + scores, never scorers, so the up-to-8-details-per-call hole cannot eat the reserve. The goal path (espnEvents) calls with the default and keeps details.
       try {
         runCtx(env).subN++; details++;
         const dr = await fetch(SRCFB_365_GAME_URL(String(g.id).replace("s365:", "")), { ...EH, signal: AbortSignal.timeout(8000) });
@@ -9383,7 +9385,7 @@ function srcFbFotmobScorers(det, base) { // pure: matchDetails Goal events; same
     return goals;
   } catch { return []; }
 }
-async function srcFbFetchFotmob(env, ymd) { // never throws; null = leg failed, [] = confirmed empty day
+async function srcFbFetchFotmob(env, ymd, detailsBudget = SRCFB_DETAILS_CAP) { // never throws; null = leg failed, [] = confirmed empty day
   try {
     const key = "srcfb:fm:" + ymd;
     try { const c = await env.STATE.get(key, "json"); if (Array.isArray(c)) return c; } catch {}
@@ -9395,7 +9397,7 @@ async function srcFbFetchFotmob(env, ymd) { // never throws; null = leg failed, 
     let details = 0;
     for (const g of games) {
       if ((g.st !== "in" && g.st !== "post") || g.hs === null || g.hs + g.as <= 0) continue;
-      if (details >= SRCFB_DETAILS_CAP || runCtx(env).subN >= SUB_LIM) break;
+      if (details >= detailsBudget || runCtx(env).subN >= SUB_LIM) break; // 2026-12-06 (FIX 1 PR A): same detailsBudget rule as srcFbFetch365 — the KO pass calls with 0.
       try {
         runCtx(env).subN++; details++;
         const dr = await fmFetch(SRCFB_FM_DETAILS_URL(String(g.id).replace("fm", "")), { ...EH, signal: AbortSignal.timeout(8000) }); // 2026-12-03 (fotmob-401 fix): x-mas
@@ -9425,13 +9427,15 @@ async function srcFbFetchTsdb(env, ymd) { // never throws; REUSES the existing t
     return ev.map((e) => ({ id: "tsdb:" + e.id, home: e.home || "", away: e.away || "", hs: null, as: null, st: e.st || "pre", min: null, ko: Date.parse(e.date || "") || 0, lg: "alg", scorers: [] }));
   } catch { return null; }
 }
-async function srcFootballAlgDay(env, ymd) { // failover 365Scores -> FotMob -> TheSportsDB; never throws
+async function srcFootballAlgDay(env, ymd, opts) { // failover 365Scores -> FotMob -> TheSportsDB; never throws
+  // 2026-12-06 (FIX 1 PR A): opts.details caps the per-game detail fetches (default SRCFB_DETAILS_CAP — the goal path's behaviour). The kickoffTick prefix passes { details: 0 }: the KO pass needs fixtures + scores, never scorers.
+  const detailsBudget = (opts && Number.isFinite(opts.details)) ? opts.details : SRCFB_DETAILS_CAP;
   if (!SRC_FOOTBALL_ON(env)) return { ok: false, via: "off", games: [] };
   try {
-    const g365 = await srcFbFetch365(env, ymd);
+    const g365 = await srcFbFetch365(env, ymd, detailsBudget);
     if (g365 !== null) return { ok: true, via: "365scores", games: g365 };
     await guardLog(env, "src_fb_fail", "365scores leg failed for " + ymd + ", trying fotmob", ["src", "football"]);
-    const gFm = await srcFbFetchFotmob(env, ymd);
+    const gFm = await srcFbFetchFotmob(env, ymd, detailsBudget);
     if (gFm !== null) return { ok: true, via: "fotmob", games: gFm };
     await guardLog(env, "src_fb_fail", "fotmob leg failed for " + ymd + ", trying tsdb", ["src", "football"]);
     const gTs = await srcFbFetchTsdb(env, ymd);
@@ -9710,6 +9714,58 @@ function srcFbKoEvent(L, g) { // 2026-11-28 (Algeria KO loop wiring): map a 365S
   const t = new Date(g.ko).getTime(); if (!Number.isFinite(t)) return null; // (perfile g86, 2026-11-30) same RangeError guard as fmKoEvent above — unparseable ko is "no KO time"
   return { id: g.id, date: new Date(t).toISOString(), st: g.st, stName: "", stDetail: "", home: g.home, away: g.away, lgName: LG_EN[L.k] || L.k };
 }
+// 2026-12-06 (FIX 1 PR A, burst lanes): priority-ordered, lane-floored cold burst plan. PURE + exported for tests.
+// leagues: [{k, tier: "A"|"C"|"B", cold: 0|1|2, idx}] — tier A = has a match today in the FotMob bundle (in-window, must never be deferred); tier C = FotMob-covered but no match today (known no fixture); tier B = everything else (fail-open). cold = number of uncached (kosb:) days (0 = warm, costs nothing).
+// opts: {prefixSubN, subLim, reserve, boardsCap, ringOffset}.
+// Returns {included, deferred, boards, projectedSubN, room, tierATruncated, deferredBoards}.
+// Rules: warm leagues (cold 0) are ALWAYS included (they cost nothing — deferring one would lose KOs for zero savings); priced leagues slice LEAGUE-GRANULAR in (tier, cold-first, ring) order while projected subN + cold <= stop AND boards + cold <= boardsCap. The ring offset advances by the DEFERRED COUNT per tick (see kickoffTick), so consecutive deferred sets are disjoint — a league deferred at T is fetched at T+1. "Most-stale-first" is binary here by necessity: kosb: values carry no per-entry fetch timestamp, so staleness is miss-vs-hit and the ring breaks ties.
+// The cap is enforced on projected subN (the operative constraint: prefix + boards <= 35 keeps room >= 10) AND on boards (BOARDS_CAP, nominal at prefix 4: 4+31+10=45); the tighter of the two binds.
+const TIER_RANK = { A: 0, C: 1, B: 2 };
+function coldBurstPlan(leagues, opts = {}) {
+  const subLim = opts.subLim ?? SUB_LIM;
+  const reserve = opts.reserve ?? MC_BUDGET_RESERVE;
+  const boardsCap = opts.boardsCap ?? BOARDS_CAP;
+  const stop = subLim - reserve;
+  const ringOffset = opts.ringOffset ?? 0;
+  const prefixSubN = opts.prefixSubN ?? 0;
+  const n = leagues.length || 1;
+  const sorted = [...leagues].sort((a, b) => {
+    const t = (TIER_RANK[a.tier] ?? 2) - (TIER_RANK[b.tier] ?? 2);
+    if (t) return t;
+    const c = (b.cold || 0) - (a.cold || 0);
+    if (c) return c;
+    return ((a.idx + ringOffset) % n) - ((b.idx + ringOffset) % n);
+  });
+  const included = [], deferred = [];
+  let boards = 0, projectedSubN = prefixSubN, deferredBoards = 0;
+  for (const L of sorted) {
+    const cold = L.cold || 0;
+    if (cold === 0) { included.push(L.k); continue; } // warm: free, always in
+    if (projectedSubN + cold <= stop && boards + cold <= boardsCap) {
+      included.push(L.k); boards += cold; projectedSubN += cold;
+    } else { deferred.push(L.k); deferredBoards += cold; }
+  }
+  return { included, deferred, boards, projectedSubN, room: subLim - projectedSubN, tierATruncated: deferred.some((k) => (sorted.find((l) => l.k === k)?.tier) === "A"), deferredBoards };
+}
+async function burstTiers(env, days, todayDZ) { // tier the ESPN leagues from the already-fetched FotMob day bundles — fmBundleCached memo-hits, ZERO new fetches. Tier A: >=1 bundle match whose KO (Algiers date) is today. Tier C: FM_LG-covered and no such match. Tier B: everything else; both bundles down -> ALL B (fail-open). Returns {tierA: Set, anyBundle: bool}.
+  const tierA = new Set();
+  let anyBundle = false;
+  for (const d of days) {
+    let j = null;
+    try { j = await fmBundleCached(env, d); } catch { j = null; }
+    if (!j) continue;
+    anyBundle = true;
+    for (const L of (j.leagues || [])) {
+      const k = fmLgKey(L.name || "", L.ccode);
+      if (!k) continue;
+      for (const m of (L.matches || [])) {
+        const ko = Date.parse(m?.status?.utcTime || "");
+        if (Number.isFinite(ko) && t2ymdDZ(ko) === todayDZ) { tierA.add(k); break; }
+      }
+    }
+  }
+  return { tierA, anyBundle };
+}
 async function kickoffTick(env, dry = false, token = null) { // poll today's popular matches, fire ONE kickoff post per match on the pre -> in flip; returns [{lg, id, home, away, ko, prev, state, why, ...}] // 2026-11-28 (tick_overlap PR 1): optional 3rd param token — the scheduled() tick's owner token; renewal (a) below extends the 90 s lease after the fetch loops. No renew when token is null (tests/dry callers unaffected).
   const out = [];
   if (env.KO_DETECT === "false") return out;
@@ -9722,12 +9778,74 @@ async function kickoffTick(env, dry = false, token = null) { // poll today's pop
   const fmStarted = await fmStartedSet(env, days); // v86: FotMob fast KO detection — ESPN's status flip lags ~3-5 min behind the whistle (Niger-Morocco KO 21:06, 6 min late); FotMob's status.started flips with the live clock (~1 min). An ESPN-"pre" match whose FotMob twin is started counts as "in" below, so koDecide fires the flip on the first tick after the whistle.
   // DO-quota batching (2026-11-19): collect every event first, then prefetch ALL match-state keys in ~2 kc_mget calls (chunked ≤128 inside fill) instead of one DO call per match. The scoreboard caches (kosb:) are prefetched the same way, so koFetchDay reads from the memo.
   if (env.STATE.prefetch) await env.STATE.prefetch(ESPN_LG.filter((x) => !x.src).flatMap((L) => days.map((d) => `kosb:${L.k}:${d}`)));
-  const _byLeague = []; // [{L, items:[{e, key}]}] in the original league/day/event order
+  // 2026-12-06 (FIX 1 PR A, burst lanes): PREFIX FIRST — the src lane is issued before the ESPN burst and is never truncated by it.
+  //   (a) FotMob-only leagues (sau.1/egy.1): fotmobDay reads the fmBundleCached memo (0 fetches; at most 1 extra straddle bundle 00:00-01:00 CET).
+  //   (b) Algeria: srcFootballAlgDay for both Algiers days with details budget 0 — the KO pass needs fixtures + scores, never scorers (the goal path calls srcFootballAlgDay with default opts and keeps details). This closes the §3.3 hole (up to 8 detail fetches per call, gated only on SUB_LIM) at the call site, never a global cap.
+  // The prefix results are stored and reused by the fotmob/tsdb assembly loops below (no re-fetch, so those loops carry no budget check anymore — they fetch nothing).
+  const todayDZ = t2ymdDZ(now);
+  const srcFm = new Map(); // lg -> events (fotmobDay result)
+  for (const L of ESPN_LG.filter((x) => x.src === "fotmob")) {
+    try { srcFm.set(L.k, (await fotmobDay(env, L.k, todayDZ)) || []); } catch { srcFm.set(L.k, []); }
+  }
+  const srcAlg = new Map(); // Algiers ymd -> srcFootballAlgDay result
+  const dz = todayDZ, dzPrev = t2ymdDZ(now - 86400000);
+  try { srcAlg.set(dz, await srcFootballAlgDay(env, dz, { details: 0 })); } catch { srcAlg.set(dz, { ok: false, via: "none", games: [] }); }
+  try { srcAlg.set(dzPrev, await srcFootballAlgDay(env, dzPrev, { details: 0 })); } catch { srcAlg.set(dzPrev, { ok: false, via: "none", games: [] }); }
+  const prefixSubN = runCtx(env).subN;
+  // Prefix overflow (defense-in-depth — the real prefix can never exceed 35: 2 bundles + <=4 Algeria lists): fail LOUD, skip the whole ESPN burst this tick; the src events still flow below.
+  let prefixOverflow = false;
+  if (prefixSubN > SUB_LIM - MC_BUDGET_RESERVE) {
+    prefixOverflow = true;
+    try { await guardLog(env, "cold_burst_prefix_overflow", `cold burst prefix already ${prefixSubN} subrequests (> ${SUB_LIM - MC_BUDGET_RESERVE}) — ESPN burst skipped this tick, src lanes only`, ["burst", "cold"]); } catch {}
+  }
+  // PLAN — tier from the bundles + warmth probe (STATE.get on the prefetched kosb: keys = memo hits, 0 fetches) + ring.
+  const espnLeagues = ESPN_LG.filter((x) => !x.src);
+  const { tierA, anyBundle } = await burstTiers(env, days, todayDZ);
+  let ringOffset = 0;
+  try {
+    const v = await env.STATE.get("burst:ring:n");
+    ringOffset = (v === null || v === undefined) ? 0 : (Number(v) || 0);
+  } catch { ringOffset = Math.floor(now / 60000) % (espnLeagues.length || 1); } // KV read failed: fall back to the wall-clock minute (the counter is the primary rotation; the minute is only the fallback)
+  const planInput = [];
+  for (let i = 0; i < espnLeagues.length; i++) {
+    const L = espnLeagues[i];
+    let cold = 0;
+    for (const d of days) {
+      try { const c = await env.STATE.get(`kosb:${L.k}:${d}`, "json"); if (!c) cold++; } catch { cold++; }
+    }
+    const tier = !anyBundle ? "B" : tierA.has(L.k) ? "A" : (FM_LG[L.k] ? "C" : "B");
+    planInput.push({ k: L.k, tier, cold, idx: i });
+  }
+  const plan = prefixOverflow
+    ? { included: [], deferred: espnLeagues.map((L) => L.k), boards: 0, projectedSubN: prefixSubN, room: SUB_LIM - prefixSubN, tierATruncated: tierA.size > 0, deferredBoards: planInput.reduce((s, l) => s + (l.cold || 0), 0) }
+    : coldBurstPlan(planInput, { prefixSubN, ringOffset });
+  const includedSet = new Set(plan.included);
+  // Telemetry (guardLog — the observable surface; goalbot has no /slot-state endpoint, so the worker-side /slot-state fields are a separate follow-up, not part of PR A).
+  if (plan.deferred.length) {
+    try { await guardLog(env, "burst_deferred", `cold burst deferred ${plan.deferred.length} league(s): ${plan.deferred.join(", ")} (prefix ${prefixSubN}, boards ${plan.boards}, room ${plan.room})`, ["burst", "cold"]); } catch {}
+    if (plan.tierATruncated) {
+      try { await guardLog(env, "burst_tierA_truncated", `cold burst truncated a Tier A (in-window today) league: ${plan.deferred.filter((k) => (planInput.find((l) => l.k === k)?.tier) === "A").join(", ")}`, ["burst", "cold"]); } catch {}
+    }
+    // Ring: advance by the DEFERRED COUNT so consecutive deferred sets are disjoint (a league deferred at T is fetched at T+1).
+    try { await env.STATE.put("burst:ring:n", String((ringOffset + plan.deferred.length) % 1000000)); } catch {}
+  }
+  // burst_pressure: warn when deferral exceeds BOARDS_CAP/4 cold boards for 10 consecutive ticks.
+  try {
+    const pv = await env.STATE.get("burst:pressure:n");
+    let pn = Number(pv) || 0;
+    if (plan.deferredBoards > Math.floor(BOARDS_CAP / 4)) { pn += 1; await env.STATE.put("burst:pressure:n", String(pn)); }
+    else if (pn > 0) { pn = 0; await env.STATE.put("burst:pressure:n", "0"); }
+    if (pn >= 10) { try { await guardLog(env, "burst_pressure", `cold burst deferred > ${Math.floor(BOARDS_CAP / 4)} boards for 10 consecutive ticks (deferred ${plan.deferredBoards} boards this tick) — consider the Phase 2 window gate or cutting a league`, ["burst", "cold"]); } catch {} }
+  } catch {}
+  const _byLeague = []; // [{L, items:[{e, key}]}] — ESPN entries in plan order (today-first within a league), fotmob/tsdb after them in the original relative order
   let burstStopped = false; // 2026-11-28 (tick_overlap PR2): set when the burst budget (above) is spent mid-burst — the remaining leagues stay unseen this tick
-  for (const L of ESPN_LG.filter((x) => !x.src)) {
+  // 2026-12-06 (FIX 1 PR A): ESPN loop over the PLAN (plan order), TODAY FIRST (day-split fix: today's board is fetched before yesterday's, so a mid-league trip keeps the live board). The per-fetch burstBudgetLeft check is retained as the outer guard (defense-in-depth; unreachable in normal operation — the plan already guarantees subN <= 35).
+  const daysTodayFirst = [days[1], days[0]];
+  for (const L of espnLeagues) {
+    if (!includedSet.has(L.k)) continue; // deferred whole-league this tick; retried next tick (ring rotation + warmth)
     if (burstStopped) break;
     let evs = [];
-    for (const d of days) { if (!burstBudgetLeft()) { burstStopped = true; break; } evs.push(...(await koFetchDay(env, L.k, d))); }
+    for (const d of daysTodayFirst) { if (!burstBudgetLeft()) { burstStopped = true; break; } evs.push(...(await koFetchDay(env, L.k, d))); }
     const items = [];
     for (const e of evs) { let key; try { key = koKey(e); } catch { out.push({ lg: L.k, id: e?.id, home: e?.home, away: e?.away, ko: e?.date, prev: null, state: e?.st, why: "ko_bad_date", skip: "ko_bad_date" }); try { await guardLog(env, "ko_bad_date", `${e?.home || "?"} vs ${e?.away || "?"} — ${L.k} espn:${e?.id} date=${String(e?.date)}`, [String(e?.id || "")]); } catch {} continue; } if (seen.has(key)) continue; seen.add(key); items.push({ e, key }); } // 2026-11-30 (per-file g86-followup): a poison ESPN date (malformed/missing `date`) made koKey throw RangeError and aborted the whole kickoffTick before ANY KO was processed — silent, every tick, and 500s the ?dry=1 endpoint. Isolate the bad event: visible skip row + guard line, the tick continues with the rest.
     _byLeague.push({ L, items });
@@ -9742,11 +9860,9 @@ async function kickoffTick(env, dry = false, token = null) { // poll today's pop
   // actor remains first, the shared-KO claim keeps exactly-once, and the new
   // koGatePass Saudi branch keeps the both-big rule. Cup keys are NOT in
   // ESPN_LG, so no cup KO reaches here (same as today — cup KOs stay feed-only).
+  // 2026-12-06 (FIX 1 PR A): FotMob-only leagues consume the PREFIX results (no re-fetch, no budget check — nothing is fetched here, so a burstStopped trip in the ESPN loop no longer discards already-paid-for src data).
   for (const L of ESPN_LG.filter((x) => x.src === "fotmob")) {
-    if (burstStopped) break;
-    if (!burstBudgetLeft()) { burstStopped = true; break; } // 2026-11-28 (tick_overlap PR2): same burst budget as the ESPN loop above (perfile g86, 2026-11-30: set the flag too, so the TSDB loop below also stops — the old bare break left burstStopped false)
-    let evs = [];
-    try { evs = await fotmobDay(env, L.k, t2ymdDZ(now)); } catch { evs = []; }
+    let evs = srcFm.get(L.k) || [];
     if (!evs) evs = [];
     const items = [];
     for (const e of evs) { const m = fmKoEvent(L, e); if (!m) continue; const key = koKey(m); if (seen.has(key)) continue; seen.add(key); items.push({ e: m, key }); }
@@ -9765,14 +9881,12 @@ async function kickoffTick(env, dry = false, token = null) { // poll today's pop
   // UTC days, and koKey (day from e.date) dedupes the same fixture via `seen`.
   // Lineups are NOT touched: lineupRun never sees these events (no new lineup
   // posts for Algeria — KO/goal/FT only, per the L10506 note).
+  // 2026-12-06 (FIX 1 PR A): Algeria consumes the PREFIX results (no re-fetch, no budget check — nothing is fetched here).
+  // src_lane_starved has no reachable emission site in PR A — the prefix-first structure makes src truncation impossible (the prefix runs before the burst, has no budget check, details 0, list fetches only); the alarm is reserved for a future change that re-introduces a src budget.
   for (const L of ESPN_LG.filter((x) => x.src === "tsdb")) {
-    if (burstStopped) break; // (perfile g86, 2026-11-30) the TSDB loop used to ignore the burst budget entirely — after budget exhaustion it still ran srcFootballAlgDay twice per league, eating the 5-subrequest reserve meant for lease renewal / unclaimIf / kvFlush and delaying renewal (a)
-    if (!burstBudgetLeft()) { burstStopped = true; break; }
     let games = [];
     try {
-      const dz = t2ymdDZ(now), dzPrev = t2ymdDZ(now - 86400000);
-      const [t, y] = await Promise.all([srcFootballAlgDay(env, dz), srcFootballAlgDay(env, dzPrev)]);
-      games = [...(t?.games || []), ...(y?.games || [])];
+      games = [...((srcAlg.get(dz)?.games) || []), ...((srcAlg.get(dzPrev)?.games) || [])];
     } catch { games = []; }
     const items = [];
     for (const g of games) { const m = srcFbKoEvent(L, g); if (!m) continue; const key = koKey(m); if (seen.has(key)) continue; seen.add(key); items.push({ e: m, key }); }
@@ -16343,7 +16457,7 @@ async function fpReport(env) {
 
 export const setReach = (v) => { REACH_ON = !!v; };
 export const setAfViaRelay = (v) => { AF_VIA_RELAY = !!v; }; // test hook for the AF relay flip (2026-11-21) — live flip is the AF_VIA_RELAY const (flipped true 2026-11-23)
-export { tgNorm, tgChoose, tgRetag, tgSplit, tgIndex, tagsValidate, tagsSelftest, tagsLoad, tagsRoute, tagsState, tagsReset, tagsSet, TAGS_SEED, TG_LATIN_ALLOW, kvbReset, DIAG_DROPPED, luHoldLedger, luTally, kvbAllow, KVB_CRIT, KVB_HARD, KVB_SOFT, subReset, subCount, subBudgetOk, SUB_NONCRITICAL_STOP, runCtx, runReset, SUB_LIM, MC_BUDGET_RESERVE, mcBudgetLeft, mcBudgetGuard, mcCountedFetch, espnRescueGoals, espnRescueEvent, espnGoalFtRescue, hasBait, reachClean, kvFlush, kvFlushInner, guardFlush, guardLog, foRecord, foEvaluate, kvCacheClear, KV_LIMITS, KV_GW_RESERVE, CAF_LG, CAF_LG_NAMES, CAF_LOGO_KEYS, CAF_OFFICIAL, cafEmbL, cafMarkL, cafLayerId, cxLogoL, xl, xurlBig, csz, CARD_AR_F, CARD_COMP_F, isTopTeam, isTopMatch, isPopTeam, topLine, popular, leagueAr, capUndo, capDayKey, fpPlan, fpMegaFrom, fpFlush, fpNote, fpDaily, fpReport, fpQuiet, fpAlign, fpIsNU, FP, TOP_RE, send2, send2Ok, publishAlbum, albDrain, albQueue, ALB_MAX_TRIES, ALB_RETRY_MS, holdUntil, capAllowed, dayCap, threeClockOk, luKey, goalEvKey, goalEvKeyOld, claimGoalScoreKey, koPostedKey, koClaimKey, koClaimTake, koClaimRelease, koClaimMarkPosted, koSealedFor, koSealSource, hasInMatchPost, tickCommitOk, teamCanon, pruneClaimMem, t2Publish, t2Claim, t2SealOk, pubOff, t2RoundAlbum, scorersCapture, dzHM, asList, crestFor, crestWarm, crestMatch, crestList, crestInitials, crestFotmob, fmBadgeId, FM_BADGE_SEED, FM_BADGE_ALIAS, cardCrests, nmReview, crestLayers, NAT_ISO, sha16, canonJson, claimOnce, claimMany, unclaim, unclaimIf, unclaimAll, tickLockInfo, tickOutage, tickLockRead, TICK_LOCK_TTL_MS, renewLease, renewLeaseOrThrow, LEASE_LOST, TICK_LEASE_TTL, evKey, evClaimTtl, evGoalMinKey, evMinKey, minScorerKey, claimMinKeys, zernioFind, ytRun, ytParseTeams, fixturesRun, scorersRun, onThisDayRun, spHandle, spDecide, spFresh, postStory, storyDrain, ftStar, playerPk, ppLayers, portraitFor, getLastSc, SP, spDO, isBanned, uaeOk, uaeLive, uaeFor, wrapState, kcHandle, kvUsage, KV_ONLY, _setBanUae, run, bufferPost, bufferPost0, zernioPost, woopPost, shapelessPost, hermosoPost, classifyFbErr, pubHealth, cxSetBudget, cxFmCrest, cupsTick, cxCupJob, cxActive, cxGroupTick, cxRoundTick, cxFinalTick, cxFinalPost, cxRoundTies, cxMatchCard, cxMatchLayers, cxStandings, cxCards, cxGroupLayers, cxChain, cxNames, cxWikiBoxes, cxClinched, cxCrestPrep, cxPrep, cxPublish, cxComps, CX_SAUDI, CX_AFRICA, CX_GROUPS, CX_ROUNDS, CX_FINALS, CUPS_WIN, bracketRun, cupDay, cupRun, cupNote, cupSide, roundAr, table2Tick, standingsRun, stRoundGate, stTableSig, stPlayoffStage, stPlayoffKey, stPlayoffParseLeague, stPlayoffData, stZoneKey, t2Form, t2Standings, t2Layers, t2Render, t2Caption, t2EspnDone, t2RoundOver, t2TickSummary, t2Stale, t2StaleUnresolved, T2_COMPS, TEAMS, TEAMS_EXTRA, NM_DROP, teamKey, playerKey, toArabic, HT_RESUME_LINE, resolve, resolveCheap, EMERALD_ON, emeraldCardUrl, VAR_CARD, varCardUrl, emeraldStatsCardUrl, emeraldFixtureCard, emeraldLineupLayers, emeraldLineupsUrl, emeraldEndroundCard, endroundZonesFromNotes, endroundPayload, endroundPayloadFromT2, endroundArNames, endroundForm, endroundCrest, t2LeagueGames, ENDROUND_RENDER_URL, ENDROUND_ZONES, ENDROUND_BASE, cardImageFor, xurlSplit, cardUrl, firstGoodImage, scorersBlock, goalInfo, espnScorersFallback, espnFinalCheck, espnLiveCheck, fotmobScorersByTeams, verifyFeedGoal, verifyEspnGoal, espnPressMinute, espnPressMinuteX, feedGoalMark, verifyGoalDecide, goalScorerRewrite, verifyFtDecide, verifyFeedFt, verifyHtDecide, verifyFeedHt, htGoalGate, countHeldGoalKeys, htGoalGateMc, verifyRedDecide, verifyPenDecide, verifyVarDecide, verifyFeedRed, verifyFeedPen, verifyFeedVar, redInfo, penInfo, varInfo, fmPlayerMatch, verifyFeedKo, verifyKoDecide, koDropKey, koDropMark, koDroppedFor, fixtureTruthDecide, fixtureTruth, liveTruthFor, koVerdict, mappingHealth, mappingHealthTick, COVERED_LG_PROBES, postFixtureRecord, phantomAudit, verifyAfGoal, afGoalDecide, afFindFixture, afLeagueForFm, afTeamMatch, afFetch, afFixtures, feedLeagueKey, fmFindMatch, fmClock, goalMin, fmMinStr, fmEventTime, parseScore, fmScorersFrom, fmShootout, tr, pl, teamLookup, playerLookup, guardText, guardImageUrl, translitName, phonOK, resolveNames, goodAr, NON_ARABIC_LETTERS, PLAYERS_AR, isBadScorer, tagify, bigTeam, coachOf, badCoachName, groupedLines, POSRANK, POSGRP_AR, ESPN_POS, koDtLine, espnStatsFor, fmStatsFrom, verifyFtStats, statsCardUrl, statsScorerLayout, fifaRankingFetch, fifaRankingFetchFifa, fifaRankingFetchWiki, fifaIsoDate, fotmobReferee, refereeLine, fmStartedSet, FM_LG, fmMatchLeagues, fmLgKey, fmLiveRecs, fmFinishedRecs, fmDetails, fmDayBundle, fmBundleFetchedAt, fmKoEvent, FM_FT_ONLY, fmMd5Hex, fmXmasFor, fmFetch, fmXmasConsts, fmXmasResetForTest, fmBundleFinished, rankingCardUrl, rankingCaption, rankingTick, rankingSeed, uefaPotwParse, uefaPotwFetch, fmTotwSlot, fmTotwPick, fmTotwFromDetails, awardsRound, AWARDS_CURSOR_KEY, AWARDS_BACKFILL_MAX, potwCaption, totwCaption, potwCardUrl, totwCardUrl, awardsTick, AWARDS_AR, fifaRowAr, fifaDateStr, kickoffTick, koDecide, koGatePass, koArgPlayoff, PLAYOFF_KO_MAX_AGE_MS, KO_TRUTH_RESCUE_MS, koHeldKey, logTickSkips, lineupKoWatch, gateDropReason, koCaption, koFetchDay, t2Day, espnEvents, espnIdFor, fotmobDay, fotmobEvents, koKey, koSharedKey, koFmKey, koPublish, fmFindByTeams, fmUnavailableHit, fmIsStaleLive, FM_STALE_LIVE_MS, fmLineupsFrom, fmLineupType, fmLineupTypeEx, xiIndex, sameXi, xiDelta, fmLineupsByTeams, fmUnavailableNames, lineupRun, lineupSkipOf, mustCoverTick, mcPublish, mcGoalKey, mcRedKey, isRedCard, isSecondYellow, postedGoalMinutes, applyPostedMinutes, goalMinRecheck, postedGoalKey, mcRetractCheck, mcGoalIdxAppend, mcGoalKeyParts, mcGoalScore, mcWrite, mcGet, mcDay, truthBlockKeyFm, truthBlockKeyPair, truthBlockWrite, isBlocked, trustGet, trustDec, trustBump, trustReset, TRUTH_BLOCK_TTL, TRUTH_TRUST_START, TRUTH_DROP_STATES, TRUTH_HOLD_STATES, concacafImportantNow, isSauDomestic, sauImportantMatch, isBraDomestic, braImportantMatch, isArgDomestic, argImportantMatch, isEgyDomestic, egyImportantMatch, isNewLeagueCup, isCupFinal, cupFinalRound, isEgyBig, isBraBig, isArgBig, isArgPlayoffRound, isAlgBig7, isSauBig, LG_EN, ESPN_LG, ESPN_FALLBACK_LG, ESPN_SLUG, espnSlug, makeAccept, extractFbPostId, bumpOkDay, foPost, manualFtTick, manualRound, AMPUTEE_WC, NBA_AR, NBA_CARD_SUMMARY, NBA_CARD_MATCH, nbaFetchDay, nbaPhase, nbaSummaryTick, nbaGameTick, nbaCardUrl, nbaParseEvent, nbaSummaryCaption, nbaGameCaption, nbaSeriesLine, NBA_TEAMS, nbaResolveTri, nbaCanonicalId, nbaSameGame, nbaEtDate, nbaPreDispatchFailure, NBA_ID_LEGACY_UNTIL, NBA_SERIES_PHASES, nbaSeriesRecord, nbaPost, nbaClaimLeg, nbaSeriesId, cleanTeamAr, gemName, cleanAr, wdLabels, lev, LR, feedJob, feedSplitTick, feedSplitStart, feedSplitFinish, feedSelfUrl, feedCallSelf, feedCallVia, feedHasTransport, feedWatchdogStale, feedAuthOk, FEED_SPLIT_STALE_MS, FEED_SPLIT_TIMEOUT_MS, d1On, d1ClaimOne, d1ClaimMany, d1MarkGoal, d1MarkClaim, d1Unclaim, d1BlockDelete, d1BlockHas, d1ClaimGet, d1PostedTriples, d1PostedTriplesAll, d1ClaimGetAny, claimHeld, claimHeldFb, d1RoundGet, d1RoundPut, d1RoundPutSafe, d1RoundPosted, d1SnapGet, d1GuardInsert, d1GuardRead, d1GuardReadFm, guardFilterFm, d1Cleanup, d1Reconcile, d1Backfill, d1NoteFallback, d1NoteFallbackMany, d1FbAdd, d1FbAddMany, d1FbList, d1FbLock, d1FbUnlock, d1FbClear, d1FbRemove, d1CancelFallbacks, d1MirrorAdd, d1MirrorList, d1MirrorRemove, d1MirrorReconcile, D1_MIRROR_KEY, guardBufRestore, kcPrune, D1_FB_KEY, guardLogRows, GUARD_LOG_KEEP_ROWS, stNextRoundCheck, stWikiRowsFromText, ftSkippedMark, bannedDropLog, FEED_KO_MAX_AGE_MS, actorStaleCheck, COACH_OVERRIDES, coachOverrideFor, nameFits, skelH, nameOK, bareFirstName, FIRST_N, PLAYERS_TEAM, PLAYERS_AR_VALUES, bareNameOverride, BARE_NAME_OVERRIDES, plc, NM_W, NICK, f_isRepost, tsdbParseKo }
+export { tgNorm, tgChoose, tgRetag, tgSplit, tgIndex, tagsValidate, tagsSelftest, tagsLoad, tagsRoute, tagsState, tagsReset, tagsSet, TAGS_SEED, TG_LATIN_ALLOW, kvbReset, DIAG_DROPPED, luHoldLedger, luTally, kvbAllow, KVB_CRIT, KVB_HARD, KVB_SOFT, subReset, subCount, subBudgetOk, SUB_NONCRITICAL_STOP, runCtx, runReset, SUB_LIM, MC_BUDGET_RESERVE, mcBudgetLeft, mcBudgetGuard, mcCountedFetch, espnRescueGoals, espnRescueEvent, espnGoalFtRescue, hasBait, reachClean, kvFlush, kvFlushInner, guardFlush, guardLog, foRecord, foEvaluate, kvCacheClear, KV_LIMITS, KV_GW_RESERVE, CAF_LG, CAF_LG_NAMES, CAF_LOGO_KEYS, CAF_OFFICIAL, cafEmbL, cafMarkL, cafLayerId, cxLogoL, xl, xurlBig, csz, CARD_AR_F, CARD_COMP_F, isTopTeam, isTopMatch, isPopTeam, topLine, popular, leagueAr, capUndo, capDayKey, fpPlan, fpMegaFrom, fpFlush, fpNote, fpDaily, fpReport, fpQuiet, fpAlign, fpIsNU, FP, TOP_RE, send2, send2Ok, publishAlbum, albDrain, albQueue, ALB_MAX_TRIES, ALB_RETRY_MS, holdUntil, capAllowed, dayCap, threeClockOk, luKey, goalEvKey, goalEvKeyOld, claimGoalScoreKey, koPostedKey, koClaimKey, koClaimTake, koClaimRelease, koClaimMarkPosted, koSealedFor, koSealSource, hasInMatchPost, tickCommitOk, teamCanon, pruneClaimMem, t2Publish, t2Claim, t2SealOk, pubOff, t2RoundAlbum, scorersCapture, dzHM, asList, crestFor, crestWarm, crestMatch, crestList, crestInitials, crestFotmob, fmBadgeId, FM_BADGE_SEED, FM_BADGE_ALIAS, cardCrests, nmReview, crestLayers, NAT_ISO, sha16, canonJson, claimOnce, claimMany, unclaim, unclaimIf, unclaimAll, tickLockInfo, tickOutage, tickLockRead, TICK_LOCK_TTL_MS, renewLease, renewLeaseOrThrow, LEASE_LOST, TICK_LEASE_TTL, evKey, evClaimTtl, evGoalMinKey, evMinKey, minScorerKey, claimMinKeys, zernioFind, ytRun, ytParseTeams, fixturesRun, scorersRun, onThisDayRun, spHandle, spDecide, spFresh, postStory, storyDrain, ftStar, playerPk, ppLayers, portraitFor, getLastSc, SP, spDO, isBanned, uaeOk, uaeLive, uaeFor, wrapState, kcHandle, kvUsage, KV_ONLY, _setBanUae, run, bufferPost, bufferPost0, zernioPost, woopPost, shapelessPost, hermosoPost, classifyFbErr, pubHealth, cxSetBudget, cxFmCrest, cupsTick, cxCupJob, cxActive, cxGroupTick, cxRoundTick, cxFinalTick, cxFinalPost, cxRoundTies, cxMatchCard, cxMatchLayers, cxStandings, cxCards, cxGroupLayers, cxChain, cxNames, cxWikiBoxes, cxClinched, cxCrestPrep, cxPrep, cxPublish, cxComps, CX_SAUDI, CX_AFRICA, CX_GROUPS, CX_ROUNDS, CX_FINALS, CUPS_WIN, bracketRun, cupDay, cupRun, cupNote, cupSide, roundAr, table2Tick, standingsRun, stRoundGate, stTableSig, stPlayoffStage, stPlayoffKey, stPlayoffParseLeague, stPlayoffData, stZoneKey, t2Form, t2Standings, t2Layers, t2Render, t2Caption, t2EspnDone, t2RoundOver, t2TickSummary, t2Stale, t2StaleUnresolved, T2_COMPS, TEAMS, TEAMS_EXTRA, NM_DROP, teamKey, playerKey, toArabic, HT_RESUME_LINE, resolve, resolveCheap, EMERALD_ON, emeraldCardUrl, VAR_CARD, varCardUrl, emeraldStatsCardUrl, emeraldFixtureCard, emeraldLineupLayers, emeraldLineupsUrl, emeraldEndroundCard, endroundZonesFromNotes, endroundPayload, endroundPayloadFromT2, endroundArNames, endroundForm, endroundCrest, t2LeagueGames, ENDROUND_RENDER_URL, ENDROUND_ZONES, ENDROUND_BASE, cardImageFor, xurlSplit, cardUrl, firstGoodImage, scorersBlock, goalInfo, espnScorersFallback, espnFinalCheck, espnLiveCheck, fotmobScorersByTeams, verifyFeedGoal, verifyEspnGoal, espnPressMinute, espnPressMinuteX, feedGoalMark, verifyGoalDecide, goalScorerRewrite, verifyFtDecide, verifyFeedFt, verifyHtDecide, verifyFeedHt, htGoalGate, countHeldGoalKeys, htGoalGateMc, verifyRedDecide, verifyPenDecide, verifyVarDecide, verifyFeedRed, verifyFeedPen, verifyFeedVar, redInfo, penInfo, varInfo, fmPlayerMatch, verifyFeedKo, verifyKoDecide, koDropKey, koDropMark, koDroppedFor, fixtureTruthDecide, fixtureTruth, liveTruthFor, koVerdict, mappingHealth, mappingHealthTick, COVERED_LG_PROBES, postFixtureRecord, phantomAudit, verifyAfGoal, afGoalDecide, afFindFixture, afLeagueForFm, afTeamMatch, afFetch, afFixtures, feedLeagueKey, fmFindMatch, fmClock, goalMin, fmMinStr, fmEventTime, parseScore, fmScorersFrom, fmShootout, tr, pl, teamLookup, playerLookup, guardText, guardImageUrl, translitName, phonOK, resolveNames, goodAr, NON_ARABIC_LETTERS, PLAYERS_AR, isBadScorer, tagify, bigTeam, coachOf, badCoachName, groupedLines, POSRANK, POSGRP_AR, ESPN_POS, koDtLine, espnStatsFor, fmStatsFrom, verifyFtStats, statsCardUrl, statsScorerLayout, fifaRankingFetch, fifaRankingFetchFifa, fifaRankingFetchWiki, fifaIsoDate, fotmobReferee, refereeLine, fmStartedSet, FM_LG, fmMatchLeagues, fmLgKey, fmLiveRecs, fmFinishedRecs, fmDetails, fmDayBundle, fmBundleFetchedAt, fmKoEvent, FM_FT_ONLY, fmMd5Hex, fmXmasFor, fmFetch, fmXmasConsts, fmXmasResetForTest, fmBundleFinished, rankingCardUrl, rankingCaption, rankingTick, rankingSeed, uefaPotwParse, uefaPotwFetch, fmTotwSlot, fmTotwPick, fmTotwFromDetails, awardsRound, AWARDS_CURSOR_KEY, AWARDS_BACKFILL_MAX, potwCaption, totwCaption, potwCardUrl, totwCardUrl, awardsTick, AWARDS_AR, fifaRowAr, fifaDateStr, kickoffTick, coldBurstPlan, SRC_FLOOR, BOARDS_CAP, koDecide, koGatePass, koArgPlayoff, PLAYOFF_KO_MAX_AGE_MS, KO_TRUTH_RESCUE_MS, koHeldKey, logTickSkips, lineupKoWatch, gateDropReason, koCaption, koFetchDay, t2Day, espnEvents, espnIdFor, fotmobDay, fotmobEvents, koKey, koSharedKey, koFmKey, koPublish, fmFindByTeams, fmUnavailableHit, fmIsStaleLive, FM_STALE_LIVE_MS, fmLineupsFrom, fmLineupType, fmLineupTypeEx, xiIndex, sameXi, xiDelta, fmLineupsByTeams, fmUnavailableNames, lineupRun, lineupSkipOf, mustCoverTick, mcPublish, mcGoalKey, mcRedKey, isRedCard, isSecondYellow, postedGoalMinutes, applyPostedMinutes, goalMinRecheck, postedGoalKey, mcRetractCheck, mcGoalIdxAppend, mcGoalKeyParts, mcGoalScore, mcWrite, mcGet, mcDay, truthBlockKeyFm, truthBlockKeyPair, truthBlockWrite, isBlocked, trustGet, trustDec, trustBump, trustReset, TRUTH_BLOCK_TTL, TRUTH_TRUST_START, TRUTH_DROP_STATES, TRUTH_HOLD_STATES, concacafImportantNow, isSauDomestic, sauImportantMatch, isBraDomestic, braImportantMatch, isArgDomestic, argImportantMatch, isEgyDomestic, egyImportantMatch, isNewLeagueCup, isCupFinal, cupFinalRound, isEgyBig, isBraBig, isArgBig, isArgPlayoffRound, isAlgBig7, isSauBig, LG_EN, ESPN_LG, ESPN_FALLBACK_LG, ESPN_SLUG, espnSlug, makeAccept, extractFbPostId, bumpOkDay, foPost, manualFtTick, manualRound, AMPUTEE_WC, NBA_AR, NBA_CARD_SUMMARY, NBA_CARD_MATCH, nbaFetchDay, nbaPhase, nbaSummaryTick, nbaGameTick, nbaCardUrl, nbaParseEvent, nbaSummaryCaption, nbaGameCaption, nbaSeriesLine, NBA_TEAMS, nbaResolveTri, nbaCanonicalId, nbaSameGame, nbaEtDate, nbaPreDispatchFailure, NBA_ID_LEGACY_UNTIL, NBA_SERIES_PHASES, nbaSeriesRecord, nbaPost, nbaClaimLeg, nbaSeriesId, cleanTeamAr, gemName, cleanAr, wdLabels, lev, LR, feedJob, feedSplitTick, feedSplitStart, feedSplitFinish, feedSelfUrl, feedCallSelf, feedCallVia, feedHasTransport, feedWatchdogStale, feedAuthOk, FEED_SPLIT_STALE_MS, FEED_SPLIT_TIMEOUT_MS, d1On, d1ClaimOne, d1ClaimMany, d1MarkGoal, d1MarkClaim, d1Unclaim, d1BlockDelete, d1BlockHas, d1ClaimGet, d1PostedTriples, d1PostedTriplesAll, d1ClaimGetAny, claimHeld, claimHeldFb, d1RoundGet, d1RoundPut, d1RoundPutSafe, d1RoundPosted, d1SnapGet, d1GuardInsert, d1GuardRead, d1GuardReadFm, guardFilterFm, d1Cleanup, d1Reconcile, d1Backfill, d1NoteFallback, d1NoteFallbackMany, d1FbAdd, d1FbAddMany, d1FbList, d1FbLock, d1FbUnlock, d1FbClear, d1FbRemove, d1CancelFallbacks, d1MirrorAdd, d1MirrorList, d1MirrorRemove, d1MirrorReconcile, D1_MIRROR_KEY, guardBufRestore, kcPrune, D1_FB_KEY, guardLogRows, GUARD_LOG_KEEP_ROWS, stNextRoundCheck, stWikiRowsFromText, ftSkippedMark, bannedDropLog, FEED_KO_MAX_AGE_MS, actorStaleCheck, COACH_OVERRIDES, coachOverrideFor, nameFits, skelH, nameOK, bareFirstName, FIRST_N, PLAYERS_TEAM, PLAYERS_AR_VALUES, bareNameOverride, BARE_NAME_OVERRIDES, plc, NM_W, NICK, f_isRepost, tsdbParseKo }
 export const getCard = () => CARD;
 export const getKvLvl = () => KV_LVL;
 export const setDoQPct = (v) => { DO_Q_PCT = +v || 0; DO_Q_AT = Date.now(); }; // DO RADICAL (2026-11-19): test hook — set the DO-usage signal directly
