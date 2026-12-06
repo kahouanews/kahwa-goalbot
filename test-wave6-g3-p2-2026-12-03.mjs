@@ -133,7 +133,14 @@ function makeDoEnv({ delThrows = false, putThrows = true } = {}) {
   const before = doEnv.calls();
   const r = await htGoalGate(env, "123", "4-3", 0, true);
   const used = doEnv.calls() - before;
-  check("G3-06 htGoalGate 4-3 grid costs <= 2 DO calls (prefetch, not 19)", used <= 2, "DO calls=" + used + " result=" + JSON.stringify(r));
+  // W7-G3-NEW-01 (trio 3/3 (c)): the mcgoalidx warm is DROPPED (warmOnly is
+  // empty by design), so the fallback index read in postedGoalMinutes is now
+  // an un-warmed memo miss costing ONE extra kc_mget on the hold path. The
+  // pin's intent still holds — the 19-cell grid costs ONE kc_mget, not one DO
+  // call per cell — and the total is 3 = prefetch(1) + kc_stats(1) + the
+  // fallback index read(1). The +1 is the accepted cost of the drop
+  // (comparison §3); restoring it is a one-line warmOnly push, never a count.
+  check("G3-06 htGoalGate 4-3 grid costs <= 3 DO calls (prefetch, not 19)", used <= 3, "DO calls=" + used + " result=" + JSON.stringify(r));
 }
 {
   kvbReset(); kvCacheClear();
