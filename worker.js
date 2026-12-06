@@ -6926,12 +6926,26 @@ function countStore(raw, o) {
     return v.bind(t); } });
 }
 export class QuotaDO {
-  constructor(state) { this.wc = { n: 0, day: "" }; this.st = countStore(state.storage, this.wc); }
+  constructor(state) { this.wc = { n: 0, day: "" }; this.st = countStore(state.storage, this.wc); this.dq = null; }
+  // U-3 (2026-12-06): DO-side request counter. The worker-side self-count (KV_STATS.q, flushed at
+  // most once per 5 min per isolate) under-reads true DO usage by ~1/3 because isolate eviction
+  // kills the unflushed delta — live 6 Dec: self-count 25,338 vs GraphQL 37,519 (67.5%). The
+  // QuotaDO is single-threaded and sees every request it serves, so it counts here: in-memory +
+  // persisted to DO storage (doq:<UTC date>) every 50 requests, mirroring the countStore/wc:
+  // pattern. Eviction loss is bounded to <50 calls (~0.05% of the 100k cap).
+  async dqCount(op) {
+    const d = new Date().toISOString().slice(0, 10);
+    if (!this.dq || this.dq.day !== d) { let s = null; try { s = await this.st.get("doq:" + d); } catch {} this.dq = { day: d, n: (s && +s.n) || 0, ops: (s && s.ops && typeof s.ops === "object") ? s.ops : {} }; }
+    this.dq.n += 1; const o = String(op || "?"); this.dq.ops[o] = (this.dq.ops[o] || 0) + 1;
+    if (this.dq.n % 50 === 0) { try { await this.st.put("doq:" + d, { n: this.dq.n, ops: this.dq.ops }); } catch {} }
+    return this.dq;
+  }
   async fetch(req) {
     const b = await req.json(), key = (b.prefix || "q24:") + b.kind, max = b.max || QUOTA_MAX, now = Date.now();
+    const dq = await this.dqCount(b.op); // U-3: count every request served, by op, on the DO side
     if (b.op === "wc") return Response.json({ ok: true, day: new Date().toISOString().slice(0, 10), writes: await this.wc.today() });
     if (String(b.op || "").startsWith("sp_")) return Response.json(await spHandle(this.st, b));
-    if (String(b.op || "").startsWith("kc_")) return Response.json(await kcHandle(this.st, b)); // state store // story plan (same DO, own key sp:plan)
+    if (String(b.op || "").startsWith("kc_")) { const r = await kcHandle(this.st, b); if (b.op === "kc_stats") return Response.json({ ...r, qDo: dq.n, pct: { ...(r.pct || {}), qDo: Math.round(100 * dq.n / KV_LIMITS.q) }, ops: { ...dq.ops } }); return Response.json(r); } // state store // story plan (same DO, own key sp:plan)
     const a0 = (await this.st.get(key)) || [];
     let a = a0.filter((t) => now - t < QUOTA_WIN && t <= now + 60000).sort((x, y) => x - y);
     const save = () => this.st.put(key, a);
@@ -7189,7 +7203,7 @@ const KC_MIGRATE_TTL = 400 * 86400; // copy of a legacy KV value (unknown TTL): 
 //      flags cached 15 min, no list() · 2 (>= 90 %, or KV answered 429/limit): KV not touched at all for the rest of the day, DO mirror only;
 //  * KV list() never reaches KV (no caller needs it; free cap 1k/day);
 //  * DO request counter (q) so the watchdog also sees the Durable Object free limit (100k requests/day).
-// Watchdog: POST /kvthr {src:"wd", ops:{r,w,d,l}} reports its own KV ops; GET /health.kvUsage = {r,w,d,l,err,q,ext,tot,pct,lvl,why}.
+// Watchdog: POST /kvthr {src:"wd", ops:{r,w,d,l}} reports its own KV ops; GET /health.kvUsage = {r,w,d,l,err,q,ext,tot,pct,lvl,why}. U-3: kvUsage also carries qDo (exact DO-side requests today), pct.qDo and ops (per-op breakdown).
 // Switches: KV_GUARD=false -> no cache/mirror/throttle (store fix of 27 Oct unchanged). STORE_DO=false -> plain KV (old behaviour).
 const KV_CACHE_RE = /^(bskip|zskip|wskip|sskip|hskip|pp:lib|aptest|aplast)/; // read-mostly; set by the watchdog / by hand
 const KV_NONCRIT_W = /^(force_log:|aptest|aplast)/; // diagnostics only: dropped at level >= 1
@@ -7200,7 +7214,7 @@ const KV_THR = [70, 90]; // % -> level 1, level 2
 let KV_STATS = { r: 0, w: 0, d: 0, l: 0, err: 0, q: 0, lastErr: "" };
 let KV_LVL = 0, KV_LVL_AT = 0, KV_LVL_DAY = "";
 // ===== DO RADICAL (2026-11-19): publishing must NEVER stop on DO quota =====
-// DO usage signal (cached kc_stats pct.q, module-level so it survives across
+// DO usage signal (cached kc_stats pct.qDo — exact DO-side count — falling back to the self-counted pct.q, module-level so it survives across
 // invocations in one isolate): 0 <70%, 1 >=70%, 2 >=90% or DO unreachable.
 // Refreshed by lvl()/kvFlush (never fetched by doLvl() itself — the signal must
 // never cost a DO call to read). Latched to 100 on DO failure (lvl()).
@@ -7271,7 +7285,7 @@ function wrapState(env) {
   async function lvl() { // today's throttle level (DO), refreshed every 5 min per isolate
     if (!guard) return 0;
     const d = day(); if (KV_LVL_DAY !== d) { KV_LVL = 0; KV_LVL_AT = 0; KV_LVL_DAY = d; }
-    if (Date.now() - KV_LVL_AT > 300e3 && !doDown) { KV_LVL_AT = Date.now(); try { const s = await DO({ op: "kc_stats" }); KV_LVL = Math.max(KV_LVL, +s.lvl || 0); if (s && s.pct && typeof s.pct.q === "number") { DO_Q_PCT = s.pct.q; DO_Q_AT = Date.now(); } } catch { doDown = true; DO_Q_PCT = 100; DO_Q_AT = Date.now(); } } // DO RADICAL: the lvl() refresh also captures pct.q (the DO-usage signal, no extra call); a failed DO latches the signal to 100 so shedding engages immediately
+    if (Date.now() - KV_LVL_AT > 300e3 && !doDown) { KV_LVL_AT = Date.now(); try { const s = await DO({ op: "kc_stats" }); KV_LVL = Math.max(KV_LVL, +s.lvl || 0); if (s && s.pct && typeof s.pct.qDo === "number") { DO_Q_PCT = s.pct.qDo; DO_Q_AT = Date.now(); } else if (s && s.pct && typeof s.pct.q === "number") { DO_Q_PCT = s.pct.q; DO_Q_AT = Date.now(); } } catch { doDown = true; DO_Q_PCT = 100; DO_Q_AT = Date.now(); } } // DO RADICAL: the lvl() refresh also captures the DO-usage signal (no extra call) — U-3 prefers the exact DO-side pct.qDo, falling back to the self-counted pct.q; a failed DO latches the signal to 100 so shedding engages immediately
     return KV_LVL;
   }
   const kvErr = (e) => { KV_STATS.err++; KV_STATS.lastErr = String(e && e.message || e).slice(0, 120); if (guard && isLimitErr(KV_STATS.lastErr)) { KV_LVL = 2; KV_LVL_DAY = day(); KV_LVL_AT = Date.now(); } };
@@ -7523,7 +7537,7 @@ async function kcHandle(st, b) {
 let KC_PUTS = 0;
 const KC_PRUNE_BUDGET = 5000; // N-P2-6 (Luna 2026-11-27): max kc: rows examined per prune call (bounded per-call work); the persisted cursor below resumes the sweep on the next call so the tail of the keyspace is eventually reached instead of re-examining the first page forever.
 const KC_PRUNE_CURSOR_KEY = "kcprune:cursor"; // persisted sweep cursor (DO-storage key, NOT under the kc: prefix — it must never be enumerated as a claim row). Keys inserted before the cursor between calls are caught on the next full cycle after the cursor clears.
-const KC_USAGE_KEEP_MS = 7 * 86400000; // N-P2-5 (Luna 2026-11-27): daily usage rows (wc:<date> from countStore, kvc:<date> from kc_stats) are diagnostics only — keep 7 days.
+const KC_USAGE_KEEP_MS = 7 * 86400000; // N-P2-5 (Luna 2026-11-27): daily usage rows (wc:<date> from countStore, kvc:<date> from kc_stats, doq:<date> from the U-3 DO-side counter) are diagnostics only — keep 7 days.
 function kcPruneEntries(L) { // normalize a DO-storage list() result (a Map in production) to [key, value] pairs; tolerates array/object shapes from test doubles.
   try {
     if (!L) return [];
@@ -7533,7 +7547,7 @@ function kcPruneEntries(L) { // normalize a DO-storage list() result (a Map in p
   } catch {}
   return [];
 }
-async function kcPrune(st, now) { // drop expired cache rows/tombstones + aged daily usage rows; never throws. Paginated to completion across calls via a persisted cursor (N-P2-6); dated wc:/kvc: rows pruned by date (N-P2-5 — DO storage has no TTL, so retention is by sweep, not expiry).
+async function kcPrune(st, now) { // drop expired cache rows/tombstones + aged daily usage rows; never throws. Paginated to completion across calls via a persisted cursor (N-P2-6); dated wc:/kvc:/doq: rows pruned by date (N-P2-5 — DO storage has no TTL, so retention is by sweep, not expiry).
   try {
     let startAfter = null;
     try { const c = await st.get(KC_PRUNE_CURSOR_KEY); if (c) { const p = JSON.parse(typeof c === "string" ? c : JSON.stringify(c)); if (p && p.startAfter) startAfter = p.startAfter; } } catch {}
@@ -7550,7 +7564,7 @@ async function kcPrune(st, now) { // drop expired cache rows/tombstones + aged d
       if (entries.length < 1000 || examined >= KC_PRUNE_BUDGET) { try { await st.put(KC_PRUNE_CURSOR_KEY, JSON.stringify({ startAfter, at: now })); } catch {} break; }
     }
   } catch {}
-  for (const prefix of ["wc:", "kvc:"]) { // N-P2-5: one row per day per prefix, so a single page each is complete; rows older than the 7-day retention go.
+  for (const prefix of ["wc:", "kvc:", "doq:"]) { // N-P2-5: one row per day per prefix, so a single page each is complete; rows older than the 7-day retention go. U-3: doq: rows (DO-side daily request count) follow the same 7-day retention.
     try {
       const L = await st.list({ prefix, limit: 1000 });
       const dead = [];
@@ -7573,7 +7587,7 @@ async function kvFlushInner(env) { // add this invocation's KV op counts (+ DO r
   const a = KV_STATS; KV_STATS = { r: 0, w: 0, d: 0, l: 0, err: 0, q: 0, lastErr: "" };
   if (!a.r && !a.w && !a.d && !a.l && !a.err && !a.q) return;
   KV_FLUSH_AT = Date.now(); a.q += 1; // this call
-  try { const s = await withTimeoutOrThrow(quotaDO(env, { op: "kc_stats", add: a })); if (s && s.lvl > KV_LVL) { KV_LVL = s.lvl; KV_LVL_AT = Date.now(); KV_LVL_DAY = s.day; } if (s && s.pct && typeof s.pct.q === "number") { DO_Q_PCT = s.pct.q; DO_Q_AT = Date.now(); } } catch (e) { for (const x of ["r", "w", "d", "l", "err", "q"]) KV_STATS[x] = (+KV_STATS[x] || 0) + (+a[x] || 0); if (a.lastErr && !KV_STATS.lastErr) KV_STATS.lastErr = a.lastErr; } // 2026-11-30 (g66 F3): keep the NEWER error — one recorded in KV_STATS during the hung DO call outranks the delta's older one; the old code overwrote it, losing the freshest string (and the DO-side isLimitErr fast-path in kc_stats). (N-P2-7 (Luna 2026-11-27): the DO call failed, so the delta was never accepted — merge the counts back instead of discarding them; the next flush (after the 5-min throttle) re-sends the full delta. (DO RADICAL: the stats reply also refreshes the DO-usage signal (no extra call)) (2026-11-30 H-4: the timeout now REJECTS, so a hung kc_stats takes this same merge-back path instead of silently resolving undefined and dropping the delta. The old note feared double-counting if the late DO call lands: that risk is accepted deliberately — an over-counted usage figure only makes KV_LVL more conservative (it is a max(), never a publish decision), while the under-count the old path produced hides real consumption against the 1000/day free cap, which is the dangerous direction. The overshoot is bounded by one invocation's delta per 5-min throttle window.)
+  try { const s = await withTimeoutOrThrow(quotaDO(env, { op: "kc_stats", add: a })); if (s && s.lvl > KV_LVL) { KV_LVL = s.lvl; KV_LVL_AT = Date.now(); KV_LVL_DAY = s.day; } if (s && s.pct && typeof s.pct.qDo === "number") { DO_Q_PCT = s.pct.qDo; DO_Q_AT = Date.now(); } else if (s && s.pct && typeof s.pct.q === "number") { DO_Q_PCT = s.pct.q; DO_Q_AT = Date.now(); } } catch (e) { for (const x of ["r", "w", "d", "l", "err", "q"]) KV_STATS[x] = (+KV_STATS[x] || 0) + (+a[x] || 0); if (a.lastErr && !KV_STATS.lastErr) KV_STATS.lastErr = a.lastErr; } // 2026-11-30 (g66 F3): keep the NEWER error — one recorded in KV_STATS during the hung DO call outranks the delta's older one; the old code overwrote it, losing the freshest string (and the DO-side isLimitErr fast-path in kc_stats). (N-P2-7 (Luna 2026-11-27): the DO call failed, so the delta was never accepted — merge the counts back instead of discarding them; the next flush (after the 5-min throttle) re-sends the full delta. (DO RADICAL: the stats reply also refreshes the DO-usage signal (no extra call)) (2026-11-30 H-4: the timeout now REJECTS, so a hung kc_stats takes this same merge-back path instead of silently resolving undefined and dropping the delta. The old note feared double-counting if the late DO call lands: that risk is accepted deliberately — an over-counted usage figure only makes KV_LVL more conservative (it is a max(), never a publish decision), while the under-count the old path produced hides real consumption against the 1000/day free cap, which is the dangerous direction. The overshoot is bounded by one invocation's delta per 5-min throttle window.)
 }
 async function kvUsage(env) { try { return await quotaDO(env, { op: "kc_stats" }); } catch (e) { return { err: String(e).slice(0, 80) }; } }
 
@@ -15813,7 +15827,7 @@ const GOALBOT = {
       const [kv, buffer, zernio, woop, pub, kvUsageV] = await Promise.all([kvP, bufP, zerP, wooP, pubP, kuP]);
       out.kv = kv; out.buffer = buffer; out.zernio = zernio; out.woop = woop;
       if (pub && pub.pubHealthErr) out.pubHealthErr = pub.pubHealthErr; else if (pub) Object.assign(out, pub);
-      out.kvUsage = kvUsageV; // self-measured KV ops today + watchdog ext + gateway reserve, pct per op type, throttle level (watchdog: alert 70 %)
+      out.kvUsage = kvUsageV; // self-measured KV ops today + watchdog ext + gateway reserve, pct per op type, throttle level (watchdog: alert 70 %) — U-3: plus the exact DO-side qDo / pct.qDo / ops
       out.chain = { order: "buffer>zernio>woop>hermoso>shapeless>make", story: "zernio>buffer", on: { buffer: env.BUFFER_ON, zernio: env.ZERNIO_ON, woop: env.WOOP_ON, shapeless: env.SHAPELESS_ON, hermoso: env.HERMOSO_ON }, keys: { buffer: !!env.BUFFER_KEY, zernio: !!env.ZERNIO_KEY, woop: !!env.WOOP_KEY, shapeless: !!env.SHAPELESS_KEY, hermoso: !!env.HERMOSO_KEY } };
       out.timings = timings; out.healthMs = Date.now() - tH0;
       return Response.json(out);
