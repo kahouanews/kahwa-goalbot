@@ -29,10 +29,10 @@ const literal = extractLiteral("const TEAMS_EXTRA = {");
 
 console.log("== 1. source pins: the entry + the pin update ==");
 ok('source: "Black Bulls":"بلاك بولز" in TEAMS_EXTRA', src.includes('"Black Bulls":"بلاك بولز"'));
-ok("TEAMS_EXTRA literal has 492 keys (491 + 1)", Object.keys(literal).length === 492, "got " + Object.keys(literal).length);
+ok("TEAMS_EXTRA literal has 493 keys (492 + 1)", Object.keys(literal).length === 493, "got " + Object.keys(literal).length);
 {
   const pin = readFileSync("./test-fix-everything-slice14-wg04-f03.mjs", "utf8");
-  ok("pin file updated to 492", pin.includes("Object.keys(extra).length === 492"), "");
+  ok("pin file updated to 493", pin.includes("Object.keys(extra).length === 493"), "");
 }
 
 console.log("== 2. fail-old / pass-new: the bare spelling resolves ==");
