@@ -281,7 +281,7 @@ async function gemName(env, latin, kind, team) { // Gemini via service binding V
   const body = JSON.stringify({ contents: [{ parts: [{ text: q + " Reply with the Arabic name only, no explanation." }] }], generationConfig: { temperature: 0 } });
   for (const m of ["gemini-3.5-flash-lite", "gemini-3.5-flash"]) {
     try {
-      const r = await env.VOICE.fetch(`https://voice/raw?t=${env.VOICE_TOKEN}&m=${m}`, { method: "POST", headers: { "content-type": "application/json", "user-agent": "kahwa-goalbot" }, body });
+      const r = await env.VOICE.fetch(`https://voice/raw?t=${env.VOICE_TOKEN}&m=${m}`, { method: "POST", headers: { "content-type": "application/json", "user-agent": "kahwa-goalbot" }, body, signal: AbortSignal.timeout(WIKI_TIMEOUT_MS) }); // 2026-12-08 (Wave 7 Q-006/G1-N1, F5 pattern): the VOICE binding fetch is the last untimed fetch in the name-resolution range — a hung binding stalled caption renders twice (once per model). Fresh signal per attempt, same as every other fetch here.
       if (!r.ok) continue;
       const j = await r.json(); const t = cleanAr((((j.candidates || [])[0]?.content?.parts || []).filter((p) => !p.thought).map((p) => p.text || "").join("").split("\n").find((x) => x.trim()) || "").replace(/["«».]/g, "")); // 2026-11-30 (gL1-R2): first NON-EMPTY line — a leading newline from Gemini made t "" and wasted the model attempt
       if (AR(t)) {
