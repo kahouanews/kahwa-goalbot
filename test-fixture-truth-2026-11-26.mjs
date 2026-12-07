@@ -15,7 +15,7 @@
 //   C. fixtureTruth — async wrapper (CRB postponed, live, absent, outage, details-down)
 //   F. blocklist (KV mirror + D1 rows, 7-day TTL, per-invocation memo)
 //   G. actor trust (100 start, -25 truth / -10 score, +1 per 100 confirmed, kill at 0, reset)
-//   H. mapping-health (27 probes, live-bundle scan, LaLiga rename miss, Europa/Conference fix)
+//   H. mapping-health (28 probes, live-bundle scan, LaLiga rename miss, Europa/Conference fix)
 //   I. source-level (functions + exports + dispatcher + schema tables present)
 //
 // (B) verifyKoDecide, (D) verifyFeedKo and (E) the koDrop markers are covered by
@@ -256,7 +256,7 @@ const readGuardLog = async (env) => {
 
 // ---------- (H) mapping-health ----------
 console.log("== H. mapping-health ==");
-checkEq("H1 27 covered probes listed", COVERED_LG_PROBES.length, 27); // 2026-12-06 (Copa do Brasil coverage): probe 27 is ["bra.copa_do_brazil", "Copa do Brasil", "BRA"]
+checkEq("H1 28 covered probes listed", COVERED_LG_PROBES.length, 28); // 2026-12-07 (Wave 7 Q-003 G1-F4): probe 28 is ["fifa.world", "FIFA World Cup", "INT"] (locks the new fmLgKey finals branch)
 for (const [want, name, ccode] of COVERED_LG_PROBES) {
   checkBool(`H2 probe ${want} (${name}/${ccode}) maps`, fmLgKey(name, ccode) === want, "got: " + JSON.stringify(fmLgKey(name, ccode)));
 }
@@ -288,7 +288,7 @@ checkEq("H8 Serie A - Championship Round (ECU) stays unmapped (not a covered lea
   const env = makeEnvNoD1();
   const h = await mappingHealth(env);
   checkEq("H9 today's bundle shape -> 0 misses", h.misses, []);
-  checkEq("H9b checked = 27 probes", h.checked, 27); // 2026-12-06 (Copa do Brasil coverage): was 26, +1 copa probe
+  checkEq("H9b checked = 28 probes", h.checked, 28); // 2026-12-07 (Wave 7 Q-003 G1-F4): was 27, +1 World Cup finals probe
   const t = await mappingHealthTick(env);
   checkEq("H10 mappingHealthTick returns the same (silent on zero misses)", t.misses, []);
   const g = await readGuardLog(env);

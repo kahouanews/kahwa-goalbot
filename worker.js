@@ -1546,6 +1546,7 @@ async function fmBundleFinished(env, fmId, days) { // 2026-11-27 (sports audit E
 function feedLeagueKey(league, actor) { // feed league string + actor -> canonical lg key ("" = unknown). Mirrors toArabic's actor overrides: the actor is the only disambiguator for bare shared names ("Ligue 1" = FRA via the ligue1 actor, ALG via the algeria actor). The feed path has no ccode — this is the best it can do; the FotMob path uses fmLgKey(name, ccode) instead.
   const L = nmBase(league || ""); // 2026-11-22: diacritic-insensitive ("Série A" from an actor must match the same as "Serie A"); the /i regexes below still match the lowercased form
   const A = String(actor || "");
+  if (/women|femenin|femminile|frauen|ladies|\byouth\b|futsal|beach|u[- ]?(1[5-9]|2[0-3])\b/.test(L)) return ""; // 2026-12-07 (Wave 7 Q-003 G1-F4): women's/youth/futsal/beach variants are NOT covered — the exact fmLgKey g120 guard, mirrored here so a loose feed branch can never key one to the senior men's comp ("Women's Champions League" -> uefa.champions, "Liga Profesional Femenina" -> arg.1). Fail-closed: unmapped.
   if (A.startsWith("saudi") && L === "pro league") return "sau.1";
   if (A.startsWith("algeria") && /^Ligue 1$/i.test(L)) return "alg";
   if (A.startsWith("brasil") && /^Serie A$/i.test(L)) return "bra.1";
@@ -1555,7 +1556,40 @@ function feedLeagueKey(league, actor) { // feed league string + actor -> canonic
   if (/^La Liga$/i.test(L)) return "esp.1";
   if (/^Serie A$/i.test(L)) return "ita.1";
   if (/^Bundesliga$/i.test(L)) return "ger.1";
+  // 2026-12-07 (Wave 7 Q-003 G1-F4): UEFA/CAF/CONCACAF + AFCON + World Cup — the feed
+  // verifiers (verifyFeedGoal/Ft/Ht, red/pen/VAR, fixtureTruth) pass this as wantKey to
+  // fmFindMatch, and with "" the league filter is skipped (the first exact team-name
+  // match across ALL leagues wins). Every key below is EXACTLY what fmLgKey returns
+  // for the same FotMob league name — a key fmLgKey does not return would make the
+  // filter skip the RIGHT league (worse than team-only). Order mirrors
+  // ESPN_FALLBACK_LG (L1223): most specific first — AFCON qual before AFCON, CAF CL
+  // before generic CL, CONCACAF Nations before generic Nations, Conference before
+  // Europa, World Cup qual before finals.
   if (/AFC Champions League Elite/i.test(L)) return "afc.champions"; // 2026-11-24 (AFC CL Elite)
+  if (/Africa Cup of Nations Qualification/i.test(L)) return "caf.nations_qual";
+  if (/Africa Cup of Nations/i.test(L)) return "caf.nations";
+  if (/CAF Champions League/i.test(L)) return "caf.champions";
+  if (/CAF Confederation Cup/i.test(L)) return "caf.confed";
+  if (/CAF Confed Cup/i.test(L)) return "caf.confed"; // FotMob's live bundle short form ("CAF Confed Cup - B")
+  if (/CONCACAF Nations League/i.test(L)) return "concacaf.nations"; // NOT concacaf.nations.league — that is the ESPN slug; the internal key (fmLgKey, LG_EN) is concacaf.nations
+  if (/CONCACAF Gold Cup/i.test(L)) return "concacaf.gold";
+  if (/CONCACAF Champions Cup/i.test(L)) return "concacaf.champions";
+  if (/UEFA Nations League/i.test(L)) return "uefa.nations";
+  if (/FIFA World Cup Qualification/i.test(L)) return "fifa.worldq";
+  if (/FIFA World Cup/i.test(L)) return "fifa.world"; // finals — needs the fmLgKey finals branch below; without it the filter would skip the league entirely
+  if (/Conference League/i.test(L)) return "uefa.europa.conf"; // "UEFA Europa Conference League" is the league line on every UECL post — BEFORE the Europa branch
+  if (/UEFA Europa League/i.test(L) && !/Conference/i.test(L)) return "uefa.europa";
+  if (/UEFA Champions League/i.test(L)) return "uefa.champions";
+  // Bare names — the actor is authoritative (CREST_LG/STALE_LG actor->league sets).
+  // Only the competition's own actor may resolve a bare name; any other actor stays "".
+  if (A.startsWith("ucl") && /^Champions League$/i.test(L)) return "uefa.champions";
+  if (A.startsWith("ucl") && /^Europa League$/i.test(L)) return "uefa.europa";
+  if (A.startsWith("ucl") && /^Conference League$/i.test(L)) return "uefa.europa.conf";
+  if (A.startsWith("uefa") && /^Nations League$/i.test(L)) return "uefa.nations";
+  if (A.startsWith("concacaf") && /^Nations League$/i.test(L)) return "concacaf.nations";
+  if (A.startsWith("concacaf") && /^Gold Cup$/i.test(L)) return "concacaf.gold";
+  if (A.startsWith("concacaf") && /^Champions Cup$/i.test(L)) return "concacaf.champions";
+  if (A.startsWith("worldcup") && /^World Cup$/i.test(L)) return "fifa.world";
   return "";
 }
 async function fmFindMatch(env, sc, wantKey = "") { // FotMob match id for a parsed score, or null (unknown — match not found). wantKey (a canonical lg key, e.g. from feedLeagueKey) FILTERS by league: a team-name match in the wrong league is not a match. Without wantKey the old team-only behaviour is kept (existing callers).
@@ -2879,6 +2913,7 @@ const COVERED_LG_PROBES = [
   ["concacaf.gold", "CONCACAF Gold Cup", "INT"],
   ["concacaf.champions", "CONCACAF Champions Cup", "INT"],
   ["fifa.worldq", "FIFA World Cup Qualification", "INT"],
+  ["fifa.world", "FIFA World Cup", "INT"], // 2026-12-07 (Wave 7 Q-003 G1-F4): locks the new fmLgKey finals branch above.
   ["egy.cup", "Cup", "EGY"],
 ];
 const MAPPING_LIVE_KEYWORDS = ["Premier League", "Champions League", "Europa League", "Conference League", "Serie A", "Coppa Italia", "Copa do Brasil", "LaLiga", "La Liga", "Ligue 1", "Bundesliga", "Saudi Pro League", "Liga Profesional", "CAF Champions League", "CAF Confederation Cup", "Africa Cup of Nations", "AFC Champions League Elite", "CONCACAF Nations League", "CONCACAF Gold Cup", "CONCACAF Champions Cup", "UEFA Nations League", "FIFA World Cup Qualification"];
@@ -13805,6 +13840,7 @@ function fmLgKey(name, ccode) { // v90: FotMob league name -> bot lg key ("" = n
   if (/CAF Confederation Cup/i.test(n)) return "caf.confed";
   if (/CAF Confed Cup/i.test(n)) return "caf.confed"; // P1-4 (2026-11-27): FotMob's LIVE bundle name is "CAF Confed Cup - B" (group-stage split, verified 26–27 Nov 2026) — the Confederation branch above never matched it, so fmLiveRecs/fmFinishedRecs were blind to every Confed Cup match. Both spellings map to caf.confed.
   if (/FIFA World Cup Qualification/i.test(n)) return "fifa.worldq";
+  if (/FIFA World Cup/i.test(n)) return "fifa.world"; // 2026-12-07 (Wave 7 Q-003 G1-F4): the finals branch was missing — FM_LG already lists ["World Cup", "INT"] for fifa.world and ESPN_FALLBACK_LG already returns it, but the forward map fell through to "". Without this, feedLeagueKey returning fifa.world would make fmFindMatch's filter skip the World Cup league entirely (null on every verify — worse than team-only). Qualifiers branch above stays first.
   // 2026-11-20 (Egypt guard): FotMob's Egypt league is named bare "Premier League" (ccode EGY)
   // and its cup bare "Cup" — both MUST be caught before the eng.1 line, or round 9 (Mon 23 Nov)
   // posts as EPL. Never key on the numeric league id (season-specific: 901925 -> 923880 -> 1000001827).
