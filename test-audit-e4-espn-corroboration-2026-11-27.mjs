@@ -40,8 +40,10 @@
 //   (G) >=3 FTs queued -> sleep skipped: 3 FTs post, ZERO 45000 sleeps.
 //   (H) ESPN reports postponed (pre) -> hold, no post, no block — while a
 //       second fixture in the same tick still posts via corroboration.
-//   (I) Bundle does NOT list finished -> hold, and ESPN is never even
-//       consulted (zero scoreboard fetches — the bundle gates the check).
+//   (I) Bundle does NOT list finished -> hold, and ESPN's FINAL check is
+//       never consulted (the bundle gates it) — but the Zamalek/Auxerre
+//       live rescue still runs espnLiveCheck once (worker.js:12006-12019,
+//       2026-12-08 Q-071 fix: exactly 1 scoreboard fetch, single-flight).
 //
 // Harness: same as test-truth-false-postponed-2026-11-26.mjs (Map KV, mock
 // DO, Buffer + Cloudinary stubs). setTimeout is patched to resolve at once
@@ -459,7 +461,12 @@ console.log("== I. Bundle not finished -> hold, ESPN never consulted ==");
   const out = await mustCoverTick(env, false);
   checkBool("I1 bundle silent: NOTHING posted", posted.length === mark0, JSON.stringify(out.map((o) => [o.fmId, o.kind, o.skip || o.posted])));
   checkBool("I2 both records hold with skip truth_postponed-late", out.filter((o) => o.skip === "truth_postponed-late").length === 2, JSON.stringify(out.map((o) => [o.fmId, o.kind, o.skip || o.posted])));
-  checkBool("I3 ZERO ESPN scoreboard fetches (the bundle gates the check)", espnScoreboardFetches === 0, "fetches=" + espnScoreboardFetches);
+  // 2026-12-08 (Q-071 fix round): exactly ONE ESPN scoreboard fetch — the
+  // bundle gates espnFinalCheck (silent bundle -> no final check), but when
+  // espnFinal is false the Zamalek/Auxerre live rescue runs espnLiveCheck
+  // (worker.js:12006-12019), so the rescue fetch happens even though the
+  // bundle never listed the fixture finished. Hold behaviour intact.
+  checkBool("I3 exactly ONE ESPN scoreboard fetch (espnLiveCheck live rescue after espnFinal false)", espnScoreboardFetches === 1, "fetches=" + espnScoreboardFetches);
   checkBool("I4 NO block written for either fixture", !(await isBlocked(env, { fmId: 6112252 })) && !(await isBlocked(env, { fmId: 6112359 })));
 }
 

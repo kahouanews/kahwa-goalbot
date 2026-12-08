@@ -117,7 +117,7 @@ console.log("== 6. no-collision proof: the new keys add nothing new ==");
   const groups = new Map();
   for (const n of names) { const k = teamKey(n).k; if (!groups.has(k)) groups.set(k, new Set()); groups.get(k).add(arOf(n)); }
   const collisions = [...groups.entries()].filter(([, g]) => g.size > 1);
-  ok("no-collision audit: exactly the 1 pre-existing collision, nothing new", collisions.length === 1 && collisions[0][0] === "temouchent", JSON.stringify(collisions.map(([k]) => k)));
+  ok("no-collision audit: ZERO collisions (temouchent unified 4 Dec — both spellings map to one Arabic value)", collisions.length === 0, JSON.stringify(collisions.map(([k]) => k)));
   for (const en of [...Object.keys(SEVEN), "Deportivo"]) {
     const k = teamKey(en).k;
     ok(`"${k}" maps to exactly one Arabic value`, groups.get(k)?.size === 1, JSON.stringify([...(groups.get(k) || [])]));

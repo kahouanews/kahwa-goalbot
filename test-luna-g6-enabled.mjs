@@ -203,7 +203,13 @@ console.log("== N-P1-14 detector publish step ==");
   const free = [];
   for (const [name, k] of Object.entries(keys)) { if (await claimOnce(env, k, 1800, "test") === true) free.push(name); }
   check("E4 disabled tick takes NO claims (all four free)", free.length === 4, "free: " + free.join(","));
-  check("E4 ko state stays \"in\" (rescue_no_ko re-fires on re-enable)", (await env.STATE.get(koStateKey)) === "in", String(await env.STATE.get(koStateKey)));
+  // 2026-12-08 (Q-071 fix round): ko state stays "pre" — 'in' is written
+  // ONLY after a VERIFIED post (worker.js:10215, tick_overlap PR 3, 28 Nov;
+  // :10154: 'in' is NOT written when a post is about to be attempted).
+  // ENABLED=false -> koPublish returns {via:'disabled'} -> no verified
+  // post -> the state never leaves 'pre'. (The old premise — that the
+  // disabled tick itself flips the state to 'in' — predates PR 3.)
+  check("E4 ko state stays \"pre\" (no verified post while disabled — 'in' needs a verified post)", (await env.STATE.get(koStateKey)) === "pre", String(await env.STATE.get(koStateKey)));
   await guardFlush(env);
 }
 {

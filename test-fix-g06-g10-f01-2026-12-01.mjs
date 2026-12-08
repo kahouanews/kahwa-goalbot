@@ -12,9 +12,14 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const waitFor = async (cond, ms = 5000) => { const t0 = Date.now(); while (!cond()) { if (Date.now() - t0 > ms) throw new Error("waitFor timeout"); await sleep(5); } };
 
 // ---------- Fake DO (QuotaDO stub) with op counting ----------
+// 2026-12-08 (Q-071 fix round): the fake implements kc_del_if (live
+// worker.js:7680, g10-F03) — token-checked conditional delete: the row is
+// tombstoned ONLY when the stored value still matches the caller's owner
+// token (absent / tombstoned / expired / mismatched => {ok:false}).
+// d1FbUnlock (worker.js:915-916) sends kc_del_if, never a bare kc_del.
 function fakeQuota() {
-  const store = new Map(); // "kc:..." -> {v, e}
-  const ops = { claim: 0, del: 0, other: 0 };
+  const store = new Map(); // "kc:..." -> {v, e} | {tomb, e}
+  const ops = { claim: 0, del: 0, delIf: 0, other: 0 };
   const stub = {
     idFromName: () => "page",
     get: () => ({
@@ -24,11 +29,18 @@ function fakeQuota() {
         if (b.op === "kc_claim") {
           ops.claim++;
           const e = store.get("kc:" + b.k);
-          if (e && e.e > now) return resp({ ok: false, v: e.v });
+          if (e && !e.tomb && e.e > now) return resp({ ok: false, v: e.v });
           store.set("kc:" + b.k, { v: String(b.v ?? "1"), e: now + (b.ttl || 43200) * 1000 });
           return resp({ ok: true });
         }
-        if (b.op === "kc_del") { ops.del++; store.delete("kc:" + b.k); return resp({ ok: true }); }
+        if (b.op === "kc_del") { ops.del++; store.set("kc:" + b.k, { tomb: 1, e: now + 30 * 864e5 }); return resp({ ok: true }); }
+        if (b.op === "kc_del_if") {
+          ops.delIf++;
+          const e = store.get("kc:" + b.k);
+          if (!e || e.tomb || (e.e && e.e <= now) || String(e.v) !== String(b.v)) return resp({ ok: false });
+          store.set("kc:" + b.k, { tomb: 1, e: now + 30 * 864e5 });
+          return resp({ ok: true });
+        }
         ops.other++;
         return resp({ ok: false });
       },
@@ -54,7 +66,7 @@ const entry = (k) => ({ k, v: "1", exp: Date.now() + 3600e3 });
   await s.put(D1_FB_KEY, JSON.stringify([entry("X"), entry("Y")]));
   await d1FbRemove(env, "X");
   ok("F01: d1FbRemove acquires d1fb:lock (kc_claim observed)", ops.claim >= 1, `claims=${ops.claim}`);
-  ok("F01: d1FbRemove releases the lock (kc_del observed)", ops.del >= 1, `dels=${ops.del}`);
+  ok("F01: d1FbRemove releases the lock (kc_del_if observed)", ops.delIf >= 1, `delIf=${ops.delIf}`);
   ok("F01: d1FbRemove removes the marker", JSON.stringify(await d1FbList(env)) === JSON.stringify([entry("Y")].map((e) => ({ ...e, exp: e.exp }))) || (await d1FbList(env)).map((e) => e.k).join(",") === "Y", JSON.stringify(await d1FbList(env)));
 }
 {
@@ -62,7 +74,7 @@ const entry = (k) => ({ k, v: "1", exp: Date.now() + 3600e3 });
   const env = { QUOTA: stub, STATE: s };
   await d1MirrorAdd(env, "K1", "1", 3600);
   ok("F01: d1MirrorAdd acquires d1fb:lock (kc_claim observed)", ops.claim >= 1, `claims=${ops.claim}`);
-  ok("F01: d1MirrorAdd releases the lock (kc_del observed)", ops.del >= 1, `dels=${ops.del}`);
+  ok("F01: d1MirrorAdd releases the lock (kc_del_if observed)", ops.delIf >= 1, `delIf=${ops.delIf}`);
   ok("F01: d1MirrorAdd queues the mirror", (await d1MirrorList(env)).some((e) => e.k === "K1"));
 }
 {
@@ -71,7 +83,7 @@ const entry = (k) => ({ k, v: "1", exp: Date.now() + 3600e3 });
   await s.put(D1_MIRROR_KEY, JSON.stringify([entry("K1")]));
   await d1MirrorRemove(env, "K1");
   ok("F01: d1MirrorRemove acquires d1fb:lock (kc_claim observed)", ops.claim >= 1, `claims=${ops.claim}`);
-  ok("F01: d1MirrorRemove releases the lock (kc_del observed)", ops.del >= 1, `dels=${ops.del}`);
+  ok("F01: d1MirrorRemove releases the lock (kc_del_if observed)", ops.delIf >= 1, `delIf=${ops.delIf}`);
   ok("F01: d1MirrorRemove removes the mirror", (await d1MirrorList(env)).length === 0);
 }
 
@@ -109,7 +121,17 @@ function scriptedKv() {
   await waitFor(() => kv.s.getCount() >= 1); // A reached its list read (now pending)
   // B: release X while A's read is in flight.
   const pB = d1FbRemove(env, "X");
-  await sleep(100); // pristine B completes here (unlocked RMW); patched B spins on the lock
+  // 2026-12-08 (Q-071 fix round): B spins on the lock for only ~25 ms live
+  // (D1_FB_LOCK_ATTEMPTS = 2, g10-F02 — the lock is an optimisation, not a
+  // correctness gate; a contender falls through to best-effort RMW after 2
+  // attempts). The stale read must therefore resolve INSIDE that window:
+  // A writes [X, Y] and releases (kc_del_if) before B's 2nd claim attempt,
+  // so B acquires the lock, reads the LIVE list and removes X — the lock
+  // orders the removal after A's write, and X stays released. Resolving
+  // after B has given up (the old 100 ms sleep) lets B run best-effort
+  // first and A's stale write resurrect X — the residual race the live
+  // 2-attempt cap accepts by design, not what this check pins.
+  await sleep(10); // inside B's 25 ms spin window (timers fire in order)
   kv.resolveFirstGet(); // A's stale snapshot ([X]) lands; A writes [X, Y] and unlocks
   await Promise.all([pA, pB]);
   const final = await d1FbList(env);

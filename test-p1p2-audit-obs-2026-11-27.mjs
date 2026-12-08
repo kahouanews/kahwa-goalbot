@@ -586,19 +586,25 @@ console.log("== §10. P2-20 banned_drop ==");
   check("P2-20d kind-gate drop logs banned_drop", src.includes('await bannedDropLog(env, actor, p, "kind_gate:" + kind)'));
   // 2026-11-27 (P2-35, PR #73 rebase onto main 13e769ba): premise changed — P2-20(a) is now
   // implemented, once per path, by G3's P2-35 per-actor fetch+parse try/catch in run__0, so
-  // "feed_actor_err" occurs EXACTLY TWICE in worker.js (Bluesky fetch catch + r.json() parse
-  // catch, both in the actor loop). NOTE: the brief said "exactly once", but the committed
-  // G3 tree has two lines — the fetch catch AND the parse catch are both P2-35-owned, so
-  // the count here is 2, not 1. It must NOT appear anywhere else — in particular not in
-  // the run__0 isBanned/kind-gate drop paths (those log banned_drop, per P2-20).
-  check("P2-20e feed_actor_err occurs exactly twice, both in the P2-35 actor fetch/parse catches (G3 owns it)", (() => {
+  // "feed_actor_err" is logged by THREE guardLog call sites in the actor loop
+  // (Bluesky fetch catch + HTTP-error arm + r.json() parse catch).
+  // 2026-12-01 (phase2 g51-F05): the HTTP-error arm was added — an HTTP-error
+  // response (429/500/403) used to be skipped invisibly; it logs feed_actor_err
+  // too (worker.js:6318). 2026-12-08 (Q-071 fix round): the literal string
+  // occurs 5x live — the 3 guardLog call sites (:6316/:6318/:6321) plus 2
+  // mentions inside comments (:17 timeout comment, :6318 inline comment).
+  // It must NOT appear anywhere else — in particular not in the run__0
+  // isBanned/kind-gate drop paths (those log banned_drop, per P2-20).
+  check("P2-20e feed_actor_err logged by exactly 3 guardLog sites, all in the P2-35 actor fetch/parse catches (G3 owns it)", (() => {
     const occ = [...src.matchAll(/feed_actor_err/g)].map((m) => m.index);
-    if (occ.length !== 2) return false;
+    const callSites = [...src.matchAll(/guardLog\(env, "feed_actor_err"/g)].map((m) => m.index);
+    if (occ.length !== 5 || callSites.length !== 3) return false;
     const run0At = src.indexOf("async function run__0");
     const freshAt = src.indexOf("for (const p of fresh)", run0At);
     const seg = src.slice(run0At, freshAt);
-    return occ.every((i) => i > run0At && i < freshAt)
+    return callSites.every((i) => i > run0At && i < freshAt)
       && seg.includes('guardLog(env, "feed_actor_err", actor + " :: "')
+      && seg.includes('guardLog(env, "feed_actor_err", actor + " :: http "')
       && seg.includes('guardLog(env, "feed_actor_err", actor + " :: bad json :: "');
   })());
 }

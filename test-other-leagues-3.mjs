@@ -128,7 +128,11 @@ const ar21 = await toArabic(u7, UCL);
 // is BIG now (UCL regular, audit 24 Nov), so it no longer proves 0-big
 // blocking; Slovan Bratislava takes its place (still 0-big). Club Brugge
 // coverage lives in test-allowlist-radical-fix-2026-11-24.mjs.
-check("UCL FT Celtic–Slovan Bratislava (0-big) blocked by One Gate R1", ar21 === null, "got: " + (ar21 || "null").slice(0, 60));
+// 2026-12-08 (Q-071 fix round): Celtic itself joined BIG 2026-11-26
+// (worker.js:83; beIN first tier — 'Benfica + Celtic join the covered
+// set'), so Celtic–Slovan is 1-big and POSTS. The 0-big FT block is still
+// pinned by u6 (goal) and u9 (mustcover FT) in this file.
+check("UCL FT Celtic–Slovan Bratislava (1-big — Celtic in BIG since 26 Nov) posts", ar21 !== null && ar21.startsWith("🏁"), "got: " + (ar21 || "null").slice(0, 60));
 
 const u8 = "🏁 FULLTIME — Real Madrid 3–1 Celtic. UEFA Champions League";
 const ar22 = await toArabic(u8, UCL);

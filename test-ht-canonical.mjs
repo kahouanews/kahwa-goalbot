@@ -255,7 +255,7 @@ console.log("== E. units ==");
   const sc0 = parseScore("⏸️ HALFTIME. Nice 1–2 Paris Saint-Germain. Ligue 1");
   const mid = await fmFindMatch(envF, sc0, "fra.1");
   check("E1 fmFindMatch resolves Nice-PSG to 6000001 (feed htMid)", String(mid) === "6000001", String(mid));
-  check("E2 tr('PSV') != tr('PSV Eindhoven') (latent table divergence is real)", tr("PSV") !== tr("PSV Eindhoven"), `${tr("PSV")} vs ${tr("PSV Eindhoven")}`);
+  check("E2 tr('PSV') == tr('PSV Eindhoven') (divergence FIXED — both map to 'بي إس في آيندهوفن', worker.js:60)", tr("PSV") === tr("PSV Eindhoven"), `${tr("PSV")} vs ${tr("PSV Eindhoven")}`);
   // Control: seed ONLY a divergent text key for the PSG-Lille fixture;
   // must-cover must still post (the text key cannot carry this case).
   const fix = FIX.psgLil; bundleFixtures = [fix];

@@ -145,7 +145,7 @@ const snapAll3 = () => JSON.stringify(Object.fromEntries(UECL_ROWS.map(([id]) =>
     const groups = new Map();
     for (const n of names) { const k = teamKey(n).k; if (!groups.has(k)) groups.set(k, new Set()); groups.get(k).add(arOf(n)); }
     const collisions = [...groups.entries()].filter(([, g]) => g.size > 1);
-    ok("(D) P2-8 no-collision proof: exactly the 1 pre-existing collision (temouchent), nothing new", collisions.length === 1 && collisions[0][0] === "temouchent", JSON.stringify(collisions.map(([k]) => k)));
+    ok("(D) P2-8 no-collision proof: ZERO collisions (temouchent unified 4 Dec)", collisions.length === 0, JSON.stringify(collisions.map(([k]) => k)));
     ok("(D) P2-8 sporting maps to exactly one Arabic value", groups.get("sporting")?.size === 1 && groups.get("sporting").has("سبورتينغ لشبونة"), JSON.stringify([...(groups.get("sporting") || [])]));
   }
   const evSporting = { id: "fm1", ko: NOW1 - 2 * 3600000, st: "in", done: false, name: "", teams: [], home: "Sporting", away: "Celje" };

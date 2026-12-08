@@ -93,8 +93,14 @@ function makeFlipEnv() {
 }
 
 let tiedGame = false;
+// 2026-12-08 (Q-071 fix round): the D4–D6 game date is RELATIVE — a fixed
+// Cup-QF day (20261204) rots past nbaGameTick's 12h stale gate
+// (worker.js:11050: now - tip > 12h -> skip 'stale'), so the mid-tick-flip
+// path is never reached. The override below puts the tip 1h ago, inside
+// the gate, on every run; D1–D3/T3 keep their fixed days (unaffected).
+let gameDateOverride = null;
 const nbaGame = (dayYmd) => ({
-  id: "401809999", date: `${dayYmd.slice(0, 4)}-${dayYmd.slice(4, 6)}-${dayYmd.slice(6, 8)}T03:00:00Z`,
+  id: "401809999", date: gameDateOverride || `${dayYmd.slice(0, 4)}-${dayYmd.slice(4, 6)}-${dayYmd.slice(6, 8)}T03:00:00Z`,
   status: { type: { state: "post", name: "STATUS_FINAL", detail: "Final" } },
   competitions: [{ status: { type: { state: "post", name: "STATUS_FINAL", detail: "Final" } }, competitors: [
     { homeAway: "home", team: { displayName: "Los Angeles Lakers", id: "13" }, score: tiedGame ? "112" : "112" },
@@ -130,6 +136,7 @@ globalThis.fetch = async (url, _opts) => {
 {
   const env = makeFlipEnv();
   const day = "20261204"; // Cup QF: 1 post per game, Final only
+  gameDateOverride = new Date(Date.now() - 3600e3).toISOString(); // tip 1h ago: inside the 12h stale gate (worker.js:11050)
   const out = await nbaGameTick(env, { day });
   const entry = out.find((x) => x && String(x.id) === "401809999");
   check("D4 nbaGameTick mid-tick flip: publish-path skip:\"disabled\" (id+caption), NOT posted:true", !!entry && entry.skip === "disabled" && !entry.posted && typeof entry.caption === "string", JSON.stringify(entry));
@@ -138,6 +145,7 @@ globalThis.fetch = async (url, _opts) => {
   const out2 = await nbaGameTick(env, { day });
   const entry2 = out2.find((x) => x && String(x.id) === "401809999");
   check("D6 nbaGameTick mid-tick flip: second tick re-fires with skip:\"disabled\" (retry possible)", !!entry2 && entry2.skip === "disabled" && !entry2.posted && typeof entry2.caption === "string", JSON.stringify(entry2));
+  gameDateOverride = null;
   await guardFlush(env);
 }
 

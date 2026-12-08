@@ -69,7 +69,7 @@ globalThis.fetch = async (url) => {
   if (u.includes("fotmob.com/api/data/matches?date=")) return { ok: true, json: async () => bundle };
   throw new Error("unexpected fetch: " + u);
 };
-ok("feedLeagueKey UCL is empty (team-only lookup, as for HT)", feedLeagueKey("UEFA Champions League", "ucl.goalbot.dev") === "");
+ok("feedLeagueKey UCL is 'uefa.champions' (Q-003 league mapping, not team-only)", feedLeagueKey("UEFA Champions League", "ucl.goalbot.dev") === "uefa.champions");
 // NOTE: fmFindMatch resolves on the OLD code too (prefix fallback) — the
 // assertion here is the design property (both spellings -> the SAME id), not
 // the old-code reproducer; the reproducers are the teamKey/shared-key cases above.
@@ -119,9 +119,10 @@ ok("Al Ain keeps ain (not an acronym)", teamKey("Al Ain").k === "al ain");
 ok("USA alone stays usa", teamKey("USA").k === "usa");
 
 console.log("== 6. table-wide sweep: no NEW teamKey collision from this change ==");
-// Group every table spelling by its teamKey; the ONLY group with two distinct
-// Arabic values must be the pre-existing Témouchent one ("cr" was already in
-// NM_DROP, so it collides on old code too — verified by the sweep prototype).
+// Group every table spelling by its teamKey; since the 4 Dec spelling
+// unification there must be ZERO groups with two distinct Arabic values
+// (the pre-existing Témouchent collision is gone: both spellings now map
+// to the same Arabic value).
 const byKey = {};
 for (const [n, ar] of Object.entries({ ...TEAMS, ...TEAMS_EXTRA })) {
   const k = teamKey(n).k;
@@ -131,8 +132,8 @@ const collisions = [];
 for (const [k, list] of Object.entries(byKey)) {
   if (new Set(list.map((x) => x[1])).size > 1) collisions.push([k, list]);
 }
-ok("exactly one name-table collision (pre-existing temouchent)", collisions.length === 1 && collisions[0][0] === "temouchent");
-if (collisions.length !== 1) console.log("  collisions:", JSON.stringify(collisions));
+ok("ZERO name-table collisions (temouchent unified 4 Dec)", collisions.length === 0);
+if (collisions.length !== 0) console.log("  collisions:", JSON.stringify(collisions));
 const bySeed = {};
 for (const [n, id] of Object.entries({ ...FM_BADGE_SEED, ...FM_BADGE_ALIAS })) {
   const k = teamKey(n).k;
@@ -146,9 +147,9 @@ console.log("== 7. source invariants: both KO paths claim the same keys, and rel
 // Feed (run__0): pair key first, fm key second, retained for release.
 ok("feed claims koFmKey with koMid", src.includes("koFmKey(ymd(new Date(p.indexedAt)), koMid)"));
 ok("feed releases the fm key on failure", (src.match(/if \(skFmK\) await unclaim\(env, skFmK\);/g) || []).length === 5);
-ok("feed resolves koMid via fmFindMatch (HT pattern)", src.includes("koMid = await fmFindMatch(env, { home: card.homeEn, away: card.awayEn"));
+ok("feed resolves koMid via verifyFeedKo (koMid = v.mid || null, worker.js:6669)", src.includes("koMid = v.mid || null"));
 // Detector (kickoffTick): ev: first, pair key, fm key, then ko:fire.
-ok("detector claims the ev: KO key", src.includes('evKey("ko", ar)'));
+ok("detector claims the ev: KO key (3-arg, event-day form, worker.js:10186)", src.includes('evKey("ko", ar, new Date(e.date).toISOString().slice(0, 10))'));
 ok("detector claims koFmKey with detFm", src.includes("koFmKey(ymd(new Date(e.date)), detFm)"));
 ok("detector resolves detFm via fmFindMatch", src.includes('detFm = await fmFindMatch(env, { home: e.home, away: e.away }, "")'));
 ok("koFmKey exported", src.includes("koFmKey, koPublish"));

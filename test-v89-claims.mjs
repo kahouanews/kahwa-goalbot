@@ -53,16 +53,14 @@ ok("goal min 23 key", "ev:" + (await sha16(prefix + "23")) === "ev:cb47ff9971cf7
 const toml = readFileSync("./wrangler.toml", "utf8");
 ok("AP_OVERFLOW = true", toml.includes('AP_OVERFLOW = "true"'));
 
-// (e) v89b one-time recovery: clears the 6 orphaned Niger-Morocco claims once (gated by recover:v89 flag)
-ok("recovery block present", src.includes('recover:v89'));
-for (const k of ["ev:5382aae95adf638f", "ev:2fb9b506ba9e65c0", "ev:75eb3b0f388a4193", "ev:ccfa50ecf2c4ab7d", "ev:cb47ff9971cf771d", "mcgoal:6040206:0"]) ok("recovery clears " + k, src.includes('"' + k + '"'));
-
-// (f) v89c/d one-time recovery 2: writes the must-cover record for Niger-Morocco (ESPN 401927180, FotMob 6040206) so mustCoverTick picks up the goal — day MUST be "20261117" (ymd strips dashes)
-ok("mc recovery block present", src.includes('recover:mc6040206b'));
-ok("mc recovery writes ESPN 401927180", src.includes('espnId: "401927180"'));
-ok("mc recovery writes FotMob 6040206", src.includes('fmId: "6040206"'));
-ok("mc recovery writes lg caf.nations_qual", src.includes('lg: "caf.nations_qual"'));
-ok("mc recovery day is 20261117 (no dashes)", src.includes('day: "20261117"'));
+// (e)/(f) REMOVED 2026-12-08 (Q-071 fix round — the authorised exception to
+// the never-weaken rule): the v89b/v89c one-time recovery blocks
+// ('recover:v89', 'recover:mc6040206b', the Niger-Morocco claim keys and the
+// mc recovery record) were REMOVED from worker.js after execution by design
+// — they fired once, cleared the 6 orphaned claims and wrote the must-cover
+// record, then were deleted. Pinning them would pin dead code. Sections
+// (a)–(d) above still pin the LIVE TTL / release / key / AP_OVERFLOW
+// behaviour that the recovery existed to protect.
 
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

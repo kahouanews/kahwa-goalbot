@@ -4,8 +4,12 @@
 // The incident: the detector resolved the same fixture two ways in one
 // iteration — fixtureTruth league-scoped (lgKey: L.k) while detFm was
 // team-only (""), and verifyFeedKo had NO lgKey parameter at all, so the
-// feed path always resolved via feedLeagueKey(name) — which cannot map CAF
-// or UCL names (returns "") and silently fell back to team-only. Betis read
+// feed path always resolved via feedLeagueKey(name) — which (before Q-003)
+// could not map CAF or UCL names (returned "") and silently fell back to
+// team-only. Since Q-003 (2026-12-07) feedLeagueKey maps CAF Champions
+// League -> caf.champions (worker.js:1646) and UEFA Champions League ->
+// uefa.champions, so the feed path is league-scoped even without an
+// explicit lgKey; the B1 premise below changed with it.
 // live to the detector at 13:30:40 and postponed-late to the feed at
 // 13:32:38, and nothing recorded could tell whether those were two fixtures
 // or two snapshots.
@@ -142,13 +146,16 @@ globalThis.fetch = async (url, opts) => {
 const SC = { home: YANGA, away: MCA, league: "CAF Champions League" };
 
 // ---------- (1) verifyFeedKo: lgKey is forwarded to fixtureTruth ----------
-// feedLeagueKey("CAF Champions League") is "" (no CAF rule) so the no-lgKey
-// call resolves team-only and hits the decoy league first.
+// 2026-12-08 (Q-071 fix round): feedLeagueKey("CAF Champions League") is
+// now "caf.champions" (Q-003, worker.js:1646), so even the no-lgKey call
+// resolves league-scoped via the feedLeagueKey fallback and hits the REAL
+// CAF fixture (6530901) — the old team-only/decoy premise is gone. B2
+// still pins the explicit-lgKey path.
 {
   const env = makeEnv();
   bundleKoMs = Date.now() - 5 * 60000; decoyReason = null;
   const noKey = await verifyFeedKo(env, SC, "caf");
-  ok("B1 no lgKey resolves team-only (decoy id)", noKey.v === "confirmed" && noKey.mid === DECOY_ID, JSON.stringify(noKey));
+  ok("B1 no lgKey resolves the real CAF fixture (feedLeagueKey now maps CAF)", noKey.v === "confirmed" && noKey.mid === FM_ID, JSON.stringify(noKey));
   const withKey = await verifyFeedKo(env, SC, "caf", "caf.champions");
   ok("B2 lgKey caf.champions resolves the CAF fixture", withKey.v === "confirmed" && withKey.mid === FM_ID, JSON.stringify(withKey));
 }

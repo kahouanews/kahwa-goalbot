@@ -16,7 +16,12 @@
 //      prefix 4 + 30 = subN 34, room 11 (FIX 1 PR A, 2026-12-06; was 32 boards
 //      before the plan, when the burst ran unplanned to the per-fetch trip.
 //      17 leagues since the Copa arm, 2026-12-06 — 15 included, 2 deferred).
-//  M5  kickoffTick warm (same env, 2nd call): 0 fetches (all memo hits).
+//  M5  kickoffTick warm (same env, 2nd call): 30 ESPN refetches (the stub
+//      boards are EMPTY, and koFetchDay never caches an empty day —
+//      worker.js: "if (ev.length) { put(...expirationTtl: 120) }"; FotMob
+//      bundles + 365Scores lists memo-hit, so 0 of those). 2026-12-08
+//      (Q-071 fix round): the old "0 fetches (all memo hits)" pin predates
+//      the never-cache-empty-day rule.
 //  M6  zernioPost fast success: 1 fetch (POST, published immediately).
 //  M7  zernioPost slow (pending -> published on poll 2): 3 fetches.
 //  M8  woopPost with image: 3 fetches (media download + upload + POST).
@@ -30,7 +35,9 @@
 // What the fix asserts (fails on pristine, passes on patched):
 //  F1  feedSplitTick stale + split throws -> "skipped", 0 feed fetches,
 //      lastrun UNCHANGED, logs feed_watchdog_stale + feed_split_fail +
-//      feed_split_skip, NO feed_inline_fallback.
+//      feed_split_skip, NO feed_inline_fallback. The split is attempted
+//      TWICE (2026-12-04 feed-outage fix F2: feedSplitFinish retries once
+//      via the other transport before giving up — worker.js:15867-15899).
 //  F2  feedSplitTick fresh lastrun + split throws -> "skipped", 0 feed
 //      fetches, logs feed_split_fail + feed_split_skip.
 //  F3  feedSplitTick fresh lastrun + callee ok:false -> "skipped".
@@ -263,7 +270,7 @@ const GOAL_URL = "https://res.cloudinary.com/l7scqr2u/image/upload/l_text:Cairo@
   resetCounts();
   const out2 = await kickoffTick(env);
   check("M5 kickoffTick warm (same env, 2nd call): no KO posts", out2.length === 0, JSON.stringify(out2).slice(0, 200));
-  check("M5 kickoffTick warm: 0 fetches (all memo hits)", totalFetches() === 0, JSON.stringify(counts));
+  check("M5 kickoffTick warm: 30 ESPN refetches (empty days are never cached — koFetchDay only caches non-empty days)", counts["espn-scoreboard"] === 30 && (counts["fotmob-bundle"] || 0) === 0 && (counts["s365list"] || 0) === 0, JSON.stringify(counts));
 }
 
 // ---------- M6/M7: zernioPost fast vs slow ----------
@@ -335,7 +342,7 @@ const GOAL_URL = "https://res.cloudinary.com/l7scqr2u/image/upload/l_text:Cairo@
   jobBehavior = async () => { throw new Error("self-fetch blocked"); };
   const r = await feedSplitTick(env);
   check("F1 feedSplitTick stale + split throws: returns 'skipped' (never inline)", r === "skipped", String(r));
-  check("F1 feedSplitTick stale + split throws: 1 split attempt, 0 feed fetches", jobCalls.length === 1 && (counts["bsky"] || 0) === 0, JSON.stringify({ jobCalls, counts }));
+  check("F1 feedSplitTick stale + split throws: 2 split attempts (retry once via the other transport), 0 feed fetches", jobCalls.length === 2 && (counts["bsky"] || 0) === 0, JSON.stringify({ jobCalls, counts }));
   check("F1 feedSplitTick stale + split throws: lastrun UNCHANGED (HWM held, next tick retries split)", (await env.STATE.get("feed:lastrun")) === before);
   const whats = await guardWhats(env);
   check("F1 feedSplitTick stale + split throws: logs feed_watchdog_stale + feed_split_fail + feed_split_skip, NO feed_inline_fallback", whats.includes("feed_watchdog_stale") && whats.includes("feed_split_fail") && whats.includes("feed_split_skip") && !whats.includes("feed_inline_fallback"), JSON.stringify(whats));
@@ -430,7 +437,7 @@ const GOAL_URL = "https://res.cloudinary.com/l7scqr2u/image/upload/l_text:Cairo@
 
 // ---------- F10/F11/F12: source pins ----------
 {
-  const koFn = src.slice(src.indexOf("async function koFetchDay"), src.indexOf("async function koFetchDay") + 1200);
+  const koFn = src.slice(src.indexOf("async function koFetchDay"), src.indexOf("async function koFetchDay") + 2000); // 2026-12-08 (Q-071): window widened 1200 -> 2000 — `expirationTtl: 120` sits at offset 1639
   check("F10 koFetchDay cache TTL is 120 s (not 60)", koFn.includes("expirationTtl: 120") && !koFn.includes("expirationTtl: 60"), koFn.slice(0, 200));
   const bundleCachedUses = (src.match(/await fmBundleCached\(env, d\)/g) || []).length;
   check("F11 tick path uses fmBundleCached (11 call sites: 3 feed-verifier + 8 migrated)", bundleCachedUses >= 10, String(bundleCachedUses));

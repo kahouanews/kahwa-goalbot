@@ -2,10 +2,33 @@
 // mustCoverTick only covered matches with a lineup (mcWrite) — the Niger-Morocco goal, Ødegaard 84', Forbs 70'
 // were invisible to it, and the Bluesky feed lags ~3 min. fmLiveRecs builds synthetic must-cover records from the
 // FotMob day bundle (ongoing matches in covered leagues), so goals post via FotMob ~1 min after it sees them.
+//
+// 2026-12-08 (Q-071 fix round): the 17 Nov matches are long finished
+// (date-rot), so the FotMob day bundle is STUBBED — a deterministic replay of
+// the verified 17 Nov scenario (Niger-Morocco 6040206, Denmark-Norway
+// 5181871, Wales-Portugal 5181872, all ongoing) in TODAY's window, instead
+// of a live fetch. The stub answers any FotMob day bundle URL with the same
+// three ongoing matches; anything else throws (no live net).
 import { fmLgKey, fmLiveRecs } from "./worker.js";
 const ymd = (d) => d.toISOString().slice(0, 10).replace(/-/g, "");
 let pass = 0, fail = 0;
 const ok = (name, cond) => { console.log((cond ? "PASS" : "FAIL") + "  " + name); cond ? pass++ : fail++; };
+
+const jsonResp = (j) => ({ ok: true, status: 200, headers: { get: () => "application/json" }, json: async () => j, text: async () => JSON.stringify(j) });
+const stubBundle = () => ({ leagues: [
+  { name: "Africa Cup of Nations Qualification", ccode: "CAF", matches: [
+    { id: 6040206, home: { name: "Niger" }, away: { name: "Morocco" }, status: { started: true, finished: false, ongoing: true, utcTime: new Date(Date.now() - 60 * 60000).toISOString() } },
+  ] },
+  { name: "UEFA Nations League", ccode: "INT", matches: [
+    { id: 5181871, home: { name: "Denmark" }, away: { name: "Norway" }, status: { started: true, finished: false, ongoing: true, utcTime: new Date(Date.now() - 60 * 60000).toISOString() } },
+    { id: 5181872, home: { name: "Wales" }, away: { name: "Portugal" }, status: { started: true, finished: false, ongoing: true, utcTime: new Date(Date.now() - 60 * 60000).toISOString() } },
+  ] },
+] });
+globalThis.fetch = async (url) => {
+  const u = String(url);
+  if (u.includes("fotmob.com/api/data/matches?date=")) return jsonResp(stubBundle());
+  throw new Error("unexpected fetch: " + u);
+};
 
 // (a) league mapping (FotMob names carry group suffixes)
 ok("UEFA Nations League A Grp. 4 -> uefa.nations", fmLgKey("UEFA Nations League A Grp. 4") === "uefa.nations");
@@ -24,7 +47,7 @@ ok("Série A (BRA) -> bra.1", fmLgKey("Série A", "BRA") === "bra.1"); // 2026-1
 ok("Serie A (ITA) -> ita.1 (unchanged)", fmLgKey("Serie A", "ITA") === "ita.1");
 ok("Serie A (BRA, unaccented) -> bra.1", fmLgKey("Serie A", "BRA") === "bra.1");
 
-// (b) live FotMob bundle: the 3 matches whose goals were missed must be in the live records
+// (b) FotMob bundle (stubbed — see header): the 3 matches whose goals were missed must be in the live records
 const today = ymd(new Date());
 const recs = await fmLiveRecs({}, [today]);
 const byFm = new Map(recs.map((r) => [String(r.fmId), r]));

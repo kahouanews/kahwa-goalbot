@@ -107,7 +107,7 @@ import { readFileSync } from "node:fs";
 const src = readFileSync(new URL("./worker.js", import.meta.url), "utf8");
 ok("S1 watchdog passes the truth day to truthBlockWrite", src.includes("day: tL.day || koDay"));
 ok("S2 no rec.day block write remains in the watchdog", !src.includes("day: rec.day, reason: tL.state"));
-ok("S3 ap_failed refunds apcount", src.includes("ap_failed") && src.includes("Math.max(0, parseInt((await env.STATE.get(apk))"));
+ok("S3 ap_failed refunds apcount (via refundMonthly — the ONE refund path, worker.js:21, Q-004 G3-F04; koPublish :9889)", src.includes('if (!apRes.accepted) { await refundMonthly(env, apk); return { via: "ap_failed" }; }'));
 
 console.log(`\nperfile-p85: ${pass} passed, ${fail} failed`);
 if (fail) process.exit(1);
