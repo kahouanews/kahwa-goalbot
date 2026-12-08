@@ -4817,6 +4817,11 @@ const SRC_F1_ESPN_SCOREBOARD = (dates) => "https://site.api.espn.com/apis/site/v
 const SRC_F1_STANDINGS_KEY = "src:f1:standings";
 const SRC_F1_STANDINGS_DAY_KEY = "src:f1:standings:day";
 const SRC_F1_CURRENT_ROUND_KEY = "src:f1:current-round"; // optional KV override for the current round (set by the coordinator); f1Tick READS it, never writes it
+const SRC_F1_JOLPICA_SCHEDULE = (season) => "https://api.jolpi.ca/ergast/f1/" + season + ".json";
+const SRC_F1_SCHEDULE_KEY = (season) => "src:f1:schedule:" + season; // day-cached season schedule {total, rounds:[{round,date,name}]}; same pattern as the standings leg
+const SRC_F1_SCHEDULE_DAY_KEY = (season) => "src:f1:schedule:day:" + season;
+const SRC_F1_SCHEDULE_TTL = 86400; // 24h
+const SRC_F1_SEASON_OVER_SENTINELS = ["done", "season-over"]; // KV src:f1:current-round sentinel values (coordinator-set at season end)
 const SRC_F1_STANDINGS_TTL = 86400; // 24h
 const SRC_F1_LIVE_WINDOW_MS = 30 * 60000; // 30 min before start -> 30 min after end
 
@@ -5036,22 +5041,109 @@ async function srcF1Standings(env, season) { // cached-rare: at most 1 fetch/day
   } catch { return { ok: false, via: "jolpica-standings", reason: "fetch_failed", standings: [], cached: false }; }
 }
 
+function srcF1ParseJolpicaSchedule(json) { // Ergast season schedule -> {total, rounds:[{round,date,name}]}; pure, never throws
+  try {
+    const races = json && json.MRData && json.MRData.RaceTable && json.MRData.RaceTable.Races;
+    if (!Array.isArray(races) || !races.length) return { total: 0, rounds: [] };
+    const rounds = [];
+    for (const r of races) {
+      if (!r) continue;
+      const n = srcF1Num(r.round);
+      if (n == null || n < 1) continue;
+      rounds.push({ round: n, date: typeof r.date === "string" ? r.date : "", name: r.raceName || "" });
+    }
+    rounds.sort((a, b) => a.round - b.round);
+    const total = srcF1Num(json && json.MRData && json.MRData.total);
+    return { total: total != null && total > 0 ? total : rounds.length, rounds };
+  } catch { return { total: 0, rounds: [] }; }
+}
+async function srcF1Schedule(env, season, o = {}) { // cached-rare: at most 1 fetch/day; 429 serves any cached copy, else rate_limited; never throws; an EMPTY schedule (total 0 — new season's calendar unpublished) is a valid cached answer, not an error
+  try {
+    const today = srcF1DayStr(o.now || Date.now());
+    let day = null, raw = null;
+    try { day = await env.STATE.get(SRC_F1_SCHEDULE_DAY_KEY(season)); } catch {}
+    try { raw = await env.STATE.get(SRC_F1_SCHEDULE_KEY(season)); } catch {}
+    let cached = null;
+    try { const v = raw ? JSON.parse(raw) : null; if (v && Array.isArray(v.rounds)) cached = v; } catch {}
+    if (day === today && cached) return { ok: true, total: cached.total || 0, rounds: cached.rounds, cached: true };
+    const res = await srcF1FetchJson(SRC_F1_JOLPICA_SCHEDULE(season), { timeoutMs: 10000, env });
+    if (res && res.ok) {
+      const sched = srcF1ParseJolpicaSchedule(res.json);
+      try { await env.STATE.put(SRC_F1_SCHEDULE_KEY(season), JSON.stringify(sched), { expirationTtl: SRC_F1_SCHEDULE_TTL }); await env.STATE.put(SRC_F1_SCHEDULE_DAY_KEY(season), today, { expirationTtl: SRC_F1_SCHEDULE_TTL }); } catch {}
+      return { ok: true, total: sched.total, rounds: sched.rounds, cached: false };
+    }
+    if (cached) return { ok: true, total: cached.total || 0, rounds: cached.rounds, cached: true, stale: true };
+    await srcF1Guard(env, "jolpica schedule " + season + " " + (res ? "http " + res.status : "fetch_failed"));
+    return { ok: false, total: 0, rounds: [], cached: false, reason: res ? "http_" + res.status : "fetch_failed" };
+  } catch { return { ok: false, total: 0, rounds: [], cached: false, reason: "fetch_failed" }; }
+}
+function srcF1DeriveRound(sched, now) { // schedule -> latest round whose race day has started (UTC), else the first round; null when no rounds; pure, never throws
+  try {
+    if (!sched || !Array.isArray(sched.rounds) || !sched.rounds.length) return null;
+    const today = srcF1DayStr(now);
+    let cur = null;
+    for (const r of sched.rounds) {
+      if (!r.date || r.date > today) continue;
+      if (!cur || r.date > cur.date || (r.date === cur.date && r.round > cur.round)) cur = r;
+    }
+    return cur || sched.rounds[0];
+  } catch { return null; }
+}
+
 async function f1Tick(env, o = {}) { // activation tick (2026-11-28): results + standings, one guardLog summary; never throws; NO posts, no KV writes beyond the leg's own caches; WIRED into scheduled() via srcSportsTick (["f1", f1Tick] step, every 5th minute) — 2026-12-01 (g42-F05): the old "NOT wired" note predates the 2026-11-28 activation chain PR
+  // 2026-12-08 (Wave 7 G2-N1): the round is DERIVED from the live Jolpica season schedule (day-cached, like the standings leg) — the hardcoded "23" is a last resort only (schedule unavailable). "Current round" = the latest round whose race day has started, else the first round. Season-over = the final round of the season whose results are ingested (or the KV sentinel "done"/"season-over"); the summary carries seasonOver + the guard-log line carries " season_over" so no downstream reader mistakes the final round for a live current round.
   try {
     const now = o.now || Date.now();
     const season = String(o.season || new Date(now).getUTCFullYear());
+    let repSeason = season; // the season actually reported (rolls back to season-1 while the new season's calendar is unpublished)
     let round = o.round != null && o.round !== "" ? String(o.round) : null;
-    if (!round) { try { const kv = await env.STATE.get(SRC_F1_CURRENT_ROUND_KEY); if (kv) round = String(kv).trim() || null; } catch {} }
-    if (!round) round = "23"; // fallback: 2026 Abu Dhabi GP — Qatar (r22) ran 29-30 Nov, so the stale r22 fallback would re-serve a finished round; advance via o.round or the KV key when the round moves
-    const res = await srcF1Results(env, season, round, o);
-    const st = await srcF1Standings(env, season);
-    const summary = { ok: !!(res.ok || st.ok), season, round, via: res.via || "none", results: Array.isArray(res.results) ? res.results.length : 0, standings: Array.isArray(st.standings) ? st.standings.length : 0, standingsCached: !!st.cached, standingsStale: !!st.stale, standingsVia: st.via || "", reason: res.ok ? "" : (res.reason || st.reason || "") };
-    try { await guardLog(env, "src_f1_tick", "f1 " + season + "/r" + round + " via=" + summary.via + " results=" + summary.results + " standings=" + summary.standings + (summary.standingsCached ? " cached" : "") + (summary.standingsStale ? " stale" : "") + (summary.reason ? " reason=" + summary.reason : ""), ["src", "f1"]); } catch {}
+    let seasonOver = false;
+    let sched = null, derived = null;
+    if (!round) { // o.round is explicit (tests) — no schedule needed
+      sched = await srcF1Schedule(env, season, { now });
+      if (sched.ok && !sched.rounds.length) { // new season's calendar not published yet (2027 live: total "0") — report the previous season instead of a nonexistent round
+        const prev = await srcF1Schedule(env, String(Number(season) - 1), { now });
+        if (prev.ok && prev.rounds.length) { repSeason = String(Number(season) - 1); sched = prev; }
+      }
+      if (sched.ok && sched.rounds.length) derived = srcF1DeriveRound(sched, now);
+    }
+    if (!round) { // KV override (coordinator); f1Tick READS it, never writes it
+      try {
+        const kv = await env.STATE.get(SRC_F1_CURRENT_ROUND_KEY);
+        const v = kv != null ? String(kv).trim() : "";
+        if (v) {
+          if (SRC_F1_SEASON_OVER_SENTINELS.indexOf(v.toLowerCase()) !== -1) { // sentinel: season over, set by the coordinator at season end
+            seasonOver = true;
+            round = derived ? String(derived.round) : null;
+            if (!round && sched && sched.ok && sched.total) round = String(sched.total);
+            if (!round) round = "23"; // last-known final round (2026 Abu Dhabi); schedule unavailable
+          } else {
+            const n = Number(v);
+            if (Number.isInteger(n) && n >= 1) {
+              if (sched && sched.ok && sched.rounds.length && n > sched.total) { // KV round no longer exists in this season — ignore it, derive (a stale "23" left into a shorter season must not be trusted blindly)
+                await srcF1Guard(env, "kv round " + v + " out of range for " + repSeason + " (total " + sched.total + "), deriving");
+              } else {
+                round = String(n);
+                if (derived && n !== derived.round) await srcF1Guard(env, "kv round " + v + " != derived round " + derived.round + " (" + repSeason + ")"); // stale-override signal: KV still wins (coordinator intent), but the mismatch is visible instead of silent
+              }
+            } else { // unparseable KV value — ignore it, derive (the old code fetched /<garbage>/results.json)
+              await srcF1Guard(env, "kv round " + JSON.stringify(v) + " unparseable, deriving");
+            }
+          }
+        }
+      } catch {}
+    }
+    if (!round) round = derived ? String(derived.round) : "23"; // fallback: 2026 Abu Dhabi GP — last resort only (schedule unavailable); the derived round is the primary source now
+    const res = await srcF1Results(env, repSeason, round, o);
+    const st = await srcF1Standings(env, repSeason);
+    if (!seasonOver && sched && sched.ok && sched.rounds.length && Number(round) === sched.total && res.ok && Array.isArray(res.results) && res.results.length) seasonOver = true; // final round of the season, results ingested — it is over, not current
+    const summary = { ok: !!(res.ok || st.ok), season: repSeason, round, seasonOver, via: res.via || "none", results: Array.isArray(res.results) ? res.results.length : 0, standings: Array.isArray(st.standings) ? st.standings.length : 0, standingsCached: !!st.cached, standingsStale: !!st.stale, standingsVia: st.via || "", reason: res.ok ? "" : (res.reason || st.reason || "") };
+    try { await guardLog(env, "src_f1_tick", "f1 " + repSeason + "/r" + round + (seasonOver ? " season_over" : "") + " via=" + summary.via + " results=" + summary.results + " standings=" + summary.standings + (summary.standingsCached ? " cached" : "") + (summary.standingsStale ? " stale" : "") + (summary.reason ? " reason=" + summary.reason : ""), ["src", "f1"]); } catch {}
     return summary;
-  } catch { return { ok: false, season: String((o && o.season) || ""), round: String((o && o.round) || ""), via: "none", results: 0, standings: 0, standingsCached: false, standingsVia: "", reason: "tick_failed" }; }
+  } catch { return { ok: false, season: String((o && o.season) || ""), round: String((o && o.round) || ""), seasonOver: false, via: "none", results: 0, standings: 0, standingsCached: false, standingsVia: "", reason: "tick_failed" }; }
 }
 
-export { srcF1Results, srcF1Standings, srcF1ParseJolpica, srcF1ParseOpenf1, srcF1ParseEspn, srcF1FmtLap, srcF1FmtRace, SRC_F1_ON, f1Tick };
+export { srcF1Results, srcF1Standings, srcF1ParseJolpica, srcF1ParseOpenf1, srcF1ParseEspn, srcF1FmtLap, srcF1FmtRace, SRC_F1_ON, f1Tick, srcF1Schedule, srcF1ParseJolpicaSchedule, srcF1DeriveRound };
 async function rankingTick(env, o = {}) { // -> {ok, dup?, posted?, updated, ...}; dry=1 builds without posting; dedupe on ranking:last (official release date)
   const dry = !!o.dry;
   if (!dry && env.ENABLED === "false") return { ok: false, dry, disabled: true }; // B1-Q1 (2026-11-30): route-only tick (?/ranking) that publishes directly via bufferPost/makeAccept — same direct-publisher gap as awardsTick. Explicit-false per the pinned G6 contract.
