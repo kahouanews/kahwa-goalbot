@@ -26,6 +26,11 @@
 //   putBatched (guardFlush returns early without it).
 //
 // Loads the real worker.js (GBW_SRC env override for local runs).
+// 2026-12-08 (Q-071 KO-gate fix): the 29 Nov Auxerre KO-order gate holds
+// run__0 FT posts until the KO is sealed. The stub serves no FotMob bundle,
+// so the fixture id never resolves and the seal must come from the
+// team-pair key — the two run__0 tests that expect an FT post seed
+// koSharedKey("Real Madrid", "Barcelona", <today>) before the run.
 // No network: global fetch is stubbed (Bluesky feed, YouTube RSS, webhooks).
 //
 // Run:  node --test tests/test-wg15-f02-monthly-cap-nan.mjs   (from the repo root)
@@ -128,6 +133,7 @@ test("F02 run__0: corrupt count: heals to 0 — post goes out, counter stored as
   await kv.put(`count:${MONTH}`, "NaN"); // the poisoned value the old code itself wrote
   const calls = installFetch({ runPost: { actor: "epl.goalbot.dev", score: "2–1" } });
   const env = makeEnv(kv);
+  await kv.put(gbw.koSharedKey("Real Madrid", "Barcelona", iso(now).slice(0, 10).replace(/-/g, "")), "1"); // KO sealed (Q-071)
   const out = await gbw.run(env, false);
   await gbw.guardFlush(env);
   assert.equal(out.length, 1, "post built");
@@ -142,6 +148,7 @@ test("F02 run__0: non-numeric MONTHLY_CAP repairs to the 480 default", async () 
   await kv.put(`count:${MONTH}`, "0");
   const calls = installFetch({ runPost: { actor: "epl.goalbot.dev", score: "3–1" } });
   const env = makeEnv(kv, { MONTHLY_CAP: "abc" });
+  await kv.put(gbw.koSharedKey("Real Madrid", "Barcelona", iso(now).slice(0, 10).replace(/-/g, "")), "1"); // KO sealed (Q-071)
   const out = await gbw.run(env, false);
   await gbw.guardFlush(env);
   assert.equal(out.length, 1, "post built (cap repaired, not bypassed)");

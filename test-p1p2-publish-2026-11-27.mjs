@@ -252,7 +252,10 @@ console.log("== P1-14 tick:lock: token-based release ==");
     check("P1-14 lock re-claimable after release", (await claimOnce(env, "tick:lock", 600, "tok-C")) === true);
     await W.unclaim(env, "tick:lock").catch(() => {});
   }
-  check("P1-14 source: lock TTL 600 with owner token", SRC.includes('claimOnce(env, "tick:lock", 600, tickToken)'), "TTL/token claim not found");
+  // 2026-12-08 (Q-071): 28 Nov tick_overlap PR 1 cut the tick-lock TTL
+  // 600 -> 90 s (worker.js:15937; TICK_LOCK_TTL_MS=90000 at :7991).
+  check("P1-14 source: lock TTL 90 with owner token", SRC.includes('claimOnce(env, "tick:lock", 90, tickToken)'), "TTL/token claim not found");
+  check("P1-14 source: TICK_LOCK_TTL_MS is 90000", SRC.includes("const TICK_LOCK_TTL_MS = 90000"), "TICK_LOCK_TTL_MS line not found");
   check("P1-14 source: release goes through unclaimIf", SRC.includes('unclaimIf(env, "tick:lock", tickToken)'), "unclaimIf call not found");
 }
 {
@@ -650,10 +653,16 @@ console.log("== P2-35 feed: actor guard + proactive budget stop ==");
 }
 {
   // Proactive stop: the budget is nearly spent MID-RUN (the fetch stub seeds
-  // SUB_N=44 on the first actor fetch — the same state the no-transport
+  // SUB_N=34 on the first actor fetch — the same state the no-transport
   // inline path reaches when the KO/must-cover ticks already spent the
   // invocation's budget). The run must stop scheduling new actors and log
   // feed_budget_stop instead of fetching until the platform throws.
+  // 2026-12-08 (Q-071): the 29 Nov Auxerre fix added the NON-CRITICAL stop
+  // SUB_NONCRITICAL_STOP=35 (worker.js:354/:6313) — actor fetches stop at
+  // subN>=35, reserving the last 10 for match-critical work. The old seed
+  // (44) stopped before actor 2 (calls=1) and logged "(44/45, non-critical
+  // stop 35)". Seed 34: actor 1 fetches (34), actor 2 fetches (34->35),
+  // actor 3 hits the stop — calls=2, log "(35/45, non-critical stop 35)".
   // (run__0 resets SUB_N at entry, so a pre-seed before the call would be
   // wiped — the seed has to happen inside the run, via the fetch stub.)
   if (typeof subReset !== "function") { check("P2-35 budget stop: subReset exported", false, "not exported on this tree"); }
@@ -662,7 +671,7 @@ console.log("== P2-35 feed: actor guard + proactive budget stop ==");
     globalThis.fetch = async (url) => {
       if (String(url).includes("bsky.app")) {
         fetchCalls++;
-        if (!seeded) { seeded = true; subReset(env, 44); } // +1 for this fetch itself = 45 by actor 2
+        if (!seeded) { seeded = true; subReset(env, 34); } // actor 2 fetches (34->35); actor 3 hits the non-critical stop at 35
         return { ok: true, status: 200, json: async () => ({ feed: [] }) };
       }
       return new Response("{}", { status: 404 });
@@ -673,12 +682,13 @@ console.log("== P2-35 feed: actor guard + proactive budget stop ==");
     try { await guardFlush(env); } catch {}
     const log = JSON.parse((await env.STATE.get("guard:log")) || "[]");
     check("P2-35 budget stop: actors after the budget stop are NOT fetched", fetchCalls === 2, "calls=" + fetchCalls);
-    check("P2-35 budget stop: feed_budget_stop guard-logged", logHas(log, "feed_budget_stop", /45\/45/), JSON.stringify(log.map((l) => l.what)));
+    check("P2-35 budget stop: feed_budget_stop guard-logged", logHas(log, "feed_budget_stop", /35\/45/), JSON.stringify(log.map((l) => l.what)));
     subReset(env, 0);
   }
 }
 check("P2-35 source: all six verify gates carry the budget condition", (SRC.match(/runCtx\(env\)\.subN < SUB_LIM/g) || []).length >= 6, "matches=" + (SRC.match(/runCtx\(env\)\.subN < SUB_LIM/g) || []).length);
 check("P2-35 source: SUB_LIM is 45", SRC.includes("const SUB_LIM = 45"), "SUB_LIM line not found");
+check("P2-35 source: SUB_NONCRITICAL_STOP is 35 (Auxerre fix)", SRC.includes("const SUB_NONCRITICAL_STOP = 35"), "SUB_NONCRITICAL_STOP line not found");
 
 // ---------- P2-34 seals: verified closed by P0-8/P0-9 (no code change) ----------
 console.log("== P2-34 seals: verified closed by P0-8/P0-9 (source evidence) ==");

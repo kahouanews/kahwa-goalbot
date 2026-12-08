@@ -163,12 +163,29 @@ globalThis.fetch = async (url, init) => {
   throw new Error("live fetch forbidden in this test: " + u);
 };
 
+// ---------- ranking:pending seed (Q-071, 2026-12-08) ----------
+// rankingTick's edition-confirmation gate (worker.js:5165-5171, CONFIRM_MS
+// 45min) returns edition_unconfirmed until a ranking:pending row for this
+// edition has aged 45 min — the dayCap throw/release path under test sits
+// BEHIND that gate, and this harness never seeded ranking:pending. Seed it
+// the way live code writes it: one rankingTick call 46 min earlier (first
+// sight writes ranking:pending with the live rowsHash), then advance the
+// frozen clock back to the pin and drain the first-sight guard row.
+async function seedRankingPending(env) {
+  freezeDate(PIN_MS - 46 * 60000);
+  const seed = await rankingTick(env, {});
+  freezeDate(PIN_MS);
+  await drainGuards();
+  return seed;
+}
+
 // ---------- asserts 1-6: rankingTick throw, release, retry ----------
 const RANK22 = "ranking:2026-11-22";
 let env1;
 {
   wikiDay = 22;
   env1 = throwingEnv("pday:", { MAKE_WEBHOOK2: "https://example.com/make2" });
+  await seedRankingPending(env1); // edition confirmed 46 min ago (Q-071)
   await drainGuards();
   bufferCalls = 0; makeCalls = 0;
   let out = null, threw = null;
@@ -186,6 +203,7 @@ let env1;
   // (not dup), takes the cap slot, returns ok:true.
   wikiDay = 22;
   const env2 = makeEnv({ MAKE_WEBHOOK2: "https://example.com/make2" });
+  await seedRankingPending(env2); // edition confirmed 46 min ago (Q-071)
   bufferCalls = 0; makeCalls = 0;
   let out = null, threw = null;
   try { out = await rankingTick(env2, {}); } catch (e) { threw = e; }
@@ -197,6 +215,7 @@ let env1;
   wikiDay = 23;
   const RANK23 = "ranking:2026-11-23";
   const env3 = throwingEnv("pday:", { MAKE_WEBHOOK2: "https://example.com/make2" }, { throwDelete: true });
+  await seedRankingPending(env3); // edition confirmed 46 min ago (Q-071)
   await drainGuards();
   let out = null, threw = null;
   try { out = await rankingTick(env3, {}); } catch (e) { threw = e; }
@@ -227,6 +246,7 @@ let env1;
 {
   wikiDay = 24;
   const env5 = makeEnv({ ENABLED2: "true", MAKE_WEBHOOK2: "https://example.com/make2" }, { seeds: { [PDAY]: "30" } });
+  await seedRankingPending(env5); // edition confirmed 46 min ago (Q-071)
   await drainGuards();
   const rOut = await rankingTick(env5, {});
   const aOut = await awardsTick(env5, {});

@@ -4,7 +4,20 @@
 // statusGroup; G4-07 sweep overflow counters.
 // Run against pristine main 6136a11c: the fix checks FAIL, pins PASS.
 import * as W from "./worker.js";
-const { manualFtTick, nbaSummaryTick, nbaGameTick, cupDay, fixturesRun, srcHbParse365, mustCoverTick, getGuardBuf, resetGuardBuf } = W;
+const { manualFtTick, nbaSummaryTick, nbaGameTick, cupDay, fixturesRun, srcHbParse365, mustCoverTick, getGuardBuf, resetGuardBuf, nbaPhase, koFmKey } = W;
+// 2026-12-08 (Q-071): the next per-game NBA day at or after today (same
+// helper as test-p0-9-budget-ko-nba-2026-11-27.mjs) — the pinned 20261204
+// is 4 days past, so the 12h stale gate fires before the budget/cap leg.
+const NBA_PER_GAME = new Set(["cup-qf", "cup-sf", "cup-f", "playin", "conf-semi", "conf-final", "finals"]);
+const nextPerGameDay = () => {
+  const d = new Date();
+  for (let i = 0; i < 400; i++) {
+    const ymd = d.toISOString().slice(0, 10).replace(/-/g, "");
+    if (NBA_PER_GAME.has(nbaPhase(ymd))) return { day: ymd, now: Date.parse(ymd.slice(0, 4) + "-" + ymd.slice(4, 6) + "-" + ymd.slice(6, 8) + "T10:00:00Z") };
+    d.setUTCDate(d.getUTCDate() + 1);
+  }
+  throw new Error("no per-game NBA day in the next 400 days");
+};
 
 let pass = 0, fail = 0;
 const check = (name, cond, extra = "") => { console.log((cond ? "PASS" : "FAIL") + " — " + name + (cond ? "" : " " + String(extra).slice(0, 300))); cond ? pass++ : fail++; };
@@ -35,7 +48,11 @@ const today = new Date().toISOString().slice(0, 10);
   await env.STATE.put("manual:ft", JSON.stringify(entries));
   globalThis.fetch = async (url) => {
     if (String(url).includes("matchDetails")) {
-      return { ok: true, json: async () => ({ header: { status: { started: false, finished: false, utcTime: "2026-12-04T20:00:00Z" }, teams: [{ name: "Arsenal", score: null }, { name: "Chelsea", score: null }] }, content: {} }) };
+      // 2026-12-08 (Q-071): the pinned KO 2026-12-04T20:00Z is past, so
+      // fixtureTruthDecide infers postponed-late, not not-started
+      // (worker.js:2636 ko_future vs the stale-prekick rule). The KO must
+      // stay in the future for the not-started hold to fire.
+      return { ok: true, json: async () => ({ header: { status: { started: false, finished: false, utcTime: new Date(Date.now() + 2 * 3600000).toISOString() }, teams: [{ name: "Arsenal", score: null }, { name: "Chelsea", score: null }] }, content: {} }) };
     }
     return { ok: false, status: 404, json: async () => ({}) };
   };
@@ -76,13 +93,17 @@ function pdayThrowingEnv() {
 }
 {
   const env = pdayThrowingEnv();
-  const game = JSON.parse(JSON.stringify(nbaGame)); game.date = "2026-12-04T01:00:00Z";
+  // 2026-12-08 (Q-071): the pinned 2026-12-04 game is 4 days past — the
+  // 12h stale gate fires before dayCap is reached. Use the next per-game
+  // day at/after today, tick clock pinned 7h after the 01:00Z tip.
+  const { day, now } = nextPerGameDay();
+  const game = JSON.parse(JSON.stringify(nbaGame)); game.date = day.slice(0, 4) + "-" + day.slice(4, 6) + "-" + day.slice(6, 8) + "T01:00:00Z";
   globalThis.fetch = async (url) => {
     if (String(url).includes("basketball/nba/scoreboard")) return { ok: true, json: async () => ({ events: [game] }) };
     return { ok: false, status: 404, json: async () => ({}) };
   };
   let out = null, err = null;
-  try { out = await nbaGameTick(env, { day: "20261204" }); } catch (e) { err = e; }
+  try { out = await nbaGameTick(env, { day, now }); } catch (e) { err = e; }
   globalThis.fetch = realFetch;
   check("G4-03 nbaGameTick survives a dayCap throw", err === null && Array.isArray(out), String(err && err.message));
   check("G4-03 nbaGameTick reports skip cap + releases the claim", Array.isArray(out) && out.some((o) => o.skip === "cap") && (await env.STATE.get("nba:ft:1")) === null, JSON.stringify(out));
@@ -148,6 +169,12 @@ function pdayThrowingEnv() {
   const env = makeMapEnv({ ENABLED: "true" });
   const dayKey = "mcday:" + today.replace(/-/g, "");
   await env.STATE.put(dayKey, JSON.stringify([{ espnId: "e999", fmId: "999", home: "Arsenal", away: "Chelsea", lg: "eng.1" }]));
+  // 2026-12-08 (Q-071): the stub KO is 11:00Z today, so a run before
+  // ~12:30Z hits the KO-order gate (90-min rescue window, worker.js:12054)
+  // and the sweep never runs. Seed the seal live code reads (koFmKey, the
+  // KO claim key a posted KO card holds) so the sweep is exercised at any
+  // run hour; the gate itself is covered by the KO-order tests.
+  await env.STATE.put(koFmKey(today.replace(/-/g, ""), "999"), "1");
   const rawGet = env.STATE.get;
   env.STATE.get = async (k, t) => {
     if (String(k).startsWith("mcgoal:") || String(k).startsWith("mcred:")) throw new Error("kv down");
