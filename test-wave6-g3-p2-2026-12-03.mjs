@@ -156,7 +156,10 @@ function makeDoEnv({ delThrows = false, putThrows = true } = {}) {
   const before = doEnv.calls();
   const r = await hasInMatchPost(env, "123", "4", "3");
   const used = doEnv.calls() - before;
-  check("G3-06 hasInMatchPost 4-3 grid costs <= 2 DO calls (prefetch, not 19)", used <= 2, "DO calls=" + used + " result=" + JSON.stringify(r));
+  // 2026-12-08 (Q-071): same accepted +1 as the htGoalGate pin above
+  // (W7-G3-NEW-01 mcgoalidx warm dropped): prefetch(1) + kc_stats(1) +
+  // the fallback index read(1) = 3. The old <= 2 pin predates the drop.
+  check("G3-06 hasInMatchPost 4-3 grid costs <= 3 DO calls (prefetch, not 19)", used <= 3, "DO calls=" + used + " result=" + JSON.stringify(r));
 }
 
 console.log(`\nG3-P2: ${pass} pass / ${fail} fail`);

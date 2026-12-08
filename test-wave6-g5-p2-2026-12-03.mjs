@@ -94,8 +94,13 @@ function cafclStandings() {
   };
   const out = [];
   const C = { id: "cafcl", lg: "caf.champions", ar: "دوري أبطال إفريقيا", sub: "دور المجموعات", logo: "cafcl", win: [["2026-11-26", "2027-01-26"]], spots: 2, rr: 2, zone: "التأهل إلى ربع النهائي", qualTo: "ربع نهائي دوري أبطال إفريقيا", clubs: 1 };
+  // 2026-12-08 (Q-071): the stub event KOs at 11:00Z today and cxGroupTick
+  // skips "too soon after KO" while now-lastKO < 118 min (worker.js:15054).
+  // Pass the tick clock explicitly at 15:00Z today — 4h after KO, inside
+  // the 48h fresh window — so the album branch runs at any run hour.
+  const nowMs = Date.parse(today + "T15:00:00Z");
   let res = null, err = null;
-  try { res = await cxGroupTick(env, C, Date.now(), false, out, true); } catch (e) { err = e; }
+  try { res = await cxGroupTick(env, C, nowMs, false, out, true); } catch (e) { err = e; }
   globalThis.fetch = realFetch;
   const album = out.find((o) => o.kind === "cxgroup_album");
   const st = JSON.parse((await env.STATE.get("cxg:cafcl")) || "{}");

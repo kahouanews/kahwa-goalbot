@@ -25,7 +25,15 @@
 // + Cloudinary stubs, Bluesky feed stub). One HT positive control (B3) takes a
 // real 45 s scorers-retry sleep (a 0-0 HT has no scorers list to find); run
 // with plain `node` if the harness times out. Run: node test-p0-345-feed-verification-2026-11-27.mjs
-import { verifyGoalDecide, verifyHtDecide, verifyRedDecide, verifyPenDecide, verifyVarDecide, redInfo, penInfo, varInfo, run as runFeed, guardFlush, wrapState } from "./worker.js";
+import { verifyGoalDecide, verifyHtDecide, verifyRedDecide, verifyPenDecide, verifyVarDecide, redInfo, penInfo, varInfo, run as runFeed, guardFlush, wrapState, koFmKey } from "./worker.js";
+
+// 2026-12-08 (Q-071 KO-gate fix): the 29 Nov trio Auxerre KO-order fix
+// (worker.js:6886-6920) holds in-match posts (goal/ht/ft/red) until the
+// fixture's KO is sealed (koSealSource). The harness never posts a KO, so
+// the positive controls below seed the seal live code reads — the KO claim
+// key koFmKey(day, fmId) a posted KO card holds — before the run. The
+// hold-path checks (A2/B2/C1/D1/E1/E3) are NOT seeded: they must still hold.
+const sealKo = async (env, fmId) => { await env.STATE.put(koFmKey(ymd(new Date()), fmId), "1"); };
 
 const ymd = (d) => d.toISOString().slice(0, 10).replace(/-/g, "");
 
@@ -250,6 +258,7 @@ const GOAL30_CSC = "GOAL! 30' — B. Player scores for CS Constantine. CR Beloui
   feedPosts = [{ uri: "a3", at: iso(5), text: GOAL44 }];
   const env = makeEnv(BASE_ENV);
   await env.STATE.put("last:algeria.goalbot.dev", iso(10));
+  await sealKo(env, 5989893); // CR Belouizdad–CS Constantine: KO sealed, goal posts
   const mark0 = posted.length;
   await runFeed(env, false);
   check("A3 real 44' goal (FotMob lists it): posted", posted.length - mark0 === 1, JSON.stringify(posted.slice(mark0).map((t) => t.slice(0, 60))));
@@ -280,6 +289,7 @@ const GOAL30_CSC = "GOAL! 30' — B. Player scores for CS Constantine. CR Beloui
   feedPosts = [{ uri: "b3", at: iso(5), text: HT00 }];
   const env = makeEnv(BASE_ENV);
   await env.STATE.put("last:algeria.goalbot.dev", iso(10));
+  await sealKo(env, 5989893); // same fixture as A3: KO sealed, HT posts
   const mark0 = posted.length;
   await runFeed(env, false);
   check("B3 real HT 0-0 (FotMob agrees): posted", posted.length - mark0 === 1, JSON.stringify(posted.slice(mark0).map((t) => t.slice(0, 60))));
@@ -306,6 +316,7 @@ const GOAL30_CSC = "GOAL! 30' — B. Player scores for CS Constantine. CR Beloui
   feedPosts = [{ uri: "c2", at: iso(5), text: RED50_MCA }];
   const env = makeEnv(BASE_ENV);
   await env.STATE.put("last:algeria.goalbot.dev", iso(10));
+  await sealKo(env, 5989900); // MC Alger–JS Kabylie: KO sealed, red posts
   const mark0 = posted.length;
   await runFeed(env, false);
   check("C2 real red 50' (FotMob lists it): posted", posted.length - mark0 === 1, JSON.stringify(posted.slice(mark0).map((t) => t.slice(0, 60))));

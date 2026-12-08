@@ -25,7 +25,7 @@
 import {
   run as runFeed, mustCoverTick, verifyFeedGoal, feedGoalMark, mcGoalIdxAppend,
   parseScore, toArabic, resolve, playerLookup, teamLookup,
-  guardFlush, wrapState,
+  guardFlush, wrapState, koFmKey,
 } from "./worker.js";
 
 const detFor = (events, clockShort, hs, as, home = "Al Nassr FC", away = "Al-Sadd") => ({
@@ -185,6 +185,10 @@ const SADD_GT_WAAD = { min: "22", p: "Mohammed Waad", team: "Al-Sadd" };
   const env = makeEnv(BASE_ENV);
   setFeedItems("waad");
   await env.STATE.put("last:afc.goalbot.dev", iso(60)); // pre-seed the HWM
+  // 2026-12-08 (Q-071 KO-gate fix): the 29 Nov Auxerre KO-order gate holds
+  // the Waad goal until fixture 6050103's KO is sealed — seed the seal live
+  // code reads (koFmKey, the KO claim key a posted KO card holds).
+  await env.STATE.put(koFmKey(ymdOf(new Date()), 6050103), "1");
   posted.length = 0;
   const out = await runFeed(env);
   check("F3 C1 feed goal posts via Buffer (Waad 22')", posted.some((t) => t.includes("محمد وعد")) && out.some((e) => e.message && e.message.includes("محمد وعد")), JSON.stringify(out.map((e) => (e.message || "").slice(0, 60))) + " | posted: " + JSON.stringify(posted.map((t) => t.slice(0, 40))));
@@ -306,10 +310,13 @@ const SADD_GT_WAAD = { min: "22", p: "Mohammed Waad", team: "Al-Sadd" };
   const stopKey = await feedGoalMark(env, 6050103, SADD_SC, { min: "45+2", p: "Mohammed Waad", team: "Al-Sadd" });
   // 2026-11-27 (P2-29): the expected keys carry Arabic team components now.
   check("F10 own-goal keys to the credited team, stoppage keeps 45+2", ogKey === "mcgoal:6050103:35:النصر:cronaldo" && stopKey === "mcgoal:6050103:45+2:السد:mwaad" && (await env.STATE.get(ogKey)) === "1" && (await env.STATE.get(stopKey)) === "1", ogKey + " / " + stopKey);
-  // NOTE (spec §1f F10 said "falls back to put"): the worker's feedGoalMark
-  // has no putBatched->put fallback — a throwing putBatched is caught by its
-  // catch-all and the call returns "". What is pinned here is the observable
-  // contract: no throw, empty return.
+  // NOTE (spec §1f F10 said "falls back to put"): live feedGoalMark
+  // (worker.js:11641, chunk04 P0-4) makes the marker an ATOMIC claimOnce —
+  // the claim is the exactly-once guard, the putBatched write is only a
+  // mirror, swallowed in its own try/catch. So a throwing putBatched still
+  // returns the key (the claim landed), never "". What is pinned here is
+  // the live observable contract: no throw, key returned, marker claim held.
+  // 2026-12-08 (Q-071): the old "" expectation pinned the pre-P0-4 shape.
   let threw = false, ret = null;
   try {
     const badStore = new Map();
@@ -322,7 +329,7 @@ const SADD_GT_WAAD = { min: "22", p: "Mohammed Waad", team: "Al-Sadd" };
     } };
     ret = await feedGoalMark(badEnv, 6050103, SADD_SC, SADD_GT_WAAD);
   } catch { threw = true; }
-  check("F10 a STATE whose putBatched rejects does not throw (returns \"\")", !threw && ret === "", JSON.stringify(ret));
+  check("F10 a STATE whose putBatched rejects does not throw (returns the marker key — the atomic claim landed)", !threw && ret === "mcgoal:6050103:22:السد:mwaad", JSON.stringify(ret));
 }
 
 // ---------- F11: dry mode writes NO marker ----------

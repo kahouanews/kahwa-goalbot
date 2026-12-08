@@ -349,10 +349,14 @@ installFetch2();
 }
 {
   // A2-control: a different fixture's real goal posts on BOTH branch and main.
+  // 2026-12-08 (Q-071 KO-gate fix): the 29 Nov Auxerre KO-order gate holds
+  // goal/ft posts until the KO is sealed — seed the seal live code reads
+  // (koFmKey, the KO claim key a posted KO card holds) for this fixture.
   detailsMode2 = "livegoal2";
   feedPosts2 = [{ uri: "a2c", at: iso2(5), text: GOAL45 }];
   const env = makeEnv2(BASE_ENV2);
   await env.STATE.put("last:algeria.goalbot.dev", iso2(10));
+  await env.STATE.put(koFmKey(ymd2(new Date()), 5989900), "1"); // MC Alger–JS Kabylie KO sealed
   const mark0 = posted2.length;
   await runFeed(env, false);
   chk("A2b control: a real goal on another fixture still posts", posted2.length - mark0 === 1, JSON.stringify(posted2.slice(mark0).map((t) => t.slice(0, 60))));
@@ -366,10 +370,14 @@ chk("I2b the log fires only when htMid/ftMid is null", SRC.includes("!htMid") &&
 {
   // I1: FT during a FotMob outage posts text-only (the fail-open) — and the
   // branch logs ft_text_key_only. On main it posts with no log.
+  // 2026-12-08 (Q-071 KO-gate fix): the outage leaves ftMid unresolvable, so
+  // the seal must come from the team-pair key — seed koSharedKey for
+  // CR Belouizdad–CS Constantine (the key a posted KO card claims).
   detailsMode2 = "outage";
   feedPosts2 = [{ uri: "i1", at: iso2(5), text: FT11 }];
   const env = makeEnv2(BASE_ENV2);
   await env.STATE.put("last:algeria.goalbot.dev", iso2(10));
+  await env.STATE.put(koSharedKey("CR Belouizdad", "CS Constantine", ymd2(new Date())), "1");
   const mark0 = posted2.length;
   await runFeed(env, false);
   chk("I1a FT during FotMob outage: posts (the fail-open, text-only)", posted2.length - mark0 === 1, JSON.stringify(posted2.slice(mark0).map((t) => t.slice(0, 60))));
@@ -383,6 +391,7 @@ chk("I2b the log fires only when htMid/ftMid is null", SRC.includes("!htMid") &&
   feedPosts2 = [{ uri: "i3", at: iso2(5), text: FT_MCA }];
   const env = makeEnv2(BASE_ENV2);
   await env.STATE.put("last:algeria.goalbot.dev", iso2(10));
+  await env.STATE.put(koFmKey(ymd2(new Date()), 5989900), "1"); // MC Alger–JS Kabylie KO sealed (Q-071)
   const mark0 = posted2.length;
   await runFeed(env, false);
   chk("I3a confirmed FT (finished, fmId known): posts", posted2.length - mark0 === 1, JSON.stringify(posted2.slice(mark0).map((t) => t.slice(0, 60))));

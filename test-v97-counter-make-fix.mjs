@@ -15,7 +15,7 @@
 // callers record "make_accepted" / "ap_accepted" (unverified), never "posted".
 // lastOk and the success counters are never touched by a webhook acceptance.
 import { readFileSync } from "node:fs";
-import { zernioPost, foPost, makeAccept, extractFbPostId } from "./worker.js";
+import { zernioPost, foPost, makeAccept, extractFbPostId, guardFlush } from "./worker.js";
 
 let pass = 0, fail = 0;
 const check = (name, cond, extra = "") => { console.log((cond ? "PASS" : "FAIL") + " — " + name + (cond ? "" : " " + extra)); cond ? pass++ : fail++; };
@@ -34,6 +34,10 @@ function makeEnv(vars = {}) {
     get: async (k) => (store.has(k) ? store.get(k) : null),
     put: async (k, v, _opts) => { store.set(k, String(v)); },
     delete: async (k) => { store.delete(k); },
+    // 2026-12-08 (Q-071): guardFlush returns early without putBatched
+    // (worker.js:545-547) — the mock must offer it, or no guard row can
+    // ever land in STATE (the wg15 KV stub carries the same method).
+    putBatched: async (k, v) => { store.set(k, String(v)); },
   };
   STATE.raw = STATE;
   return { ...vars, STATE, _store: store };
@@ -69,6 +73,9 @@ function makeEnv(vars = {}) {
   const ev = { uri: "espn:test-v97-make-accepted", actor: "espn", kind: "ft", eventTime: new Date().toISOString(), message: "نهاية المباراة بفوز شبيبة القبائل على اتحاد العاصمة", full: "🏁 نهاية المباراة بفوز شبيبة القبائل على اتحاد العاصمة بهدفين دون رد", image: "" };
   const r = await foPost(env, ev);
   check("foPost with Make 2xx returns 'make_accepted', not 'posted'", r === "make_accepted", String(r));
+  // 2026-12-08 (Q-071): guardLog only buffers in memory (worker.js:574) —
+  // the rows reach STATE only via guardFlush (the old read saw [] forever).
+  await guardFlush(env);
   const guard = JSON.parse((await env.STATE.get("guard:log")) || "[]");
   const whats = guard.map((g) => g.what);
   check("guard log records 'failover_make_accepted'", whats.includes("failover_make_accepted"), JSON.stringify(whats));
@@ -119,7 +126,12 @@ function makeEnv(vars = {}) {
   check("?hstat today reads hokday", src.includes('today: await env.STATE.get("hokday:"'));
   check("?wstat today reads wokday (new field)", src.includes('today: await env.STATE.get("wokday:"'));
   check("counter documentation block present", src.includes("Daily counters — what each one means"));
-  check("pday left untouched (still the cap counter)", src.includes('pday: await env.STATE.get("pday:"') && !src.includes("pokday"));
+  // 2026-12-08 (Q-071): pday is now read via capDayKey() (worker.js:6079;
+  // dayCap calls it, :6082) and env.STATE.get("pday:" + d) in the health
+  // read (:16167) — the old literal `pday: await env.STATE.get("pday:"`
+  // no longer exists. The pin keeps its intent: pday stays the cap
+  // counter, and no pokday success counter exists.
+  check("pday left untouched (still the cap counter)", src.includes('function capDayKey() { return "pday:" + new Date().toISOString().slice(0, 10); }') && src.includes("const k = capDayKey()") && src.includes('env.STATE.get("pday:" + d)') && !src.includes("pokday"));
   const postedLogs = (src.match(/guardLog\(env, "failover_posted"/g) || []).length;
   check("exactly one 'failover_posted' guard log remains (the verified buffer leg, r === true)", postedLogs === 1, "count=" + postedLogs);
   check("no Make/AP branch logs 'failover_posted' (only the makeAccept docstring mentions the old wording)", !src.includes('"failover_posted", ev.kind + " " + ev.actor + " " + ev.eventTime + " :: via make') && !src.includes('"failover_posted", ev.kind + " " + ev.actor + " " + ev.eventTime + " :: via activepieces'));

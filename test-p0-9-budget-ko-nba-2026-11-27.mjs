@@ -20,8 +20,10 @@
 //      skip:"budget", NOT posted:true. (Main: posted:true, via:"budget".)
 //  K2  After K1 the four KO claims are released (ev:, ko:shared:, ko:fm,
 //      ko:fire:) — STATE.get returns null for each. (Main: all four held.)
-//  K3  After K1 the ko:<date>:<id> state stays "in" (the retry route is the
-//      rescue_no_ko path, not a state reset).
+//  K3  After K1 the ko:<date>:<id> state stays "pre" (28 Nov tick_overlap
+//      PR 3: "in" is written ONLY after a VERIFIED post, worker.js:10154 /
+//      :10215 — a KO that dies between claim and post leaves "pre" so the
+//      next tick re-fires via the flip; K4 proves the retry).
 //  K4  A second kickoffTick re-fires the same KO with skip:"budget" again —
 //      the retry is possible. (Main: dup_event, claims still held.)
 //  N1  nbaSummaryTick, final game, budget leg: the entry is skip:"budget",
@@ -33,7 +35,23 @@
 //      entry is skip:"budget" and the nba:ft:<id> claim is released; a second
 //      call re-fires with skip:"budget" again. (Main: posted:true, claim
 //      held 5d, second call dup.)
-import { kickoffTick, nbaSummaryTick, nbaGameTick, koPublish, koCaption, koKey, koSharedKey, koFmKey, resolve, tagify, sha16, evKey, guardFlush, wrapState } from "./worker.js";
+import { kickoffTick, nbaSummaryTick, nbaGameTick, koPublish, koCaption, koKey, koSharedKey, koFmKey, resolve, tagify, sha16, evKey, guardFlush, wrapState, nbaPhase } from "./worker.js";
+// 2026-12-08 (Q-071): the next per-game NBA day at or after today, so the
+// N4 game is never date-rotted. nbaPhase is the live date classifier
+// (worker.js NBA_PHASES table); per-game phases are cup-qf/cup-sf/cup-f/
+// playin/conf-semi/conf-final/finals. The stub serves the same final game
+// for any requested day, and opts.now pins the tick clock 7h after the
+// 03:00Z tip — inside the 12h stale gate (worker.js:11050) at any run hour.
+const NBA_PER_GAME = new Set(["cup-qf", "cup-sf", "cup-f", "playin", "conf-semi", "conf-final", "finals"]);
+const nextPerGameDay = () => {
+  const d = new Date();
+  for (let i = 0; i < 400; i++) {
+    const ymd = d.toISOString().slice(0, 10).replace(/-/g, "");
+    if (NBA_PER_GAME.has(nbaPhase(ymd))) return { day: ymd, now: Date.parse(ymd.slice(0, 4) + "-" + ymd.slice(4, 6) + "-" + ymd.slice(6, 8) + "T10:00:00Z") };
+    d.setUTCDate(d.getUTCDate() + 1);
+  }
+  throw new Error("no per-game NBA day in the next 400 days");
+};
 
 let pass = 0, fail = 0;
 const check = (name, cond, extra = "") => { console.log((cond ? "PASS" : "FAIL") + " — " + name + (cond ? "" : " " + extra)); cond ? pass++ : fail++; };
@@ -194,7 +212,7 @@ const koStateKey = koKey({ id: KO_ID, date: KO_ISO });
   const held = [];
   for (const [name, k] of Object.entries(keys)) { const v = await env.STATE.get(k); if (v !== null && v !== undefined) held.push(name + "=" + k); }
   check("K2 kickoffTick budget KO: all four KO claims released (ev/shared/fm/fire)", held.length === 0, "still held: " + held.join(", "));
-  check("K3 kickoffTick budget KO: ko state stays \"in\" (rescue_no_ko is the retry route)", (await env.STATE.get(koStateKey)) === "in", String(await env.STATE.get(koStateKey)));
+  check("K3 kickoffTick budget KO: ko state stays \"pre\" (\"in\" is written only after a verified post — retry re-fires via the flip)", (await env.STATE.get(koStateKey)) === "pre", String(await env.STATE.get(koStateKey)));
   const out2 = await kickoffTick(env);
   const entry2 = out2.find((x) => x && String(x.id) === KO_ID);
   check("K4 kickoffTick budget KO: second tick re-fires with skip:\"budget\" (retry possible)", !!entry2 && entry2.skip === "budget" && !entry2.posted, JSON.stringify(entry2));
@@ -218,12 +236,16 @@ const koStateKey = koKey({ id: KO_ID, date: KO_ISO });
 // ---------- N4: nbaGameTick (per-game phase), final game, budget leg ----------
 {
   const env = makeEnv();
-  const day = "20261204"; // Cup QF: 1 post per game, Final only
-  const out = await nbaGameTick(env, { day });
+  // 2026-12-08 (Q-071): the pinned day 20261204 is 4 days past — the 12h
+  // stale gate (worker.js:11050) fires before the budget leg is reached.
+  // Use the next per-game day at/after today, with the tick clock pinned
+  // 7h after tip, so the game is fresh at any run hour.
+  const { day, now } = nextPerGameDay(); // per-game phase (Cup QF/SF/F, play-in, ...), 1 post per game, Final only
+  const out = await nbaGameTick(env, { day, now });
   const entry = out.find((x) => x && String(x.id) === "401809999");
   check("N4a nbaGameTick budget: entry is skip:\"budget\", NOT posted:true", !!entry && entry.skip === "budget" && !entry.posted, JSON.stringify(entry));
   check("N4b nbaGameTick budget: nba:ft claim released", (await env.STATE.get("nba:ft:401809999")) === null, String(await env.STATE.get("nba:ft:401809999")));
-  const out2 = await nbaGameTick(env, { day });
+  const out2 = await nbaGameTick(env, { day, now });
   const entry2 = out2.find((x) => x && String(x.id) === "401809999");
   check("N4c nbaGameTick budget: second tick re-fires with skip:\"budget\" (retry possible)", !!entry2 && entry2.skip === "budget" && !entry2.posted, JSON.stringify(entry2));
   await drainGuard(env);
