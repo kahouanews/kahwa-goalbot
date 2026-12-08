@@ -697,9 +697,21 @@ console.log("== P2-26. Unparseable verify-branch input holds, never posts ==");
   // verifies the KO blocklist wiring: the branch holds on an unparsed
   // first line (blockedAny + verify_hold_ft + U6-ft-unparsed) instead of
   // falling through to the publish tail.
+  // 2026-11-27 (chunk03 P0-3): the old `else if (ageMin < 30 && !sc0)`
+  // arm was restructured to a plain `else` — STRONGER, not weaker: the
+  // hold now fires whenever `sc0 && ageMin < 30` fails (unparsed, stale,
+  // or NaN age), the same rationale as the goal hold above (worker.js
+  // :6542: the old ageMin test let a NaN/over-age item fall through to
+  // publish unverified). The pin below asserts BOTH the gate opening and
+  // the else hold, so the hold stays tied to the parse/age gate.
   const src = readFileSync("./worker.js", "utf8");
+  const ftElse = '} else { /* 2026-11-27 (chunk03 P0-3): explicit else — see goal hook */ await guardLog(env, "verify_hold_ft", ar, [actor, "U6-ft-unparsed"]); blockedAny = true; continue; }';
+  // The gate half is ordered, not just present: the first `if (sc0 &&
+  // ageMin < 30) {` in the file is the FT branch's own gate (:6602; the
+  // second is the HT branch's :6644), so it must precede the FT else —
+  // deleting the FT gate while the HT gate survives still fails.
   checkBool("P2-26d FT branch holds on an unparsed first line (U6-ft-unparsed)",
-    src.includes('} else if (ageMin < 30 && !sc0) { await guardLog(env, "verify_hold_ft", ar, [actor, "U6-ft-unparsed"]); blockedAny = true; continue; }'));
+    src.includes(ftElse) && src.indexOf("if (sc0 && ageMin < 30) {") !== -1 && src.indexOf("if (sc0 && ageMin < 30) {") < src.indexOf(ftElse));
   checkBool("P2-26e HT/red/VAR/pen gate holds on an unparsed first line too",
     src.includes("U6-") && (src.match(/U6-[a-z]+-unparsed/g) || []).length >= 4);
   await readGuardLog();
