@@ -13097,9 +13097,9 @@ const groupedLines = (lines, xi) => { const out = []; let g = -1; lines.forEach(
 // if drift > 1h); on 401 `build-too-old` / `bad-signature`, re-derive
 // foo/buildTime/SALT from the live `_app` chunk and retry once. Any other 401
 // (missing/malformed/url-mismatch) is returned as-is — no retry.
-const FM_XMAS_FOO0 = "production:edf0a35fc44505537e6c0141bc19582a03ffb240";
-const FM_XMAS_BUILDTIME0 = "1796391363542";
-const FM_XMAS_SALT0 = "b0373f4d0743707732472d658ccc12ff7577eca80b90710e21b9b814883c99ea";
+const FM_XMAS_FOO0 = "production:9a47a1b4825bceab94bd49a27e2d4cefcdd4ed57";
+const FM_XMAS_BUILDTIME0 = "1796729323500";
+const FM_XMAS_SALT0 = "16b0c28d93610bf2773000d1131f82c662910894dc9296732ad906e8648a9b86";
 const fmXmasConsts = { foo: FM_XMAS_FOO0, buildTime: FM_XMAS_BUILDTIME0, salt: FM_XMAS_SALT0 }; // live values; re-derived on build-too-old / bad-signature (fmXmasRederive)
 let fmXmasSkewMs = 0; // server-client clock-skew offset (ms), normally 0
 let fmXmasRederiveAt = 0; // last re-derive attempt (epoch ms); at most once per 10 min
