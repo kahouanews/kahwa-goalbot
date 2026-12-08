@@ -181,12 +181,13 @@ function makeMockD1() {
   checkBool("F4b fmId-only write does NOT cover the pair key (no pair was given to write)", (await isBlocked(envB, { home: "CR Belouizdad", away: "CS Constantine", day: "20261125" })) === false);
   // P1-5 (2026-11-27): the fmId key is day-scoped, and truthBlockWrite
   // defaults a missing day to TODAY — so the row it wrote is
-  // blocked:<today>:fm5989893, and isBlocked finds it only when the day
-  // is given. A day-less isBlocked call checks ONLY the legacy
-  // blocked:<fmId> row, by design (a legacy row must never block a
-  // replay whose day is known).
+  // blocked:<today>:fm5989893. A day-less isBlocked call checks BOTH the
+  // today-scoped key (worker.js:9108, chunk04 P1-8: blockDay(day) defaults
+  // a missing day to today) and the legacy blocked:<fmId> row — so a
+  // day-less read DOES see the today-scoped row the fmId-only write wrote.
+  // 2026-12-08 (Q-071 fix round): F4c2 now expects true.
   checkBool("F4c fmId-only write DOES cover the fmId key (with its day)", (await isBlocked(envB, { fmId: 5989893, day: ymd(new Date()) })) === true);
-  checkBool("F4c2 fmId-only write does NOT cover a day-less isBlocked call (legacy key only)", (await isBlocked(envB, { fmId: 5989893 })) === false);
+  checkBool("F4c2 fmId-only write DOES cover a day-less isBlocked call (today-scoped key, P1-8)", (await isBlocked(envB, { fmId: 5989893 })) === true);
   const pairKey = await truthBlockWrite(env, { home: "CR Belouizdad", away: "CS Constantine", day: "20261125", reason: "postponed", actor: "algeria.goalbot.dev" });
   checkBool("F5 pair block key is day + sorted teamKeys", pairKey.startsWith("blocked:20261125:") && pairKey === truthBlockKeyPair("20261125", "CS Constantine", "CR Belouizdad"), pairKey);
   checkBool("F6 blocked by pair after pair write -> true", (await isBlocked(env, { home: "CS Constantine", away: "CR Belouizdad", day: "20261125" })) === true);

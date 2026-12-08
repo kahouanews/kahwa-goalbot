@@ -4,17 +4,37 @@
 // status.started which flips with the live clock (~1 min). fmStartedSet
 // returns the started team-pairs; kickoffTick overrides an ESPN-"pre"
 // match to "in" when its FotMob twin is started, so koDecide fires the
-// flip on the first tick after the whistle. LIVE test (hits FotMob).
+// flip on the first tick after the whistle.
+//
+// 2026-12-08 (Q-071 fix round): the live 17 Nov fixture is long finished
+// (date-rot), so the FotMob day bundle is STUBBED — a deterministic replay
+// of the verified 17 Nov scenario (Niger-Morocco, id 6040206, started) in
+// TODAY's window, instead of a live fetch. The stub answers any FotMob day
+// bundle URL with the same started match; anything else throws (no live net).
 import { fmStartedSet, koDecide } from "./worker.js";
 
 let pass = 0, fail = 0;
 const check = (name, cond, extra = "") => { console.log((cond ? "PASS" : "FAIL") + " — " + name + (cond ? "" : " " + extra)); cond ? pass++ : fail++; };
 
+const ymdOf = (ms) => new Date(ms).toISOString().slice(0, 10).replace(/-/g, "");
+const today = ymdOf(Date.now()), yesterday = ymdOf(Date.now() - 864e5);
+const jsonResp = (j) => ({ ok: true, status: 200, headers: { get: () => "application/json" }, json: async () => j, text: async () => JSON.stringify(j) });
+globalThis.fetch = async (url) => {
+  const u = String(url);
+  if (u.includes("fotmob.com/api/data/matches?date=")) {
+    return jsonResp({ leagues: [{ name: "Africa Cup of Nations Qualification", ccode: "CAF", matches: [
+      { id: 6040206, home: { name: "Niger" }, away: { name: "Morocco" }, status: { started: true, finished: false, utcTime: new Date(Date.now() - 30 * 60000).toISOString() } },
+    ] }] });
+  }
+  throw new Error("unexpected fetch: " + u);
+};
+
 const env = {};
-const days = ["20261116", "20261117"]; // yesterday + today (same as kickoffTick)
+const days = [yesterday, today]; // yesterday + today (same as kickoffTick)
 const set = await fmStartedSet(env, days);
 check("returns a Set", set instanceof Set);
 // Niger x Morocco kicked off 21:00 CET 2026-11-17 and is live now — both orientations must be present.
+// (Stubbed replay of that fixture in today's window; see the header note.)
 const nigMor = set.has("niger|morocco") && set.has("morocco|niger");
 check("live Niger-Morocco is in the started set", nigMor, `size=${set.size}`);
 // A pair with NO match today (France do not play Germany today) must NOT be in the set.

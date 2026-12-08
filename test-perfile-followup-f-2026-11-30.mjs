@@ -90,8 +90,8 @@ const ev = (uri) => ({
 // ---------- source pin ----------
 import { readFileSync } from "node:fs";
 const src = readFileSync(new URL("./worker.js", import.meta.url), "utf8");
-ok("S1 foPost refunds apcount on the ap_failed path",
-  (() => { const fo = src.slice(src.indexOf("async function foPost"), src.indexOf("async function foEvaluate")); return fo.includes("Math.max(0, parseInt((await env.STATE.get(apk))"); })());
+ok("S1 foPost refunds apcount on the ap_failed path (via refundMonthly — the ONE refund path, worker.js:21, Q-004 G3-F04)",
+  (() => { const fo = src.slice(src.indexOf("async function foPost"), src.indexOf("async function foEvaluate")); return fo.includes("await refundMonthly(env, apk);"); })());
 
 console.log(`\nperfile-followup-f: ${pass} passed, ${fail} failed`);
 if (fail) process.exit(1);

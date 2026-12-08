@@ -116,14 +116,16 @@ const reset = () => { kvbReset(); kvCacheClear(); };
   check("F1-G rate-limited put reports failure (false)", r2 === false);
   check("F1-G re-read KEEPS the newest DMEM value", (await env.STATE.get("last:actor")) === "2026-11-30T10:05:00.000Z");
 }
-// F1-H (pin) — KV_ONLY + KV_CACHE_RE key (aptest): kvPut fails, but kvPut cached
-// the value in KVRC, so fill() re-serves it through kvGet — memo drop is harmless.
+// F1-H (pin) — KV_ONLY + KV_CACHE_RE key (aptest): kvPut fails, and since
+// g63-F2 (2026-11-30) kvPut sets KVRC only AFTER kv.put succeeds
+// (worker.js:7512: 'cache only what landed'), so the failed write leaves
+// NO KVRC entry and the re-read is null — no phantom seal.
 {
   reset();
   const { env } = makeEnv({ kvb: "false", kvPutThrows: true, doOpts: { putThrows: true } });
   const r = await env.STATE.put("aptest", "V-H");
   check("F1-H put() reports failure (false)", r === false);
-  check("F1-H re-read returns the KVRC-backed value", (await env.STATE.get("aptest")) === "V-H");
+  check("F1-H re-read is null (failed write is NOT KVRC-backed, g63-F2)", (await env.STATE.get("aptest")) === null, "got " + JSON.stringify(await env.STATE.get("aptest")));
 }
 // F1-J (LAST — pct.q=95 lingers in DO_Q_PCT) — the exact B1 scenario from the
 // L6600 comment: kc_put sheds at DO level >= 2 ("do shed"), KV_LVL already 2,

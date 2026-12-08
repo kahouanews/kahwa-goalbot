@@ -78,13 +78,13 @@ const Z_OK = { ok: true, status: 200, headers: { get: () => null }, json: async 
 // ---------- (c) card threading + (d) settle hold: source-level wiring ----------
 check("run() snapshots the card synchronously with the caption", src.includes("const card = CARD; // 2026-11-24 (sports audit, JSK–MCA FT card): snapshot"));
 check("run() FT/HT branch re-asserts the score from the caption", src.includes("if (sc0 && card) { card.hs = sc0.hs; card.as = sc0.as; } // 2026-11-24 (sports audit, JSK–MCA FT card)"));
-check("mcPublish takes an explicit cardObj and prefers it over global CARD", src.includes("async function mcPublish(env, ar, kind, top, ev, claimKey, dry, cardObj, score = \"\", goalMinStr = \"\")") && src.includes("const card = cardObj || CARD;")); // 2026-11-27 (audit E1): + optional score param
+check("mcPublish takes an explicit cardObj and prefers it over global CARD", src.includes("async function mcPublish(env, ar, kind, top, ev, claimKey, dry, cardObj, score = \"\", goalMinStr = \"\", token = null)") && src.includes("const card = cardObj || CARD;")); // 2026-11-27 (audit E1): + optional score param; 2026-11-29 (Auxerre fix): + trailing token = null (stale-owner commit check)
 check("manual:ft marker TTL is 5 days (not 24h)", src.includes('claimKey.startsWith("manual:ft:") ? 86400 * 5 : 86400'));
 check("manualFtTick prunes posted entries from the list", src.includes("const kept = list.filter((x) => !postedKeys.has(`manual:ft:${x.key || [x.home, x.away, x.date].join(\"|\")}`));"));
-check("mustCover FT passes its captured card to mcPublish", src.includes("mcPublish(env, ar, \"ft\", top, ev, `mcft:${rec.fmId}`, dry, fcard)"));
-check("mustCover HT passes its captured card to mcPublish", src.includes("mcPublish(env, ar, \"ht\", top, ev, key, dry, hcard)"));
-check("mustCover goal passes its captured card to mcPublish", src.includes("mcPublish(env, ar, \"goal\", top, ev, key, dry, gcard, h + \"-\" + a, min)")); // 2026-11-27 (audit E1): + frozen post-goal score; (P1-18): + goal minute for the canonical key
-check("missed-goal sweep passes its captured card to mcPublish", src.includes("mcPublish(env, sar, \"goal\", top, ev, skey, dry, scard, sh + \"-\" + sa, smin)")); // 2026-11-27 (audit E1): + frozen post-goal score; (P1-18): + goal minute for the canonical key
+check("mustCover FT passes its captured card to mcPublish", src.includes("mcPublish(env, ar, \"ft\", top, ev, `mcft:${rec.fmId}`, dry, fcard, hs + \"-\" + as)")); // 2026-12-08 (Q-071): FT site :11874 passes the header score, no token; the :12222 FT site passes score + token
+check("mustCover HT passes its captured card to mcPublish", src.includes("mcPublish(env, ar, \"ht\", top, ev, key, dry, hcard, hs + \"-\" + as, token)")); // 2026-12-08 (Q-071): HT site :12418 passes header score + token
+check("mustCover goal passes its captured card to mcPublish", src.includes("mcPublish(env, ar, \"goal\", top, ev, key, dry, gcard, h + \"-\" + a, min, token)")); // 2026-11-27 (audit E1): + frozen post-goal score; (P1-18): + goal minute for the canonical key; 2026-12-08 (Q-071): goal site :12365 also passes token
+check("missed-goal sweep passes its captured card to mcPublish", src.includes("mcPublish(env, sar, \"goal\", top, ev, skey, dry, scard, sh + \"-\" + sa, smin, token)")); // 2026-11-27 (audit E1): + frozen post-goal score; (P1-18): + goal minute for the canonical key; 2026-12-08 (Q-071): sweep site :12154 also passes token
 check("NO blanket settle hold on mustCover goals (reverted 2026-11-24 — breaks the fast-backup contract, see worker.js note)", !src.includes('skip: "unsettled"'));
 check("scorersBlock keys by goal identity (minute + team + scorer)", src.includes("byGoal.set(`${g.min}|${teamKey(g.team).k}|${playerKey(g.p || \"\")}`, g);"));
 

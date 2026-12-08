@@ -67,7 +67,7 @@ ok("C-D1-03 INSERT INTO phantom_flags present", src.includes("INSERT INTO phanto
   const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   // DO op names (kc_claim, …) and the kc_list prefix "kc_" live in the
   // op namespace frozen by C-DO-01 — they are not key-prefix variants.
-  const DO_OPS = new Set(["kc_claim", "kc_claims", "kc_del", "kc_idxappend", "kc_incr", "kc_list", "kc_mget", "kc_mput", "kc_put", "kc_renew", "kc_stats", "sp_big", "sp_check", "sp_next", "sp_release", "sp_status", "clear", "published", "rejected", "release", "reserve", "rollback", "seed", "status", "wc", "kc_"]);
+  const DO_OPS = new Set(["kc_claim", "kc_claims", "kc_del", "kc_del_if", "kc_idxappend", "kc_incr", "kc_list", "kc_mget", "kc_mput", "kc_put", "kc_renew", "kc_stats", "sp_big", "sp_check", "sp_next", "sp_release", "sp_status", "clear", "published", "rejected", "release", "reserve", "rollback", "seed", "status", "wc", "kc_"]);
   const variants = [];
   for (const lit of lits) {
     if (DO_OPS.has(lit)) continue;
@@ -106,11 +106,13 @@ ok("C-CLM-01 routing regex literal present (9 prefixes to pushClaim)", src.inclu
   ok("C-PUB-01 all 10 publish-leg outcome strings present", missing.length === 0, missing.join(","));
 }
 
-// ---- C-DO-01 (static): exactly the 25 op values ----
+// ---- C-DO-01 (static): exactly the 26 op values ----
+// 2026-12-08 (Q-071 fix round): 26th op "kc_del_if" (token-checked conditional
+// delete, g06/g10-F03) — live worker.js:916 (d1FbUnlock) and :7680 (kcHandle).
 {
   const ops = new Set([...src.matchAll(/(?:^|[{,]\s*)op:\s*"([a-z_]+)"/gm)].map((m) => m[1]));
-  const want = new Set(["kc_claim", "kc_claims", "kc_del", "kc_idxappend", "kc_incr", "kc_list", "kc_mget", "kc_mput", "kc_put", "kc_renew", "kc_stats", "sp_big", "sp_check", "sp_next", "sp_release", "sp_status", "clear", "published", "rejected", "release", "reserve", "rollback", "seed", "status", "wc"]);
-  ok("C-DO-01 op set is exactly the 25 frozen ops", eqSet(ops, want), [...ops].filter((x) => !want.has(x)).join(",") + " / missing: " + [...want].filter((x) => !ops.has(x)).join(","));
+  const want = new Set(["kc_claim", "kc_claims", "kc_del", "kc_del_if", "kc_idxappend", "kc_incr", "kc_list", "kc_mget", "kc_mput", "kc_put", "kc_renew", "kc_stats", "sp_big", "sp_check", "sp_next", "sp_release", "sp_status", "clear", "published", "rejected", "release", "reserve", "rollback", "seed", "status", "wc"]);
+  ok("C-DO-01 op set is exactly the 26 frozen ops", eqSet(ops, want), [...ops].filter((x) => !want.has(x)).join(",") + " / missing: " + [...want].filter((x) => !ops.has(x)).join(","));
 }
 
 // ---- C-GATE-02: evidenced BIG entries present in the BIG set ----

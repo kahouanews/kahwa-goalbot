@@ -59,12 +59,15 @@ function makeEnv(vars = {}) {
   return { KV_BUDGET: "false", ...vars, STATE, _store: store };
 }
 
-// ---------- (a) Esposito: both spellings render with س, one surname key ----------
+// ---------- (a) Esposito: both spellings render with ز, one surname key ----------
+// 2026-12-08 (Q-071 fix round): PLAYERS_AR now carries the full name with ز
+// too (worker.js:91 'Francesco Pio Esposito':'فرانشيسكو بيو إسبوزيتو'), so
+// both renderings use ز — the س/ز split that defeated dedupe on 23 Nov is gone.
 {
   const ar33 = toArabic("GOAL! 33' — Francesco Pio Esposito scores for Inter. Atalanta 0–2 Inter. Serie A", "test");
   const ar32 = toArabic("GOAL! 32' — Pio Esposito scores for Inter. Atalanta 0–2 Inter. Serie A", "test");
-  check("Esposito 33' caption renders full name with س", ar33 && ar33.includes("فرانشيسكو بيو إسبوسيتو"), String(ar33));
-  check("Esposito 32' caption renders short name with س (not ز)", ar32 && ar32.includes("بيو إسبوسيتو") && !ar32.includes("إسبوزيتو"), String(ar32));
+  check("Esposito 33' caption renders full name with ز", ar33 && ar33.includes("فرانشيسكو بيو إسبوزيتو"), String(ar33));
+  check("Esposito 32' caption renders short name with ز (not س)", ar32 && ar32.includes("بيو إسبوزيتو") && !ar32.includes("إسبوسيتو"), String(ar32));
   const k33 = minScorerKey("goal", ar33), k32 = minScorerKey("goal", ar32);
   check("minScorerKey collides across the س/ز spellings", k33 && k33 === k32, `${k33} vs ${k32}`);
 }
@@ -88,8 +91,8 @@ function makeEnv(vars = {}) {
 {
   const env = makeEnv();
   const cases = [
-    ["Francesco Pio Esposito", "فرانشيسكو بيو إسبوسيتو"],
-    ["Pio Esposito", "بيو إسبوسيتو"],
+    ["Francesco Pio Esposito", "فرانشيسكو بيو إسبوزيتو"],
+    ["Pio Esposito", "بيو إسبوزيتو"],
     ["Djené Dakonam", "دجينيه داكونام"],
     ["Dakonam Ortega Djené", "دجينيه داكونام"],
     ["Juan Cabal", "خوان كابال"],

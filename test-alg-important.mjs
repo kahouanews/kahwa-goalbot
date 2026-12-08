@@ -118,10 +118,12 @@ const g12 = "GOAL! 41' — A. Mahious scores for MC Alger. MC Alger 1–0 Al Ahl
 const ar16 = await toArabic(g12, CAF);
 check("CAF CL MCA–Al Ahly goal posts (unchanged)", ar16 !== null && ar16.startsWith("⚽"), "got: " + (ar16 || "null").slice(0, 60));
 
-// 16. Control: non-Algerian weak-team FT still posts (small-match rule allows FT)
+// 16. Control: non-Algerian weak-team FT is BLOCKED (2026-11-20 radical:
+// the FT exemption is DEAD — worker.js:5920: a 0-big FT obeys the same
+// importance rule as a goal, so Liechtenstein–San Marino returns null).
 const ft5 = "🏁 FULLTIME — Liechtenstein 0–0 San Marino. UEFA Nations League";
 const ar17 = await toArabic(ft5, UEFA);
-check("control non-Algerian weak FT still posts", ar17 !== null && ar17.startsWith("🏁"), "got: " + (ar17 || "null").slice(0, 60));
+check("control non-Algerian weak FT is blocked (FT exemption dead)", ar17 === null, "got: " + (ar17 || "null").slice(0, 60));
 
 console.log(`\n${pass}/${pass + fail} PASS`);
 if (fail) process.exit(1);

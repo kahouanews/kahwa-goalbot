@@ -68,7 +68,10 @@ console.log("== 4. no-collision audit: the new names add no collision ==");
   const groups = new Map();
   for (const n of names) { const k = teamKey(n).k; if (!groups.has(k)) groups.set(k, new Set()); groups.get(k).add(arOf(n)); }
   const collisions = [...groups.entries()].filter(([, g]) => g.size > 1);
-  ok("no-collision audit: exactly the 1 pre-existing collision, nothing new", collisions.length === 1 && collisions[0][0] === "temouchent", JSON.stringify(collisions.map(([k]) => k)));
+  // 2026-12-08 (Q-071 fix round): ZERO collisions — the pre-existing
+  // temouchent collision is gone (4 Dec spelling unification: both
+  // 'CR Temouchent' and 'Temouchent' map to the same Arabic value).
+  ok("no-collision audit: ZERO collisions (temouchent unified 4 Dec)", collisions.length === 0, JSON.stringify(collisions.map(([k]) => k)));
   ok('celtic == celtic fc (intended merge, one Arabic value)', teamKey("Celtic").k === teamKey("Celtic FC").k && groups.get("celtic")?.size === 1 && groups.get("celtic").has("سلتيك"));
 }
 

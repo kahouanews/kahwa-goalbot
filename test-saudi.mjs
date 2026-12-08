@@ -103,14 +103,15 @@ const g11 = "GOAL! 41' — A. Mitrović scores for Al Hilal. Al Hilal 1–0 Al A
 const ar11 = await toArabic(g11, CAF);
 check("CAF CL Al Hilal–Al Ahly posts (unchanged)", ar11 !== null && ar11.startsWith("⚽"), "got: " + (ar11 || "null").slice(0, 60));
 
-// 12. Control: French Ligue 1 still posts; weak non-Saudi FT still posts
+// 12. Control: French Ligue 1 still posts; weak non-Saudi FT is BLOCKED
+// (2026-11-20 radical: the FT exemption is DEAD — worker.js:5920)
 const g12 = "GOAL! 23' — O. Dembélé scores for Paris Saint-Germain. Paris Saint-Germain 1–0 Marseille. Ligue 1";
 const ar12 = await toArabic(g12, L1);
 check("French Ligue 1 PSG–Marseille posts (control)", ar12 !== null && ar12.startsWith("⚽"), "got: " + (ar12 || "null").slice(0, 60));
 
 const ft3 = "🏁 FULLTIME — Liechtenstein 0–0 San Marino. UEFA Nations League";
 const ar13 = await toArabic(ft3, UEFA);
-check("control non-Saudi weak FT still posts", ar13 !== null && ar13.startsWith("🏁"), "got: " + (ar13 || "null").slice(0, 60));
+check("control non-Saudi weak FT is blocked (FT exemption dead)", ar13 === null, "got: " + (ar13 || "null").slice(0, 60));
 
 console.log(`\n${pass}/${pass + fail} PASS`);
 if (fail) process.exit(1);

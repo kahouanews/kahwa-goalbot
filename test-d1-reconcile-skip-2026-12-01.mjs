@@ -145,7 +145,11 @@ const d1env = (db, extra = {}) => ({ DB: db, D1_PRIMARY: "true", ...extra });
     { k: "ev:expired1", v: "1", exp: now - 1000 },                                // expired — cleared silently by design
   ]));
   const n = await d1Reconcile(env);
-  ok("reconcile: returns the list length", n === 5, `n=${n}`);
+  // 2026-12-08 (Q-071 fix round): d1Reconcile returns #replayed — only the 4
+  // entries passing the expiry filter (worker.js:1029 'Returns #replayed',
+  // :1042 replayed++ after the expiry continue, g11-F05). The expired entry
+  // is dropped, not replayed, so the count is 4, not the list length 5.
+  ok("reconcile: returns #replayed (entries passing the expiry filter)", n === 4, `n=${n}`);
   ok("reconcile: healthy claim replayed", db.claims.has("ev:good1"));
   ok("reconcile: no round_posts row from corrupt round entries", db.rounds.size === 0, `rounds=${db.rounds.size}`);
   ok("reconcile: d1:fb list cleared", (await d1FbList(env)).length === 0);
