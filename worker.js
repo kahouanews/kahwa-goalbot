@@ -345,7 +345,7 @@ async function mcCountedFetch(env, url, init, tag, opts) { // 2026-12-01 (must-c
   if (!(await mcBudgetGuard(env, tag, soft))) return { ok: false, reason: "budget_exhausted", used: runCtx(env).subN, limit: SUB_LIM };
   try {
     runCtx(env).subN++;
-    const res = await fmFetch(url, init); // 2026-12-03 (fotmob-401 fix): FotMob legs get a fresh per-request x-mas; ESPN legs pass through untouched
+    const res = await fmFetch(url, init, env); // 2026-12-03 (fotmob-401 fix): FotMob legs get a fresh per-request x-mas; ESPN legs pass through untouched
     return { ok: !!res.ok, status: res.status, res, reason: res.ok ? undefined : "http" };
   } catch (e) { return { ok: false, reason: "fetch_error", error: String(e && e.message || e).slice(0, 80) }; }
 }
@@ -5543,7 +5543,7 @@ const AWARDS_CURSOR_KEY = `awardsCursor:${AWARDS_SEASON}`; // NOTE: deliberately
 const AWARDS_BACKFILL_MAX = 2; // never chase a backlog older than 2 rounds
 async function awardsRound(env) { // -> {round} just-finished league-phase round, or {err}
   try {
-    const r = await fmFetch(FM_UCL_LEAGUE, typeof FMUA !== "undefined" ? FMUA : undefined); // 2026-12-03 (fotmob-401 fix): x-mas
+    const r = await fmFetch(FM_UCL_LEAGUE, typeof FMUA !== "undefined" ? FMUA : undefined, env); // 2026-12-03 (fotmob-401 fix): x-mas
     if (!r.ok) return { err: "awards_leagues_http_" + r.status };
     const j = await r.json();
     const active = +(j && j.fixtures && j.fixtures.fixtureInfo && j.fixtures.fixtureInfo.activeRound && j.fixtures.fixtureInfo.activeRound.roundId || 0);
@@ -9729,7 +9729,7 @@ async function srcFbFetchFotmob(env, ymd, detailsBudget = SRCFB_DETAILS_CAP) { /
     try { const c = await env.STATE.get(key, "json"); if (Array.isArray(c)) return c; } catch {}
     if (runCtx(env).subN >= SUB_LIM) return null;
     runCtx(env).subN++;
-    const r = await fmFetch(SRCFB_FM_URL, { ...EH, signal: AbortSignal.timeout(10000) }); // 2026-12-03 (fotmob-401 fix): x-mas (bare EH headers kept)
+    const r = await fmFetch(SRCFB_FM_URL, { ...EH, signal: AbortSignal.timeout(10000) }, env); // 2026-12-03 (fotmob-401 fix): x-mas (bare EH headers kept)
     if (!r.ok) return null;
     const games = srcFbParseFotmob(await r.json()).filter((g) => g.ko && t2ymdDZ(g.ko) === ymd);
     let details = 0;
@@ -9738,7 +9738,7 @@ async function srcFbFetchFotmob(env, ymd, detailsBudget = SRCFB_DETAILS_CAP) { /
       if (details >= detailsBudget || runCtx(env).subN >= SUB_LIM) break; // 2026-12-06 (FIX 1 PR A): same detailsBudget rule as srcFbFetch365 — the KO pass calls with 0.
       try {
         runCtx(env).subN++; details++;
-        const dr = await fmFetch(SRCFB_FM_DETAILS_URL(String(g.id).replace("fm", "")), { ...EH, signal: AbortSignal.timeout(8000) }); // 2026-12-03 (fotmob-401 fix): x-mas
+        const dr = await fmFetch(SRCFB_FM_DETAILS_URL(String(g.id).replace("fm", "")), { ...EH, signal: AbortSignal.timeout(8000) }, env); // 2026-12-03 (fotmob-401 fix): x-mas
         if (dr.ok) g.scorers = srcFbFotmobScorers(await dr.json(), g);
       } catch {}
     }
@@ -13244,6 +13244,41 @@ const fmXmasConsts = { foo: FM_XMAS_FOO0, buildTime: FM_XMAS_BUILDTIME0, salt: F
 let fmXmasSkewMs = 0; // server-client clock-skew offset (ms), normally 0
 let fmXmasRederiveAt = 0; // last re-derive attempt (epoch ms); at most once per 10 min
 const FM_XMAS_REDERIVE_MIN_MS = 600000;
+// 2026-12-09 (FotMob systemic fix — unified design §§2–7, goalbot leg, phases 1–4).
+// Validated live-constants store in env.STATE (the goalbot binds ONLY STATE;
+// the worker binds only KAHWA_STATE — Opus's swap is refuted live). Baked
+// defaults above stay the permanent fallback floor; the old path (baked +
+// 401-retry + per-isolate re-derive) stays intact as the inner fallback and
+// is never deleted in this change (§6 F6). Logging never blocks signing (§6 F8).
+// DEVIATION from design §5.4 (verified live 9 Dec ~14:47 CET): the _app chunk
+// URL carries NO buildId segment — it is
+// https://static.fotmob.com/_next/static/chunks/pages/_app-<hash>.js. The
+// buildId lives in the homepage __NEXT_DATA__ JSON ("buildId":"..." field),
+// the same source probe.py already uses (BUILDID_RE). fmXmasParseBuildId
+// extracts it from the homepage HTML; the chunk URL is never used for buildId.
+const FM_XMAS_KV_CANDIDATES = "fotmob:xmas:candidates";
+const FM_XMAS_KV_LAST_GOOD = "fotmob:xmas:last_good:goalbot";
+const FM_XMAS_KV_LAST_GOOD_WORKER = "fotmob:xmas:last_good:worker"; // read-only: a suspect the worker points at is never evicted
+const FM_XMAS_KV_MODE = "fotmob:xmas:mode";
+const FM_XMAS_CANDIDATES_MAX = 5;
+const FM_XMAS_CANDIDATES_TTL_S = 604800; // 7 days
+const FM_XMAS_TRUST_MS = 86400000; // 24 h trust window (last_200_at)
+const FM_XMAS_REPROOF_MS = 21600000; // 6 h: last_200_at older -> re-proof on next success
+const FM_XMAS_KV_CACHE_MS = 60000; // KV snapshot TTL in module memory (== KV cacheTtl 60 s)
+const FM_XMAS_WRITE_MIN_MS = 600000; // 1 write per runtime per candidate per 10 min (§3.5)
+const FM_XMAS_REFRESH_MIN_MS = 1800000; // last_200_at write-back only if > 30 min old (§2.3)
+const FM_XMAS_REGRESS_TTL_MS = 1800000; // regress:<buildId> override lives 30 min (§6 F1)
+const FM_XMAS_MAX_API_ATTEMPTS = 3; // signed FotMob API attempts per logical fmFetch call (§4 cap)
+let fmXmasIsolateId = ""; // random 8-char id, once per module load (F-1 §7)
+let fmXmasBuildId = null; // buildId of the constants currently in fmXmasConsts (null = baked)
+let fmXmasMem = null; // module-memory candidate {foo, buildTime, salt, buildId, source} | null
+let fmXmasMemAt = 0;
+let fmXmasKvSnap = null; // last KV snapshot {candidates, lastGood, lastGoodWorker, mode, modeSetAt, error, skipped}
+let fmXmasKvSnapAt = 0;
+let fmXmasWriteAt = {}; // buildId -> last write epoch ms (per-isolate write throttle)
+let fmXmasRefreshAt = 0; // last last_200_at refresh write (per-isolate, 30 min)
+let fmXmasSuccessN = 0; // successes this isolate (F-1 sampling: first always, then 1/20)
+let fmXmasTax = { kvReads: 0, kvWrites: 0, homeFetches: 0, chunkFetches: 0, chunkBytes: 0, apiAttempts: 0, rederives: 0, validations: 0 }; // per-isolate tax counters, carried on every F-1 line
 const FM_MD5_S = [7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21];
 const FM_MD5_K = [ // RFC 1321 table (floor(abs(sin(i+1)) * 2^32)); K[0] = 0xd76aa478, K[63] = 0xeb86d391
   0xd76aa478, 0xe8c7b756, 0x242070db, 0xc1bdceee,
@@ -13294,10 +13329,13 @@ function fmMd5Hex(str) { // pure-JS MD5 (RFC 1321) over the UTF-8 bytes; -> lowe
   const hx = (x) => [x & 0xff, (x >>> 8) & 0xff, (x >>> 16) & 0xff, (x >>> 24) & 0xff].map((b) => b.toString(16).padStart(2, "0")).join("");
   return hx(a0) + hx(b0) + hx(c0) + hx(d0);
 }
-function fmXmasFor(relUrl, nowMs) { // -> the x-mas header value for a RELATIVE url (path+query). code is a JSON number; buildTime a JSON string; keys in order url, code, foo, buildTime (body), body, signature (outer); no spaces.
-  const body = { url: relUrl, code: (nowMs ?? Date.now()) + fmXmasSkewMs, foo: fmXmasConsts.foo, buildTime: fmXmasConsts.buildTime };
-  const sig = fmMd5Hex(JSON.stringify(body) + fmXmasConsts.salt).toUpperCase();
+function fmXmasForSet(set, relUrl, nowMs) { // x-mas header signed with an EXPLICIT constants set (validation / re-proof fetches); fmXmasFor is the module-constants form. Same body/key order as fmXmasFor.
+  const body = { url: relUrl, code: (nowMs ?? Date.now()) + fmXmasSkewMs, foo: set.foo, buildTime: set.buildTime };
+  const sig = fmMd5Hex(JSON.stringify(body) + set.salt).toUpperCase();
   return btoa(Array.from(new TextEncoder().encode(JSON.stringify({ body, signature: sig })), (e) => String.fromCharCode(e)).join(""));
+}
+function fmXmasFor(relUrl, nowMs) { // -> the x-mas header value for a RELATIVE url (path+query). code is a JSON number; buildTime a JSON string; keys in order url, code, foo, buildTime (body), body, signature (outer); no spaces.
+  return fmXmasForSet(fmXmasConsts, relUrl, nowMs);
 }
 function fmXmasRel(url) { // absolute FotMob URL -> relative path+query (the signed form); anything else passes through unchanged
   const u = String(url || "");
@@ -13315,55 +13353,376 @@ function fmXmasHeaders(init, relUrl) { // init.headers (object / array / Headers
   h["x-mas"] = fmXmasFor(relUrl);
   return h;
 }
-async function fmXmasRederive() { // -> true if foo/buildTime/SALT were replaced from the live _app chunk. At most once per 10 min; never throws; returns false when nothing new was found (a retry with identical constants cannot help).
+async function fmXmasRederive(opts = {}) { // -> true if foo/buildTime/SALT were replaced from the live _app chunk. At most once per 10 min; never throws; returns false when nothing new was found (a retry with identical constants cannot help). Now parses via the §5 canonical parser (fmXmasParseChunk) and logs F-1 outcomes; a busted second attempt (same logical 401 operation) bypasses the throttle. The old path stays intact as the inner fallback (§6 F6).
   try {
     const now = Date.now();
-    if (now - fmXmasRederiveAt < FM_XMAS_REDERIVE_MIN_MS) return false;
-    fmXmasRederiveAt = now;
-    const home = await fetch("https://www.fotmob.com/", { headers: { "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36", "accept": "text/html" } });
-    if (!home.ok) return false;
-    const html = await home.text();
-    const mApp = html.match(/https:\/\/static\.fotmob\.com\/[^"' ]*_app-[0-9a-f]+\.js/) || html.match(/_app-([0-9a-f]+)\.js/);
-    if (!mApp) return false;
-    const chunkUrl = mApp[0].startsWith("http") ? mApp[0] : "https://static.fotmob.com/_next/static/chunks/pages/" + mApp[0];
-    const chunkRes = await fetch(chunkUrl);
-    if (!chunkRes.ok) return false;
-    const js = await chunkRes.text();
-    // Regexes derived from the saved bundle research/js/_app-7d8e89d475e2893d.js (module 45535):
-    //   foo:"production:<40hex>",buildTime:"<digits>"},o=u(`${JSON.stringify(n)}<64hex>`);
-    const mFoo = js.match(/foo:"(production:[0-9a-f]{40})"/);
-    const mBt = js.match(/buildTime:"(\d+)"/);
-    const mSalt = js.match(/\$\{JSON\.stringify\(n\)\}([0-9a-f]{64})`/);
-    if (!mFoo || !mBt || !mSalt) return false;
-    if (mFoo[1] === fmXmasConsts.foo && mBt[1] === fmXmasConsts.buildTime && mSalt[1] === fmXmasConsts.salt) return false;
-    fmXmasConsts.foo = mFoo[1]; fmXmasConsts.buildTime = mBt[1]; fmXmasConsts.salt = mSalt[1];
+    if (!opts.busted && !opts.force && now - fmXmasRederiveAt < FM_XMAS_REDERIVE_MIN_MS) return false;
+    if (!opts.busted) fmXmasRederiveAt = now;
+    const r = await fmXmasRederiveCandidate(opts);
+    fmXmasTax.rederives++;
+    if (!r.ok) { fmLog(r.reason === "parse_none" || r.reason === "parse_ambiguous" ? "rederive_parse_fail" : "rederive_fetch_fail", { phase: "rederive", src: opts.busted ? "srcA_busted" : "srcA", outcome: r.reason, buildIdBefore: fmXmasBuildId, buildIdAfter: fmXmasBuildId, homepageAge: r.homepageAge ?? null, chunkBytes: r.chunkBytes ?? null }); return false; }
+    if (r.renamed) fmLog("rederive_ok", { phase: "rederive", src: opts.busted ? "srcA_busted" : "srcA", outcome: "renamed_loose_parse", buildIdBefore: fmXmasBuildId, buildIdAfter: r.candidate.buildId, homepageAge: r.homepageAge ?? null, chunkBytes: r.chunkBytes ?? null, renamed: true, level: "warn" }); // silent-rename warn (§5): the anchored pass failed but the loose pass succeeded — a FotMob variable rename is caught in logs, not silently
+    if (r.candidate.foo === fmXmasConsts.foo && r.candidate.buildTime === fmXmasConsts.buildTime && r.candidate.salt === fmXmasConsts.salt) { fmLog("rederive_ok", { phase: "rederive", src: opts.busted ? "srcA_busted" : "srcA", outcome: "identical_no_retry", buildIdBefore: fmXmasBuildId, buildIdAfter: fmXmasBuildId, homepageAge: r.homepageAge ?? null, chunkBytes: r.chunkBytes ?? null }); return false; }
+    fmXmasConsts.foo = r.candidate.foo; fmXmasConsts.buildTime = r.candidate.buildTime; fmXmasConsts.salt = r.candidate.salt; fmXmasBuildId = r.candidate.buildId;
+    fmXmasMem = { foo: r.candidate.foo, buildTime: r.candidate.buildTime, salt: r.candidate.salt, buildId: r.candidate.buildId, source: "srcA" }; fmXmasMemAt = Date.now();
+    fmLog("rederive_ok", { phase: "rederive", src: opts.busted ? "srcA_busted" : "srcA", outcome: "200", buildIdBefore: fmXmasBuildId, buildIdAfter: r.candidate.buildId, homepageAge: r.homepageAge ?? null, chunkBytes: r.chunkBytes ?? null });
     return true;
   } catch { return false; }
 }
-async function fmFetch(url, init) { // FotMob-aware fetch: adds a fresh per-request x-mas ONLY for https://www.fotmob.com/api/*; any other host passes through to plain fetch untouched (mcCountedFetch also serves ESPN). Transport errors propagate exactly like raw fetch; a 401 response is returned (never thrown) so callers keep their existing !ok handling.
+function fmXmasParseBuildId(html) { // __NEXT_DATA__ "buildId":"..." from the homepage HTML (probe.py BUILDID_RE, same source). The _app chunk URL carries NO buildId (verified live 9 Dec 2026) — never parse it from there. Null when absent.
+  try { const m = String(html || "").match(/"buildId":"([A-Za-z0-9_-]+)"/); return m ? m[1] : null; } catch { return null; }
+}
+function fmXmasShapeOk(foo, buildTime, salt) { // §3.2 shape gate (shared by the parser + the read-side gate). buildTime may arrive as a string (chunk/module) or a JSON number (KV record, design §2.2) — both are normalised here.
+  if (typeof foo !== "string" || !/^production:[0-9a-f]{40}$/.test(foo)) return false;
+  if (typeof salt !== "string" || !/^[0-9a-f]{64}$/.test(salt)) return false;
+  const btStr = String(buildTime ?? "");
+  if (!/^\d{13}$/.test(btStr)) return false;
+  const bt = Number(btStr), now = Date.now();
+  if (!(bt <= now + 7 * 86400000)) return false; // not more than 7 days in the future
+  if (!(bt >= now - 90 * 86400000)) return false; // not more than 90 days in the past
+  return true;
+}
+function fmXmasParseChunk(js, html) { // §5 canonical parser: anchored pass -> loose pass with ranked_tuple/ambiguous. Inputs: _app chunk text + homepage HTML (buildId source — see §5.4 deviation note at the KV constants). Returns {confidence, foo, buildTime, salt, buildId, renamed}. Never logs full constants.
+  const text = String(js || "");
+  const buildId = fmXmasParseBuildId(html);
+  const none = { confidence: "none", foo: null, buildTime: null, salt: null, buildId, renamed: false };
+  const mFoo = text.match(/foo:"(production:[0-9a-f]{40})"/);
+  const mBt = text.match(/buildTime:"(\d+)"/);
+  const mSalt = text.match(/\$\{JSON\.stringify\(n\)\}([0-9a-f]{64})`/);
+  if (mFoo && mBt && mSalt && fmXmasShapeOk(mFoo[1], mBt[1], mSalt[1])) return { confidence: "exact_tuple", foo: mFoo[1], buildTime: mBt[1], salt: mSalt[1], buildId, renamed: false };
+  // Loose pass: bare-64-hex salt candidates + production:<40hex> foo + plausible 13-digit ms-epoch buildTime.
+  const now = Date.now();
+  const foos = [...new Set([...text.matchAll(/production:[0-9a-f]{40}/g)].map((m) => m[0]))];
+  const bts = [...new Set([...text.matchAll(/(\d{13})/g)].map((m) => m[1]).filter((b) => { const n = Number(b); return n <= now + 7 * 86400000 && n >= now - 90 * 86400000; }))];
+  const salts = [...new Set([...text.matchAll(/[0-9a-f]{64}/g)].map((m) => m[0]))];
+  if (!foos.length || !bts.length || !salts.length) return none;
+  if (foos.length * bts.length * salts.length > 512) return { confidence: "ambiguous", foo: null, buildTime: null, salt: null, buildId, renamed: false };
+  // Rank by spread: prefer the tuple whose members appear nearest each other (nearest the foo/buildTime tokens). A strict minimum wins; a tie is ambiguous — never guess a salt from a noisy chunk.
+  let best = null, bestSpread = Infinity, bestCount = 0;
+  for (const foo of foos) for (const bt of bts) for (const salt of salts) {
+    const spread = Math.max(text.indexOf(foo), text.indexOf(bt), text.indexOf(salt)) - Math.min(text.indexOf(foo), text.indexOf(bt), text.indexOf(salt));
+    if (spread < bestSpread) { bestSpread = spread; best = { foo, buildTime: bt, salt }; bestCount = 1; }
+    else if (spread === bestSpread) bestCount++;
+  }
+  if (!best || bestCount !== 1) return { confidence: "ambiguous", foo: null, buildTime: null, salt: null, buildId, renamed: false };
+  if (!fmXmasShapeOk(best.foo, best.buildTime, best.salt)) return none;
+  return { confidence: "ranked_tuple", foo: best.foo, buildTime: best.buildTime, salt: best.salt, buildId, renamed: true };
+}
+function fmXmasIso() { if (!fmXmasIsolateId) { let s = ""; const chars = "0123456789abcdef"; for (let i = 0; i < 8; i++) s += chars[Math.floor(Math.random() * 16)]; fmXmasIsolateId = s; } return fmXmasIsolateId; } // random 8-char module-load isolate id (§7) — the spread of timestamps per id measures churn/tax incidence
+function fmXmasTrunc8(v) { // first 8 hex chars of a constant value (foo after "production:", salt as-is); never the full value
+  try { const s = String(v || "").replace(/^production:/, ""); return /^[0-9a-f]{8}/.test(s) ? s.slice(0, 8) : ""; } catch { return ""; }
+}
+function fmLog(event, f = {}) { // §7 F-1: structured single-line JSON via console.log. NEVER throws; NEVER blocks signing (§6 F8). Constants truncated (first 8 hex) — never full. Extra fields carried on the tax-summary lines: kv_reads/kv_writes.
+  try {
+    const line = { evt: "xmas", isolate: fmXmasIso(), phase: f.phase || "cold", src: f.src || "baked", event, runtime: "goalbot", buildId_before: f.buildIdBefore ?? null, buildId_after: f.buildIdAfter ?? null, validated: !!f.validated, kv_hit: !!f.kvHit, subreq_ext: fmXmasTax.apiAttempts + fmXmasTax.homeFetches + fmXmasTax.chunkFetches + fmXmasTax.validations, subreq_int: fmXmasTax.kvReads + fmXmasTax.kvWrites, latency_ms: f.latencyMs ?? null, outcome: f.outcome ?? null, foo8: fmXmasTrunc8(fmXmasConsts.foo), salt8: fmXmasTrunc8(fmXmasConsts.salt), homepage_age: f.homepageAge ?? null, chunk_bytes: f.chunkBytes ?? fmXmasTax.chunkBytes, ts: new Date().toISOString(), kv_reads: fmXmasTax.kvReads, kv_writes: fmXmasTax.kvWrites };
+    if (f.gate_reason) line.gate_reason = f.gate_reason;
+    if (f.renamed) line.renamed = true;
+    if (f.level) line.level = f.level;
+    console.log(JSON.stringify(line));
+  } catch {}
+}
+function fmXmasKv(env) { // raw KV binding: bypasses wrapState's memo/DO-mirror/budget machinery (same escape as d1RawKv) — xmas keys must read live and write durably, never through a per-invocation memo
+  try { const s = env && env.STATE; if (!s) return null; return (s.raw && typeof s.raw.get === "function") ? s.raw : s; } catch { return null; }
+}
+async function fmXmasKvRead(env) { // -> {candidates, lastGood, lastGoodWorker, mode, modeSetAt, error, skipped}; never throws. Parallel gets — Workers KV has no multi-get, so the design §2.4 "one bulk get" is 4 parallel gets on the internal pool (DIVERGENCE, PR note 2). The worker last_good is read for eviction safety only.
+  const out = { candidates: null, lastGood: null, lastGoodWorker: null, mode: null, modeSetAt: null, error: null, skipped: 0 };
+  const kv = fmXmasKv(env);
+  if (!kv) { out.error = "no_kv"; return out; }
+  try {
+    fmXmasTax.kvReads += 4;
+    const modeP = (async () => {
+      try {
+        if (typeof kv.getWithMetadata === "function") {
+          const r = await kv.getWithMetadata(FM_XMAS_KV_MODE);
+          if (r && typeof r === "object") return { value: r.value ?? null, meta: r.metadata || null };
+          return { value: null, meta: null };
+        }
+      } catch {}
+      return { value: await kv.get(FM_XMAS_KV_MODE), meta: null };
+    })();
+    const [cRaw, lgRaw, lgwRaw, modeRes] = await Promise.all([kv.get(FM_XMAS_KV_CANDIDATES), kv.get(FM_XMAS_KV_LAST_GOOD), kv.get(FM_XMAS_KV_LAST_GOOD_WORKER), modeP]);
+    if (cRaw != null) {
+      try {
+        const parsed = typeof cRaw === "string" ? JSON.parse(cRaw) : cRaw;
+        if (Array.isArray(parsed)) {
+          out.candidates = [];
+          for (const c of parsed) {
+            if (c && typeof c === "object" && c.schema === 1 && fmXmasShapeOk(c.foo, c.buildTime, c.salt) && (c.status === "valid" || c.status === "suspect") && c.validated_at && c.buildId) out.candidates.push(c);
+            else out.skipped++;
+          }
+        } else { out.error = "candidates_malformed"; out.candidates = []; }
+      } catch { out.error = "candidates_malformed"; out.candidates = []; }
+    }
+    const parseLg = (raw) => { if (raw == null) return null; try { const p = typeof raw === "string" ? JSON.parse(raw) : raw; return typeof p === "string" ? p : null; } catch { return typeof raw === "string" && raw.length > 0 && raw.length < 128 ? raw : null; } };
+    out.lastGood = parseLg(lgRaw);
+    out.lastGoodWorker = parseLg(lgwRaw);
+    let mode = modeRes.value;
+    if (typeof mode === "string") { mode = mode.trim(); if (mode.length > 1 && mode.startsWith('"') && mode.endsWith('"')) mode = mode.slice(1, -1); }
+    out.mode = mode || null;
+    const metaAt = modeRes.meta && modeRes.meta.set_at;
+    out.modeSetAt = Number.isFinite(Number(metaAt)) ? Number(metaAt) : null;
+    fmXmasKvSnap = out; fmXmasKvSnapAt = Date.now();
+    return out;
+  } catch { out.error = "kv_read_failed"; return out; }
+}
+function fmXmasSelectCandidate(cands, lastGood) { // §2.4 step 3: this runtime's last-good first (even suspect — still tried for its own runtime), then valid-before-suspect, latest last_200_at, latest validated_at, highest buildTime. (Valid-before-suspect is a small ordering addition to §2.4: a suspect set another runtime rejected is never preferred over a valid set; the last-good rule above still wins for this runtime.)
+  const now = Date.now();
+  const trusted = (c) => !!c && (c.status === "valid" || c.status === "suspect") && fmXmasShapeOk(c.foo, c.buildTime, c.salt) && !!c.validated_at && !!c.last_200_at && (now - Date.parse(c.last_200_at) <= FM_XMAS_TRUST_MS);
+  const list = (Array.isArray(cands) ? cands : []).filter(trusted);
+  if (!list.length) return null;
+  const byRank = (a, b) => ((a.status === "valid" ? 0 : 1) - (b.status === "valid" ? 0 : 1)) || (Date.parse(b.last_200_at || 0) - Date.parse(a.last_200_at || 0)) || (Date.parse(b.validated_at || 0) - Date.parse(a.validated_at || 0)) || (Number(b.buildTime) - Number(a.buildTime));
+  if (lastGood) { const lg = list.find((c) => c.buildId === lastGood); if (lg) return { candidate: lg, source: "kv_last_good" }; }
+  return { candidate: list.slice().sort(byRank)[0], source: "kv_candidate" };
+}
+async function fmLoadConstants(env) { // §2.4 read path: module memory -> KV last-good/candidates -> baked. Never throws; KV missing/error/mode=off -> baked. Returns {set, source, kvHit, needsReproof, candidate, kvError}. Adopting a KV candidate also adopts it into fmXmasConsts (the file's existing module-state pattern — the same one fmXmasRederive uses). Logging is the caller's job (fmFetch logs the per-call decision line once the outcome is known).
+  const baked = { foo: FM_XMAS_FOO0, buildTime: FM_XMAS_BUILDTIME0, salt: FM_XMAS_SALT0, buildId: null };
+  const adopt = (c, source) => { fmXmasConsts.foo = c.foo; fmXmasConsts.buildTime = String(c.buildTime); fmXmasConsts.salt = c.salt; fmXmasBuildId = c.buildId || null; fmXmasMem = { foo: c.foo, buildTime: String(c.buildTime), salt: c.salt, buildId: c.buildId || null, source }; fmXmasMemAt = Date.now(); };
+  const useBaked = (kvError) => { fmXmasConsts.foo = baked.foo; fmXmasConsts.buildTime = baked.buildTime; fmXmasConsts.salt = baked.salt; fmXmasBuildId = null; return { set: { ...baked }, source: "baked", kvHit: false, needsReproof: false, candidate: null, kvError: kvError || null }; };
+  try {
+    // Layer 1: module memory — but only while the KV snapshot is fresh; a stale snapshot forces a KV re-read so a mode=off flip lands within 60 s.
+    if (fmXmasMem) {
+      if (!env || !fmXmasKv(env)) { fmXmasConsts.foo = fmXmasMem.foo; fmXmasConsts.buildTime = fmXmasMem.buildTime; fmXmasConsts.salt = fmXmasMem.salt; fmXmasBuildId = fmXmasMem.buildId; return { set: { foo: fmXmasMem.foo, buildTime: fmXmasMem.buildTime, salt: fmXmasMem.salt, buildId: fmXmasMem.buildId }, source: "memory", kvHit: true, needsReproof: false, candidate: fmXmasMem, kvError: null }; }
+      if (Date.now() - fmXmasKvSnapAt < FM_XMAS_KV_CACHE_MS && fmXmasKvSnap && fmXmasKvSnap.mode !== "off") { fmXmasConsts.foo = fmXmasMem.foo; fmXmasConsts.buildTime = fmXmasMem.buildTime; fmXmasConsts.salt = fmXmasMem.salt; fmXmasBuildId = fmXmasMem.buildId; return { set: { foo: fmXmasMem.foo, buildTime: fmXmasMem.buildTime, salt: fmXmasMem.salt, buildId: fmXmasMem.buildId }, source: "memory", kvHit: true, needsReproof: false, candidate: fmXmasMem, kvError: null }; }
+    }
+    if (fmXmasKvSnap && fmXmasKvSnap.mode === "off" && Date.now() - fmXmasKvSnapAt < FM_XMAS_KV_CACHE_MS) return useBaked(null); // kill switch already known: KV skipped entirely until the snapshot ages out
+    if (!env || !fmXmasKv(env)) return useBaked(null); // no KV binding (tests / missed site): legacy path, silent
+    const snap = await fmXmasKvRead(env);
+    if (snap.error === "kv_read_failed" || snap.error === "no_kv") return useBaked(snap.error); // F3: KV unreachable -> baked, never throw
+    if (snap.mode === "off") { fmXmasMem = null; return useBaked(null); } // kill switch: exactly today's behaviour
+    const sel = fmXmasSelectCandidate(snap.candidates || [], snap.lastGood);
+    if (!sel) return useBaked(snap.error || null); // empty/malformed/stale store -> baked
+    adopt(sel.candidate, sel.source);
+    const needsReproof = (Date.now() - Date.parse(sel.candidate.last_200_at || 0)) > FM_XMAS_REPROOF_MS;
+    return { set: { foo: sel.candidate.foo, buildTime: String(sel.candidate.buildTime), salt: sel.candidate.salt, buildId: sel.candidate.buildId }, source: "kv", kvHit: true, needsReproof, candidate: sel.candidate, kvError: snap.error || null };
+  } catch { return useBaked("load_throw"); }
+}
+function fmXmasRegressOk(mode, modeSetAt, buildId) { // §6 F1: mode value regress:<buildId> admits correct-but-older constants for 30 min (TTL from KV metadata set_at when available; without metadata the override is honoured until the owner removes the key — every use is audit-logged by the caller).
+  try {
+    if (typeof mode !== "string" || !mode.startsWith("regress:")) return false;
+    if (mode.slice("regress:".length) !== buildId) return false;
+    if (modeSetAt) { const setAt = Number(modeSetAt); if (Number.isFinite(setAt) && Date.now() - setAt > FM_XMAS_REGRESS_TTL_MS) return false; }
+    return true;
+  } catch { return false; }
+}
+function fmXmasUrlIsFresh(u) { // the gate's "fresh date": the signed URL's date= is today or tomorrow (UTC)
+  try { const m = String(u || "").match(/date=(\d{8})/); if (!m) return false; const d = m[1]; const now = new Date(); const today = now.toISOString().slice(0, 10).replace(/-/g, ""); const tom = new Date(now.getTime() + 86400000).toISOString().slice(0, 10).replace(/-/g, ""); return d === today || d === tom; } catch { return false; }
+}
+async function fmXmasValidateFetch(candidate) { // §3.3 signed-fetch proof on a FRESH date (tomorrow, dodges the 10 s edge cache). 200 only. Never throws.
+  try {
+    const rel = "/api/data/matches?date=" + ymd(new Date(Date.now() + 86400000));
+    fmXmasTax.validations++;
+    const res = await fetch("https://www.fotmob.com" + rel, { headers: { "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36", "accept": "application/json", "x-mas": fmXmasForSet(candidate, rel) }, signal: AbortSignal.timeout(FM_TIMEOUT_MS) });
+    return !!(res && res.status === 200);
+  } catch { return false; }
+}
+async function fmValidateAndStore(env, candidate, proof = {}) { // §3 validity gate + §2.3 write-back. proof {status, fresh} may carry a signed 200 already earned with these constants (usually the fmFetch retry); otherwise a fresh-date validation fetch runs here. Returns true iff the candidate ends up stored. Never throws (F6: a writer throw falls back to the old path — the fetch already succeeded on these constants in module memory).
+  const t0 = Date.now();
+  try {
+    const kv = fmXmasKv(env);
+    if (!kv) { fmLog("gate_refuse", { phase: "writeback", src: "kv", outcome: "gate_refuse", buildIdAfter: candidate && candidate.buildId ? candidate.buildId : null, latencyMs: Date.now() - t0, gate_reason: "no_kv" }); return false; }
+    if (!candidate || (candidate.confidence !== "exact_tuple" && candidate.confidence !== "ranked_tuple")) { fmLog("gate_refuse", { phase: "writeback", src: "kv", outcome: "gate_refuse", buildIdAfter: candidate && candidate.buildId ? candidate.buildId : null, latencyMs: Date.now() - t0, gate_reason: "parse_confidence" }); return false; }
+    if (!fmXmasShapeOk(candidate.foo, candidate.buildTime, candidate.salt)) { fmLog("gate_refuse", { phase: "writeback", src: "kv", outcome: "gate_refuse", buildIdAfter: candidate.buildId || null, latencyMs: Date.now() - t0, gate_reason: "shape" }); return false; }
+    if (!candidate.buildId || typeof candidate.buildId !== "string") { fmLog("gate_refuse", { phase: "writeback", src: "kv", outcome: "gate_refuse", buildIdAfter: null, latencyMs: Date.now() - t0, gate_reason: "missing_buildId" }); return false; }
+    let proven = proof && proof.status === 200 && proof.fresh === true;
+    if (!proven) {
+      let ok200 = false;
+      try { ok200 = await fmXmasValidateFetch(candidate); } catch { ok200 = false; }
+      if (!ok200) { fmLog("gate_refuse", { phase: "writeback", src: "kv", outcome: "gate_refuse", buildIdAfter: candidate.buildId, latencyMs: Date.now() - t0, gate_reason: "validation_no_200" }); return false; }
+      proven = true;
+    }
+    if (fmXmasKvSnap && fmXmasKvSnap.mode === "off" && Date.now() - fmXmasKvSnapAt < FM_XMAS_KV_CACHE_MS) { fmLog("gate_refuse", { phase: "writeback", src: "kv", outcome: "gate_refuse", buildIdAfter: candidate.buildId, latencyMs: Date.now() - t0, gate_reason: "mode_off" }); return false; } // kill switch already known: no KV read at all
+    const snap = await fmXmasKvRead(env);
+    if (snap.error === "kv_read_failed" || snap.error === "no_kv") { fmLog("gate_refuse", { phase: "writeback", src: "kv", outcome: "gate_refuse", buildIdAfter: candidate.buildId, latencyMs: Date.now() - t0, gate_reason: "kv_read_failed" }); return false; }
+    if (snap.mode === "off") { fmLog("gate_refuse", { phase: "writeback", src: "kv", outcome: "gate_refuse", buildIdAfter: candidate.buildId, latencyMs: Date.now() - t0, gate_reason: "mode_off" }); return false; } // kill switch: no writes while the mechanism is off
+    const list = Array.isArray(snap.candidates) ? snap.candidates.slice() : [];
+    const ix = list.findIndex((c) => c && c.buildId === candidate.buildId);
+    const nowIso = new Date().toISOString();
+    if (ix >= 0 && (Date.now() - Date.parse(list[ix].last_200_at || 0) < FM_XMAS_REFRESH_MIN_MS)) { fmLog("gate_pass", { phase: "writeback", src: "kv", validated: true, outcome: "already_stored", buildIdAfter: candidate.buildId, latencyMs: Date.now() - t0 }); return true; } // already stored + fresh: no write needed
+    // §3.4 advance-only monotonicity (new candidates only — a refresh cannot regress the store). Floor = max(baked, newest stored); regression override admits (F1).
+    if (ix < 0) {
+      const newestBt = list.reduce((m, c) => Math.max(m, Number(c.buildTime) || 0), 0);
+      const floor = Math.max(Number(FM_XMAS_BUILDTIME0), newestBt);
+      const regress = fmXmasRegressOk(snap.mode, snap.modeSetAt, candidate.buildId);
+      if (Number(candidate.buildTime) < floor && !regress) { fmLog("write_conflict_refused", { phase: "writeback", src: "kv", outcome: "gate_refuse", buildIdAfter: candidate.buildId, latencyMs: Date.now() - t0, gate_reason: "monotonicity" }); return false; }
+      if (regress) fmLog("gate_pass", { phase: "writeback", src: "kv", validated: true, outcome: "regress_override", buildIdAfter: candidate.buildId, latencyMs: Date.now() - t0, level: "warn" });
+    }
+    // §3.5 bounded write: 1 per candidate per 10 min unless first-ever valid candidate.
+    const firstEver = list.length === 0;
+    const lastW = fmXmasWriteAt[candidate.buildId] || 0;
+    if (!firstEver && Date.now() - lastW < FM_XMAS_WRITE_MIN_MS) { fmLog("gate_refuse", { phase: "writeback", src: "kv", outcome: "gate_refuse", buildIdAfter: candidate.buildId, latencyMs: Date.now() - t0, gate_reason: "write_throttle" }); return false; }
+    if (ix >= 0) {
+      list[ix] = { ...list[ix], foo: candidate.foo, buildTime: Number(candidate.buildTime), salt: candidate.salt, last_200_at: nowIso }; // refresh touches last_200_at only — status/last_reject_at belong to the runtime that set them and are never cleared by another runtime's 200
+    } else {
+      list.unshift({ schema: 1, foo: candidate.foo, buildTime: Number(candidate.buildTime), salt: candidate.salt, buildId: candidate.buildId, derived_from: candidate.derivedFrom || "homepage_app_chunk", observed_at: nowIso, validated_at: nowIso, validated_by: "goalbot", validation_route: "api-data-matches-date", status: "valid", last_200_at: nowIso, last_reject_at: null, reject_reason: null, parse_confidence: candidate.confidence });
+      list.sort((a, b) => Date.parse(b.validated_at || 0) - Date.parse(a.validated_at || 0));
+      const protect = new Set([snap.lastGood, snap.lastGoodWorker].filter(Boolean));
+      let guard = 0;
+      while (list.length > FM_XMAS_CANDIDATES_MAX && guard++ < 10) {
+        let victim = -1;
+        for (let i = list.length - 1; i >= 0; i--) { if (!(list[i].status === "suspect" && protect.has(list[i].buildId))) { victim = i; break; } }
+        if (victim < 0) break; // all protected: keep over cap rather than evict a pointed-at suspect
+        list.splice(victim, 1);
+      }
+    }
+    try {
+      await kv.put(FM_XMAS_KV_CANDIDATES, JSON.stringify(list), { expirationTtl: FM_XMAS_CANDIDATES_TTL_S });
+      fmXmasTax.kvWrites++;
+    } catch { fmLog("kv_write_failed", { phase: "writeback", src: "kv", outcome: "kv_write_failed", buildIdAfter: candidate.buildId, latencyMs: Date.now() - t0 }); return false; } // F11: keep the candidate in module memory; future isolates may pay the tax
+    fmXmasWriteAt[candidate.buildId] = Date.now();
+    try { await kv.put(FM_XMAS_KV_LAST_GOOD, JSON.stringify(candidate.buildId), { expirationTtl: FM_XMAS_CANDIDATES_TTL_S }); fmXmasTax.kvWrites++; } catch { fmLog("kv_write_failed", { phase: "writeback", src: "kv", outcome: "kv_write_failed", buildIdAfter: candidate.buildId, latencyMs: Date.now() - t0 }); } // best-effort: the candidate is stored; the next read falls back to candidate order
+    fmXmasMem = { foo: candidate.foo, buildTime: String(candidate.buildTime), salt: candidate.salt, buildId: candidate.buildId, source: "kv" }; fmXmasMemAt = Date.now();
+    fmLog("gate_pass", { phase: "writeback", src: "kv", validated: true, outcome: "200", buildIdAfter: candidate.buildId, latencyMs: Date.now() - t0 });
+    return true;
+  } catch { return false; }
+}
+async function fmXmasRefreshLast200(env, candidate) { // re-proof refresh (§2.3): a 200 on a candidate whose last_200_at is > 6 h old refreshes it. Throttled: 1 refresh per runtime per 30 min. Delegates to fmValidateAndStore with the just-earned 200 as proof. Never throws.
+  try {
+    if (!env || !candidate || !candidate.buildId) return false;
+    if (Date.now() - fmXmasRefreshAt < FM_XMAS_REFRESH_MIN_MS) return false;
+    fmXmasRefreshAt = Date.now();
+    const stored = (fmXmasKvSnap && Array.isArray(fmXmasKvSnap.candidates) ? fmXmasKvSnap.candidates.find((c) => c && c.buildId === candidate.buildId) : null) || candidate;
+    return await fmValidateAndStore(env, { foo: stored.foo, buildTime: stored.buildTime, salt: stored.salt, buildId: stored.buildId, confidence: stored.parse_confidence || "exact_tuple", derivedFrom: stored.derived_from || "homepage_app_chunk" }, { status: 200, fresh: true });
+  } catch { return false; }
+}
+async function fmXmasRederiveCandidate(opts = {}) { // the re-derive fetch+parse WITHOUT mutating module constants and WITHOUT the throttle (the caller owns both). -> {ok, candidate, confidence, renamed, homepageAge, chunkBytes} | {ok:false, reason}. Never throws. busted: cache-defeating homepage+chunk fetch (§4 step 4).
+  try {
+    const bust = opts.busted ? ("xmasbust=" + Date.now().toString(36) + Math.floor(Math.random() * 1296).toString(36)) : "";
+    const homeUrl = "https://www.fotmob.com/" + (bust ? "?" + bust : "");
+    fmXmasTax.homeFetches++;
+    const home = await fetch(homeUrl, { headers: { "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36", "accept": "text/html" }, ...(opts.busted ? { cache: "no-store" } : {}) });
+    if (!home.ok) return { ok: false, reason: "home_http_" + home.status };
+    const html = await home.text();
+    let homepageAge = null;
+    try { const a = home.headers && typeof home.headers.get === "function" ? home.headers.get("age") : null; homepageAge = a == null ? null : parseInt(a, 10); if (!Number.isFinite(homepageAge)) homepageAge = null; } catch {}
+    const mApp = html.match(/https:\/\/static\.fotmob\.com\/[^"' ]*_app-[0-9a-f]+\.js/) || html.match(/_app-([0-9a-f]+)\.js/);
+    if (!mApp) return { ok: false, reason: "no_app", homepageAge };
+    let chunkUrl = mApp[0].startsWith("http") ? mApp[0] : "https://static.fotmob.com/_next/static/chunks/pages/" + mApp[0];
+    if (bust) chunkUrl += (chunkUrl.includes("?") ? "&" : "?") + bust;
+    fmXmasTax.chunkFetches++;
+    const chunkRes = await fetch(chunkUrl, opts.busted ? { cache: "no-store" } : undefined);
+    if (!chunkRes.ok) return { ok: false, reason: "chunk_http_" + chunkRes.status, homepageAge };
+    const js = await chunkRes.text();
+    fmXmasTax.chunkBytes += js.length;
+    const parsed = fmXmasParseChunk(js, html);
+    if (parsed.confidence === "none") return { ok: false, reason: "parse_none", homepageAge, chunkBytes: js.length };
+    if (parsed.confidence === "ambiguous") return { ok: false, reason: "parse_ambiguous", homepageAge, chunkBytes: js.length };
+    return { ok: true, candidate: { foo: parsed.foo, buildTime: parsed.buildTime, salt: parsed.salt, buildId: parsed.buildId }, confidence: parsed.confidence, renamed: parsed.renamed, homepageAge, chunkBytes: js.length };
+  } catch { return { ok: false, reason: "throw" }; }
+}
+function fm401Reason(res) { try { return (res && res.headers && typeof res.headers.get === "function" ? res.headers.get("x-mas-rejected") : "") || ""; } catch { return ""; } }
+
+async function fmFetch(url, init, env) { // FotMob-aware fetch: adds a fresh per-request x-mas ONLY for https://www.fotmob.com/api/*; any other host passes through to plain fetch untouched (mcCountedFetch also serves ESPN). Transport errors propagate exactly like raw fetch; a 401 response is returned (never thrown) so callers keep their existing !ok handling. env (optional): with env, constants resolve via fmLoadConstants (memory -> KV -> baked) and 401s run the §4 ladder with fmValidateAndStore write-back; without env the legacy path runs exactly as before (baked + 401-retry + per-isolate re-derive).
   const u = String(url || "");
   const sig = (init && init.signal) || AbortSignal.timeout(FM_TIMEOUT_MS); // 2026-12-03 (Wave 6 G1-F5): a hung FotMob/ESPN fetch stalls the whole tick — 10 s, fresh per call; an explicit caller signal is preserved
   if (u.indexOf("https://www.fotmob.com/api/") !== 0) return await fetch(url, { ...(init || {}), signal: sig });
   const rel = fmXmasRel(u);
-  const attempt = () => fetch(u, { ...(init || {}), headers: fmXmasHeaders(init, rel), signal: (init && init.signal) || AbortSignal.timeout(FM_TIMEOUT_MS) }); // fresh signal per attempt: a retried attempt must not inherit an already-aborted signal
+  const t0 = Date.now();
+  const buildIdBefore = fmXmasBuildId;
+  let resolved = null, src = "baked", kvHit = false;
+  try { if (env) resolved = await fmLoadConstants(env); } catch { resolved = null; }
+  if (resolved) { src = resolved.source; kvHit = !!resolved.kvHit; }
+  let apiN = 0;
+  const attempt = async () => { apiN++; fmXmasTax.apiAttempts++; return fetch(u, { ...(init || {}), headers: fmXmasHeaders(init, rel), signal: (init && init.signal) || AbortSignal.timeout(FM_TIMEOUT_MS) }); }; // fresh signal per attempt: a retried attempt must not inherit an already-aborted signal
+  const finish = async (res, ladderRan) => { // the single per-call F-1 decision line: success selections sampled 1/20 after the first per isolate; rejections/degradations always
+    const st = res ? res.status : 0;
+    if (st === 200 && env) { // re-proof / write-back refresh (§2.3, piggyback — DIVERGENCE, PR note 3: the successful call itself is the proof, so no extra cheap signed fetch is spent). Only when the serving candidate's last_200_at is > 30 min old — otherwise no KV traffic at all.
+      try {
+        const cur = (fmXmasKvSnap && Array.isArray(fmXmasKvSnap.candidates) ? fmXmasKvSnap.candidates.find((c) => c && c.buildId === fmXmasBuildId) : null) || (resolved && resolved.candidate) || null;
+        if (cur && cur.last_200_at && (Date.now() - Date.parse(cur.last_200_at) >= FM_XMAS_REFRESH_MIN_MS)) await fmXmasRefreshLast200(env, cur);
+      } catch {}
+    }
+    if (st === 200) {
+      fmXmasSuccessN++;
+      if (fmXmasSuccessN === 1 || fmXmasSuccessN % 20 === 0) fmLog(src === "baked" ? "resolve_store_miss" : "resolve_store_hit", { phase: "cold", src, kvHit, outcome: "200", buildIdBefore, buildIdAfter: fmXmasBuildId, latencyMs: Date.now() - t0 });
+    } else if (st === 401) {
+      fmLog(ladderRan ? "sign_401_after_rederive" : "sign_401", { phase: "cold", src, kvHit, outcome: "401", buildIdBefore, buildIdAfter: fmXmasBuildId, latencyMs: Date.now() - t0 });
+    } else {
+      fmLog(src === "baked" ? "resolve_store_miss" : "resolve_store_hit", { phase: "cold", src, kvHit, outcome: String(st), buildIdBefore, buildIdAfter: fmXmasBuildId, latencyMs: Date.now() - t0 });
+    }
+    return res;
+  };
   let res = await attempt();
   if (res && res.status === 401) {
-    let reason = "";
-    try { reason = (res.headers && typeof res.headers.get === "function" ? res.headers.get("x-mas-rejected") : "") || ""; } catch { reason = ""; }
+    const reason = fm401Reason(res);
     if (reason === "code-expired") {
       try {
         const d = res.headers && typeof res.headers.get === "function" ? Date.parse(res.headers.get("date") || "") : NaN;
         const skew = Number.isFinite(d) ? d - Date.now() : NaN;
         if (Number.isFinite(skew) && Math.abs(skew - fmXmasSkewMs) > 3600000) fmXmasSkewMs = skew;
       } catch {}
-      res = await attempt();
+      if (apiN < FM_XMAS_MAX_API_ATTEMPTS) res = await attempt();
+      return finish(res, false);
     } else if (reason === "build-too-old" || reason === "bad-signature") {
-      if (await fmXmasRederive()) res = await attempt();
+      fmLog("sign_401", { phase: "rederive", src, kvHit, outcome: "401", buildIdBefore, buildIdAfter: fmXmasBuildId, latencyMs: Date.now() - t0 });
+      res = await fmFetchLadder(u, init, env, res, attempt, () => apiN);
+      return finish(res, true);
     }
   }
+  return finish(res, false);
+}
+async function fmFetchLadder(u, init, env, res, attempt, apiN) { // §4 re-derive ladder on 401 build-too-old/bad-signature. attempt() counts signed API attempts against FM_XMAS_MAX_API_ATTEMPTS (initial attempt included). NO source B (refuted live); NO retry on identical constants (locked in by test); throttle 1/10 min per isolate per rejected buildId (the existing value). Returns the final response; transport errors propagate like raw fetch.
+  const isStale401 = (r) => r && r.status === 401 && (fm401Reason(r) === "build-too-old" || fm401Reason(r) === "bad-signature");
+  const triedBt = new Set([fmXmasConsts.buildTime]);
+  const bakedTried = (fmXmasConsts.foo === FM_XMAS_FOO0 && fmXmasConsts.buildTime === FM_XMAS_BUILDTIME0 && fmXmasConsts.salt === FM_XMAS_SALT0);
+  // Step 1: one alternate validated candidate from the snapshot already in memory (no extra KV read). Skipped when the kill switch is off — mode=off means the KV store is not consulted at all.
+  const snap = fmXmasKvSnap;
+  if (env && snap && snap.mode !== "off" && Array.isArray(snap.candidates)) {
+    const alt = snap.candidates.find((c) => c && c.buildId && c.buildId !== fmXmasBuildId && (c.status === "valid" || c.status === "suspect") && fmXmasShapeOk(c.foo, c.buildTime, c.salt) && !triedBt.has(String(c.buildTime)));
+    if (alt && apiN() < FM_XMAS_MAX_API_ATTEMPTS) {
+      triedBt.add(String(alt.buildTime));
+      fmXmasConsts.foo = alt.foo; fmXmasConsts.buildTime = String(alt.buildTime); fmXmasConsts.salt = alt.salt; fmXmasBuildId = alt.buildId;
+      fmXmasMem = { foo: alt.foo, buildTime: String(alt.buildTime), salt: alt.salt, buildId: alt.buildId, source: "kv" }; fmXmasMemAt = Date.now();
+      res = await attempt();
+      if (!isStale401(res)) return res;
+    }
+  }
+  // Steps 2–4: re-derive (normal, then one cache-busted attempt if the first failed or was cache-stale).
+  for (let round = 0; round < 2; round++) {
+    const busted = round === 1;
+    if (!busted) {
+      const now = Date.now();
+      if (now - fmXmasRederiveAt < FM_XMAS_REDERIVE_MIN_MS) { fmLog("rederive_rejected", { phase: "rederive", src: "srcA", outcome: "throttled", buildIdBefore: fmXmasBuildId, buildIdAfter: fmXmasBuildId }); break; }
+      fmXmasRederiveAt = now;
+    }
+    const r = await fmXmasRederiveCandidate({ busted });
+    fmXmasTax.rederives++;
+    if (!r.ok) {
+      fmLog(r.reason === "parse_none" || r.reason === "parse_ambiguous" ? "rederive_parse_fail" : "rederive_fetch_fail", { phase: "rederive", src: busted ? "srcA_busted" : "srcA", outcome: r.reason, buildIdBefore: fmXmasBuildId, buildIdAfter: fmXmasBuildId, homepageAge: r.homepageAge ?? null, chunkBytes: r.chunkBytes ?? null });
+      if (!busted) continue; // step 4: one cache-busted attempt after a failed first re-derive
+      break;
+    }
+    if (r.renamed) fmLog("rederive_ok", { phase: "rederive", src: busted ? "srcA_busted" : "srcA", outcome: "renamed_loose_parse", buildIdBefore: fmXmasBuildId, buildIdAfter: r.candidate.buildId, homepageAge: r.homepageAge ?? null, chunkBytes: r.chunkBytes ?? null, renamed: true, level: "warn" });
+    const cand = r.candidate;
+    if (triedBt.has(cand.buildTime) && cand.foo === fmXmasConsts.foo && cand.salt === fmXmasConsts.salt) {
+      // Step 3: identical to the just-rejected set — stop, unless the homepage is stale enough that the re-derive may be cache-stale (Age > 1800 s, half the s-maxage).
+      fmLog("rederive_rejected", { phase: "rederive", src: busted ? "srcA_busted" : "srcA", outcome: "identical", buildIdBefore: fmXmasBuildId, buildIdAfter: fmXmasBuildId, homepageAge: r.homepageAge ?? null, chunkBytes: r.chunkBytes ?? null });
+      if (!busted && r.homepageAge != null && r.homepageAge > 1800) continue;
+      break;
+    }
+    fmXmasConsts.foo = cand.foo; fmXmasConsts.buildTime = cand.buildTime; fmXmasConsts.salt = cand.salt; fmXmasBuildId = cand.buildId;
+    fmXmasMem = { foo: cand.foo, buildTime: cand.buildTime, salt: cand.salt, buildId: cand.buildId, source: "srcA" }; fmXmasMemAt = Date.now();
+    fmLog("rederive_ok", { phase: "rederive", src: busted ? "srcA_busted" : "srcA", outcome: "200", buildIdBefore: fmXmasBuildId, buildIdAfter: cand.buildId, homepageAge: r.homepageAge ?? null, chunkBytes: r.chunkBytes ?? null });
+    if (apiN() >= FM_XMAS_MAX_API_ATTEMPTS) break; // budget spent: the re-derived set stays in module memory for the next call; this call degrades
+    res = await attempt();
+    if (!isStale401(res)) {
+      if (res && res.status === 200 && env) { try { await fmValidateAndStore(env, { foo: cand.foo, buildTime: cand.buildTime, salt: cand.salt, buildId: cand.buildId, confidence: r.confidence, derivedFrom: "homepage_app_chunk" }, { status: 200, fresh: fmXmasUrlIsFresh(u) }); } catch {} } // retry-200 is the §3.3 proof when the URL date is fresh; otherwise fmValidateAndStore runs its own fresh-date validation fetch
+      else if (res && res.status === 401) fmLog("rederive_rejected", { phase: "rederive", src: busted ? "srcA_busted" : "srcA", outcome: "401_after_rederive", buildIdBefore: fmXmasBuildId, buildIdAfter: cand.buildId });
+      return res;
+    }
+    fmLog("rederive_rejected", { phase: "rederive", src: busted ? "srcA_busted" : "srcA", outcome: "401_after_rederive", buildIdBefore: fmXmasBuildId, buildIdAfter: cand.buildId });
+    triedBt.add(cand.buildTime);
+    if (!busted) continue;
+  }
+  // Step 5: baked defaults if untried in this call.
+  if (!bakedTried && apiN() < FM_XMAS_MAX_API_ATTEMPTS) {
+    fmXmasConsts.foo = FM_XMAS_FOO0; fmXmasConsts.buildTime = FM_XMAS_BUILDTIME0; fmXmasConsts.salt = FM_XMAS_SALT0; fmXmasBuildId = null;
+    res = await attempt();
+    if (!isStale401(res)) return res;
+  }
+  // Step 6: degrade — return the 401; callers fall back to ESPN arbitration / missing data (never wrong data). The finish() line logs sign_401_after_rederive.
   return res;
 }
-function fmXmasResetForTest() { fmXmasSkewMs = 0; fmXmasRederiveAt = 0; fmXmasConsts.foo = FM_XMAS_FOO0; fmXmasConsts.buildTime = FM_XMAS_BUILDTIME0; fmXmasConsts.salt = FM_XMAS_SALT0; } // test hook: restores the shipped constants + zero skew + re-derive eligibility
+function fmXmasResetForTest() { fmXmasSkewMs = 0; fmXmasRederiveAt = 0; fmXmasConsts.foo = FM_XMAS_FOO0; fmXmasConsts.buildTime = FM_XMAS_BUILDTIME0; fmXmasConsts.salt = FM_XMAS_SALT0; fmXmasBuildId = null; fmXmasMem = null; fmXmasMemAt = 0; fmXmasKvSnap = null; fmXmasKvSnapAt = 0; fmXmasWriteAt = {}; fmXmasRefreshAt = 0; fmXmasSuccessN = 0; fmXmasTax = { kvReads: 0, kvWrites: 0, homeFetches: 0, chunkFetches: 0, chunkBytes: 0, apiAttempts: 0, rederives: 0, validations: 0 }; } // test hook: restores the shipped constants + zero skew + re-derive eligibility + clears the KV-store state (memory candidate, KV snapshot, write throttles, F-1 counters)
 const FMUA = { headers: { "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36", "accept": "application/json" } };
 const ymdShift = (y, n) => ymd(new Date(Date.UTC(+y.slice(0, 4), +y.slice(4, 6) - 1, +y.slice(6, 8)) + n * 86400000));
 async function fotmobReferee(env, home, away, dateYmd) { // -> {name, country, cc} | null; FotMob (free, no key); cached per match in KV 48h; fail-closed null
@@ -13374,11 +13733,11 @@ async function fotmobReferee(env, home, away, dateYmd) { // -> {name, country, c
   let ref = null;
   try {
     for (const d of [dateYmd, ymdShift(dateYmd, 1), ymdShift(dateYmd, -1)]) {
-      const j = await (await fmFetch(`https://www.fotmob.com/api/data/matches?date=${d}`, FMUA)).json(); // 2026-12-03 (fotmob-401 fix): x-mas
+      const j = await (await fmFetch(`https://www.fotmob.com/api/data/matches?date=${d}`, FMUA, env)).json(); // 2026-12-03 (fotmob-401 fix): x-mas
       let mid = null;
       for (const lg of (j?.leagues || [])) { for (const m of (lg.matches || [])) { const mh = teamKey(m.home?.name || "").k, ma = teamKey(m.away?.name || "").k; if ((mh === hk && ma === ak) || (mh === ak && ma === hk)) { mid = m.id; break; } } if (mid) break; } // either orientation (a source may list home/away swapped)
       if (!mid) continue;
-      const det = await (await fmFetch(`https://www.fotmob.com/api/data/matchDetails?matchId=${mid}`, FMUA)).json(); // 2026-12-03 (fotmob-401 fix): x-mas
+      const det = await (await fmFetch(`https://www.fotmob.com/api/data/matchDetails?matchId=${mid}`, FMUA, env)).json(); // 2026-12-03 (fotmob-401 fix): x-mas
       const r = det?.content?.matchFacts?.infoBox?.Referee;
       if (r?.text) ref = { name: r.text, country: r.country || "", cc: r.countryCode || "" };
       break;
@@ -13759,7 +14118,7 @@ async function fmArgLeague(env) { // FotMob leagues payload (id 112, season 2026
   try {
     env = env || {};
     if (!env.__fmArgLeague) {
-      env.__fmArgLeague = (async () => { try { const r = await fmFetch("https://www.fotmob.com/api/data/leagues?id=112&season=2026", FMUA); /* 2026-12-03 (fotmob-401 fix): x-mas */ if (!r.ok) return null; return await r.json(); } catch { return null; } })();
+      env.__fmArgLeague = (async () => { try { const r = await fmFetch("https://www.fotmob.com/api/data/leagues?id=112&season=2026", FMUA, env); /* 2026-12-03 (fotmob-401 fix): x-mas */ if (!r.ok) return null; return await r.json(); } catch { return null; } })();
     }
     return await env.__fmArgLeague;
   } catch { return null; }
@@ -14104,7 +14463,7 @@ function fmMatchLeagues(j, lg) { // FotMob leagues of one day bundle that belong
 }
 async function fmDayBundle(env, ymd) { // FotMob day bundle — 2026-11-17: NO CROSS-TICK CACHE. The 900s DO cache served a pre-match bundle (all finished:false) 12h after the games ended, which starved t2Day of done matches and blocked every standings post. The per-invocation memo lives in fmBundleCached (env.__fmBundle, dies with the tick) — callers MUST use fmBundleCached, never fmDayBundle directly, or the same 2 day-bundles are fetched ~8x per tick (2026-11-25 subrequest-budget fix). Always fetch fresh across ticks; FotMob is fast and this is only a few calls per tick.
   let j = null;
-  try { runCtx(env).subN++; const r = await fmFetch(`https://www.fotmob.com/api/data/matches?date=${ymd}`, FMUA); if (r.ok) j = await r.json(); } catch {} // 2026-12-03 (fotmob-401 fix): x-mas (fmFetch) // 2026-11-28 (tick_overlap PR2): one live FotMob bundle fetch — counted (memoised per tick by fmBundleCached, so at most 2 day-bundles per tick; fotmobDay/fmStartedSet share the same memo, and fotmobDay itself does no fetch)
+  try { runCtx(env).subN++; const r = await fmFetch(`https://www.fotmob.com/api/data/matches?date=${ymd}`, FMUA, env); if (r.ok) j = await r.json(); } catch {} // 2026-12-03 (fotmob-401 fix): x-mas (fmFetch) // 2026-11-28 (tick_overlap PR2): one live FotMob bundle fetch — counted (memoised per tick by fmBundleCached, so at most 2 day-bundles per tick; fotmobDay/fmStartedSet share the same memo, and fotmobDay itself does no fetch)
   return j;
 }
 async function fmStartedSet(env, days) { // -> Set of "homeKey|awayKey" (both orientations) for matches FotMob says are started and not finished. 2026-11-17 v86 (Niger-Morocco KO 6 min late): ESPN's status flip lags ~3-5 min behind the whistle, so kickoffTick's rescue only fires late; FotMob's day bundle carries status.started which flips with the live clock (~1 min). Used as a SECOND KO detector in kickoffTick — an ESPN-"pre" match whose FotMob twin is started counts as "in". Fail-closed: an empty/stale bundle changes nothing (ESPN still detects it, just later).
@@ -14439,7 +14798,7 @@ async function fmCupLeg(env, lg, stage, mid, cache) { // single-leg tie? true = 
   const k = lg + "|" + stage; if (cache.has(k)) return cache.get(k);
   let v = null; try { v = await env.STATE.get("fmleg:" + k); } catch {}
   if (v === "1" || v === "2") { cache.set(k, v === "1"); return v === "1"; }
-  try { const r = await fmFetch(`https://www.fotmob.com/api/data/matchDetails?matchId=${mid}`, FMUA); // 2026-12-03 (fotmob-401 fix): x-mas
+  try { const r = await fmFetch(`https://www.fotmob.com/api/data/matchDetails?matchId=${mid}`, FMUA, env); // 2026-12-03 (fotmob-401 fix): x-mas
     if (r.ok) { const d = await r.json(); const ib = d?.content?.matchFacts?.infoBox;
       if (ib && "legInfo" in ib) { const li = ib.legInfo; v = li == null || li.bestOf === 1 ? "1" : typeof li.bestOfNum === "number" ? "2" : null; } }
   } catch {}
@@ -16848,7 +17207,7 @@ async function fpReport(env) {
 
 export const setReach = (v) => { REACH_ON = !!v; };
 export const setAfViaRelay = (v) => { AF_VIA_RELAY = !!v; }; // test hook for the AF relay flip (2026-11-21) — live flip is the AF_VIA_RELAY const (flipped true 2026-11-23)
-export { tgNorm, tgChoose, tgRetag, tgSplit, tgIndex, tagsValidate, tagsSelftest, tagsLoad, tagsRoute, tagsState, tagsReset, tagsSet, TAGS_SEED, TG_LATIN_ALLOW, kvbReset, DIAG_DROPPED, luHoldLedger, luTally, kvbAllow, KVB_CRIT, KVB_HARD, KVB_SOFT, subReset, subCount, subBudgetOk, SUB_NONCRITICAL_STOP, runCtx, runReset, SUB_LIM, MC_BUDGET_RESERVE, mcBudgetLeft, mcBudgetGuard, mcCountedFetch, espnRescueGoals, espnRescueEvent, espnGoalFtRescue, hasBait, reachClean, kvFlush, kvFlushInner, guardFlush, guardLog, foRecord, foEvaluate, kvCacheClear, KV_LIMITS, KV_GW_RESERVE, CAF_LG, CAF_LG_NAMES, CAF_LOGO_KEYS, CAF_OFFICIAL, cafEmbL, cafMarkL, cafLayerId, cxLogoL, xl, xurlBig, csz, CARD_AR_F, CARD_COMP_F, isTopTeam, isTopMatch, isPopTeam, topLine, popular, leagueAr, capUndo, capDayKey, fpPlan, fpMegaFrom, fpFlush, fpNote, fpDaily, fpReport, fpQuiet, fpAlign, fpIsNU, FP, TOP_RE, send2, send2Ok, publishAlbum, albDrain, albQueue, ALB_MAX_TRIES, ALB_RETRY_MS, holdUntil, capAllowed, dayCap, threeClockOk, luKey, goalEvKey, goalEvKeyOld, claimGoalScoreKey, koPostedKey, koClaimKey, koClaimTake, koClaimRelease, koClaimMarkPosted, koSealedFor, koSealSource, hasInMatchPost, tickCommitOk, teamCanon, pruneClaimMem, t2Publish, markT2HistSnap, safeKvJson, t2Claim, t2SealOk, pubOff, t2RoundAlbum, scorersCapture, dzHM, asList, crestFor, crestWarm, crestMatch, crestList, crestInitials, crestFotmob, fmBadgeId, FM_BADGE_SEED, FM_BADGE_ALIAS, cardCrests, nmReview, crestLayers, NAT_ISO, sha16, canonJson, claimOnce, claimMany, unclaim, unclaimIf, unclaimAll, tickLockInfo, tickOutage, tickLockRead, TICK_LOCK_TTL_MS, renewLease, renewLeaseOrThrow, LEASE_LOST, TICK_LEASE_TTL, evKey, evClaimTtl, evGoalMinKey, evMinKey, minScorerKey, claimMinKeys, zernioFind, ytRun, ytParseTeams, fixturesRun, scorersRun, onThisDayRun, spHandle, spDecide, spFresh, postStory, storyDrain, ftStar, playerPk, ppLayers, portraitFor, getLastSc, SP, spDO, isBanned, uaeOk, uaeLive, uaeFor, wrapState, kcHandle, kvUsage, KV_ONLY, _setBanUae, run, bufferPost, bufferPost0, zernioPost, woopPost, shapelessPost, hermosoPost, classifyFbErr, pubHealth, cxSetBudget, cxFmCrest, cupsTick, cxCupJob, cxActive, cxGroupTick, cxRoundTick, cxFinalTick, cxFinalPost, cxRoundTies, cxMatchCard, cxMatchLayers, cxStandings, cxCards, cxGroupLayers, cxChain, cxNames, cxWikiBoxes, cxClinched, cxCrestPrep, cxPrep, cxPublish, cxComps, CX_SAUDI, CX_AFRICA, CX_GROUPS, CX_ROUNDS, CX_FINALS, CUPS_WIN, bracketRun, cupDay, cupRun, cupNote, cupSide, roundAr, table2Tick, standingsRun, stRoundGate, stTableSig, stPlayoffStage, stPlayoffKey, stPlayoffParseLeague, stPlayoffData, stZoneKey, t2Form, t2Standings, t2Layers, t2Render, t2Caption, t2EspnDone, t2RoundOver, t2TickSummary, t2Stale, t2StaleUnresolved, T2_COMPS, TEAMS, TEAMS_EXTRA, NM_DROP, teamKey, playerKey, toArabic, HT_RESUME_LINE, resolve, resolveCheap, EMERALD_ON, emeraldCardUrl, VAR_CARD, varCardUrl, emeraldStatsCardUrl, emeraldFixtureCard, emeraldLineupLayers, emeraldLineupsUrl, emeraldEndroundCard, endroundZonesFromNotes, endroundPayload, endroundPayloadFromT2, endroundArNames, endroundForm, endroundCrest, t2LeagueGames, ENDROUND_RENDER_URL, ENDROUND_ZONES, ENDROUND_BASE, classifyRenderOutcome, prewarmRenderTable, ENDROUND_COOLDOWN_MEMO, ENDROUND_RETRY_DELAY_MS, endroundCooldownResetForTest, cardImageFor, xurlSplit, cardUrl, firstGoodImage, scorersBlock, goalInfo, espnScorersFallback, espnFinalCheck, espnLiveCheck, fotmobScorersByTeams, verifyFeedGoal, verifyEspnGoal, espnPressMinute, espnPressMinuteX, feedGoalMark, verifyGoalDecide, goalScorerRewrite, verifyFtDecide, verifyFeedFt, verifyHtDecide, verifyFeedHt, htGoalGate, countHeldGoalKeys, htGoalGateMc, verifyRedDecide, verifyPenDecide, verifyVarDecide, verifyFeedRed, verifyFeedPen, verifyFeedVar, redInfo, penInfo, varInfo, fmPlayerMatch, verifyFeedKo, verifyKoDecide, koDropKey, koDropMark, koDroppedFor, fixtureTruthDecide, fixtureTruth, liveTruthFor, koVerdict, mappingHealth, mappingHealthTick, COVERED_LG_PROBES, postFixtureRecord, phantomAudit, verifyAfGoal, afGoalDecide, afFindFixture, afLeagueForFm, afTeamMatch, afFetch, afFixtures, feedLeagueKey, fmFindMatch, fmClock, goalMin, fmMinStr, fmEventTime, parseScore, fmScorersFrom, fmShootout, tr, pl, teamLookup, playerLookup, guardText, guardImageUrl, translitName, phonOK, resolveNames, goodAr, NON_ARABIC_LETTERS, PLAYERS_AR, isBadScorer, tagify, bigTeam, coachOf, badCoachName, groupedLines, POSRANK, POSGRP_AR, ESPN_POS, koDtLine, espnStatsFor, fmStatsFrom, verifyFtStats, statsCardUrl, statsScorerLayout, fifaRankingFetch, fifaRankingFetchFifa, fifaRankingFetchWiki, fifaIsoDate, fotmobReferee, refereeLine, fmStartedSet, FM_LG, fmMatchLeagues, fmLgKey, fmLiveRecs, fmFinishedRecs, fmDetails, fmDayBundle, fmBundleFetchedAt, fmKoEvent, FM_FT_ONLY, fmMd5Hex, fmXmasFor, fmFetch, fmXmasConsts, fmXmasResetForTest, fmBundleFinished, rankingCardUrl, rankingCaption, rankingTick, rankingSeed, uefaPotwParse, uefaPotwFetch, fmTotwSlot, fmTotwPick, fmTotwFromDetails, awardsRound, AWARDS_CURSOR_KEY, AWARDS_BACKFILL_MAX, potwCaption, totwCaption, potwCardUrl, totwCardUrl, awardsTick, AWARDS_AR, fifaRowAr, fifaDateStr, kickoffTick, coldBurstPlan, SRC_FLOOR, BOARDS_CAP, koDecide, koGatePass, koArgPlayoff, PLAYOFF_KO_MAX_AGE_MS, KO_TRUTH_RESCUE_MS, koHeldKey, logTickSkips, lineupKoWatch, gateDropReason, koCaption, koFetchDay, t2Day, espnEvents, espnIdFor, fotmobDay, fotmobEvents, koKey, koSharedKey, koFmKey, koPublish, fmFindByTeams, fmUnavailableHit, fmIsStaleLive, FM_STALE_LIVE_MS, fmLineupsFrom, fmLineupType, fmLineupTypeEx, xiIndex, sameXi, xiDelta, fmLineupsByTeams, fmUnavailableNames, lineupRun, lineupSkipOf, mustCoverTick, mcPublish, mcGoalKey, mcRedKey, isRedCard, isSecondYellow, postedGoalMinutes, applyPostedMinutes, goalMinRecheck, postedGoalKey, mcRetractCheck, mcGoalIdxAppend, mcGoalKeyParts, mcGoalScore, mcWrite, mcGet, mcDay, truthBlockKeyFm, truthBlockKeyPair, truthBlockWrite, isBlocked, trustGet, trustDec, trustBump, trustReset, TRUTH_BLOCK_TTL, TRUTH_TRUST_START, TRUTH_DROP_STATES, TRUTH_HOLD_STATES, concacafImportantNow, isSauDomestic, sauImportantMatch, isBraDomestic, braImportantMatch, isArgDomestic, argImportantMatch, isEgyDomestic, egyImportantMatch, isNewLeagueCup, isCupFinal, cupFinalRound, isEgyBig, isBraBig, isArgBig, isArgPlayoffRound, isAlgBig7, isSauBig, LG_EN, ESPN_LG, ESPN_FALLBACK_LG, ESPN_SLUG, espnSlug, makeAccept, extractFbPostId, bumpOkDay, refundMonthly, kcIncr, foPost, manualFtTick, manualRound, AMPUTEE_WC, NBA_AR, NBA_CARD_SUMMARY, NBA_CARD_MATCH, nbaFetchDay, nbaPhase, nbaSummaryTick, nbaGameTick, nbaCardUrl, nbaParseEvent, nbaSummaryCaption, nbaGameCaption, nbaSeriesLine, NBA_TEAMS, nbaResolveTri, nbaCanonicalId, nbaSameGame, nbaEtDate, nbaPreDispatchFailure, NBA_ID_LEGACY_UNTIL, NBA_SERIES_PHASES, nbaSeriesRecord, nbaPost, nbaClaimLeg, nbaSeriesId, cleanTeamAr, gemName, cleanAr, wdLabels, lev, LR, feedJob, feedSplitTick, feedSplitStart, feedSplitFinish, feedSelfUrl, feedCallSelf, feedCallVia, feedHasTransport, feedWatchdogStale, feedAuthOk, FEED_SPLIT_STALE_MS, FEED_SPLIT_TIMEOUT_MS, d1On, d1ClaimOne, d1ClaimMany, d1MarkGoal, d1MarkClaim, d1Unclaim, d1BlockDelete, d1BlockHas, d1ClaimGet, d1ClaimGetMany, d1PostedTriples, d1PostedTriplesAll, d1ClaimGetAny, claimHeld, claimHeldMany, claimHeldFb, d1RoundGet, d1RoundPut, d1RoundPutSafe, d1RoundPosted, d1SnapGet, d1GuardInsert, d1GuardRead, d1GuardReadFm, guardFilterFm, d1Cleanup, d1Reconcile, d1Backfill, d1NoteFallback, d1NoteFallbackMany, d1FbAdd, d1FbAddMany, d1FbList, d1FbLock, d1FbUnlock, d1FbClear, d1FbRemove, d1CancelFallbacks, d1MirrorAdd, d1MirrorList, d1MirrorRemove, d1MirrorReconcile, D1_MIRROR_KEY, guardBufRestore, kcPrune, D1_FB_KEY, guardLogRows, GUARD_LOG_KEEP_ROWS, stNextRoundCheck, stWikiRowsFromText, ftSkippedMark, bannedDropLog, FEED_KO_MAX_AGE_MS, actorStaleCheck, COACH_OVERRIDES, coachOverrideFor, nameFits, skelH, nameOK, bareFirstName, FIRST_N, PLAYERS_TEAM, PLAYERS_AR_VALUES, bareNameOverride, BARE_NAME_OVERRIDES, plc, NM_W, NICK, f_isRepost, tsdbParseKo }
+export { tgNorm, tgChoose, tgRetag, tgSplit, tgIndex, tagsValidate, tagsSelftest, tagsLoad, tagsRoute, tagsState, tagsReset, tagsSet, TAGS_SEED, TG_LATIN_ALLOW, kvbReset, DIAG_DROPPED, luHoldLedger, luTally, kvbAllow, KVB_CRIT, KVB_HARD, KVB_SOFT, subReset, subCount, subBudgetOk, SUB_NONCRITICAL_STOP, runCtx, runReset, SUB_LIM, MC_BUDGET_RESERVE, mcBudgetLeft, mcBudgetGuard, mcCountedFetch, espnRescueGoals, espnRescueEvent, espnGoalFtRescue, hasBait, reachClean, kvFlush, kvFlushInner, guardFlush, guardLog, foRecord, foEvaluate, kvCacheClear, KV_LIMITS, KV_GW_RESERVE, CAF_LG, CAF_LG_NAMES, CAF_LOGO_KEYS, CAF_OFFICIAL, cafEmbL, cafMarkL, cafLayerId, cxLogoL, xl, xurlBig, csz, CARD_AR_F, CARD_COMP_F, isTopTeam, isTopMatch, isPopTeam, topLine, popular, leagueAr, capUndo, capDayKey, fpPlan, fpMegaFrom, fpFlush, fpNote, fpDaily, fpReport, fpQuiet, fpAlign, fpIsNU, FP, TOP_RE, send2, send2Ok, publishAlbum, albDrain, albQueue, ALB_MAX_TRIES, ALB_RETRY_MS, holdUntil, capAllowed, dayCap, threeClockOk, luKey, goalEvKey, goalEvKeyOld, claimGoalScoreKey, koPostedKey, koClaimKey, koClaimTake, koClaimRelease, koClaimMarkPosted, koSealedFor, koSealSource, hasInMatchPost, tickCommitOk, teamCanon, pruneClaimMem, t2Publish, markT2HistSnap, safeKvJson, t2Claim, t2SealOk, pubOff, t2RoundAlbum, scorersCapture, dzHM, asList, crestFor, crestWarm, crestMatch, crestList, crestInitials, crestFotmob, fmBadgeId, FM_BADGE_SEED, FM_BADGE_ALIAS, cardCrests, nmReview, crestLayers, NAT_ISO, sha16, canonJson, claimOnce, claimMany, unclaim, unclaimIf, unclaimAll, tickLockInfo, tickOutage, tickLockRead, TICK_LOCK_TTL_MS, renewLease, renewLeaseOrThrow, LEASE_LOST, TICK_LEASE_TTL, evKey, evClaimTtl, evGoalMinKey, evMinKey, minScorerKey, claimMinKeys, zernioFind, ytRun, ytParseTeams, fixturesRun, scorersRun, onThisDayRun, spHandle, spDecide, spFresh, postStory, storyDrain, ftStar, playerPk, ppLayers, portraitFor, getLastSc, SP, spDO, isBanned, uaeOk, uaeLive, uaeFor, wrapState, kcHandle, kvUsage, KV_ONLY, _setBanUae, run, bufferPost, bufferPost0, zernioPost, woopPost, shapelessPost, hermosoPost, classifyFbErr, pubHealth, cxSetBudget, cxFmCrest, cupsTick, cxCupJob, cxActive, cxGroupTick, cxRoundTick, cxFinalTick, cxFinalPost, cxRoundTies, cxMatchCard, cxMatchLayers, cxStandings, cxCards, cxGroupLayers, cxChain, cxNames, cxWikiBoxes, cxClinched, cxCrestPrep, cxPrep, cxPublish, cxComps, CX_SAUDI, CX_AFRICA, CX_GROUPS, CX_ROUNDS, CX_FINALS, CUPS_WIN, bracketRun, cupDay, cupRun, cupNote, cupSide, roundAr, table2Tick, standingsRun, stRoundGate, stTableSig, stPlayoffStage, stPlayoffKey, stPlayoffParseLeague, stPlayoffData, stZoneKey, t2Form, t2Standings, t2Layers, t2Render, t2Caption, t2EspnDone, t2RoundOver, t2TickSummary, t2Stale, t2StaleUnresolved, T2_COMPS, TEAMS, TEAMS_EXTRA, NM_DROP, teamKey, playerKey, toArabic, HT_RESUME_LINE, resolve, resolveCheap, EMERALD_ON, emeraldCardUrl, VAR_CARD, varCardUrl, emeraldStatsCardUrl, emeraldFixtureCard, emeraldLineupLayers, emeraldLineupsUrl, emeraldEndroundCard, endroundZonesFromNotes, endroundPayload, endroundPayloadFromT2, endroundArNames, endroundForm, endroundCrest, t2LeagueGames, ENDROUND_RENDER_URL, ENDROUND_ZONES, ENDROUND_BASE, classifyRenderOutcome, prewarmRenderTable, ENDROUND_COOLDOWN_MEMO, ENDROUND_RETRY_DELAY_MS, endroundCooldownResetForTest, cardImageFor, xurlSplit, cardUrl, firstGoodImage, scorersBlock, goalInfo, espnScorersFallback, espnFinalCheck, espnLiveCheck, fotmobScorersByTeams, verifyFeedGoal, verifyEspnGoal, espnPressMinute, espnPressMinuteX, feedGoalMark, verifyGoalDecide, goalScorerRewrite, verifyFtDecide, verifyFeedFt, verifyHtDecide, verifyFeedHt, htGoalGate, countHeldGoalKeys, htGoalGateMc, verifyRedDecide, verifyPenDecide, verifyVarDecide, verifyFeedRed, verifyFeedPen, verifyFeedVar, redInfo, penInfo, varInfo, fmPlayerMatch, verifyFeedKo, verifyKoDecide, koDropKey, koDropMark, koDroppedFor, fixtureTruthDecide, fixtureTruth, liveTruthFor, koVerdict, mappingHealth, mappingHealthTick, COVERED_LG_PROBES, postFixtureRecord, phantomAudit, verifyAfGoal, afGoalDecide, afFindFixture, afLeagueForFm, afTeamMatch, afFetch, afFixtures, feedLeagueKey, fmFindMatch, fmClock, goalMin, fmMinStr, fmEventTime, parseScore, fmScorersFrom, fmShootout, tr, pl, teamLookup, playerLookup, guardText, guardImageUrl, translitName, phonOK, resolveNames, goodAr, NON_ARABIC_LETTERS, PLAYERS_AR, isBadScorer, tagify, bigTeam, coachOf, badCoachName, groupedLines, POSRANK, POSGRP_AR, ESPN_POS, koDtLine, espnStatsFor, fmStatsFrom, verifyFtStats, statsCardUrl, statsScorerLayout, fifaRankingFetch, fifaRankingFetchFifa, fifaRankingFetchWiki, fifaIsoDate, fotmobReferee, refereeLine, fmStartedSet, FM_LG, fmMatchLeagues, fmLgKey, fmLiveRecs, fmFinishedRecs, fmDetails, fmDayBundle, fmBundleFetchedAt, fmKoEvent, FM_FT_ONLY, fmMd5Hex, fmXmasFor, fmXmasForSet, fmFetch, fmXmasConsts, fmXmasResetForTest, fmXmasRederive, fmXmasParseChunk, fmXmasParseBuildId, fmXmasShapeOk, fmXmasRederiveCandidate, fmLoadConstants, fmValidateAndStore, fmXmasRefreshLast200, fmXmasKvRead, fmXmasSelectCandidate, fmLog, fmBundleFinished, rankingCardUrl, rankingCaption, rankingTick, rankingSeed, uefaPotwParse, uefaPotwFetch, fmTotwSlot, fmTotwPick, fmTotwFromDetails, awardsRound, AWARDS_CURSOR_KEY, AWARDS_BACKFILL_MAX, potwCaption, totwCaption, potwCardUrl, totwCardUrl, awardsTick, AWARDS_AR, fifaRowAr, fifaDateStr, kickoffTick, coldBurstPlan, SRC_FLOOR, BOARDS_CAP, koDecide, koGatePass, koArgPlayoff, PLAYOFF_KO_MAX_AGE_MS, KO_TRUTH_RESCUE_MS, koHeldKey, logTickSkips, lineupKoWatch, gateDropReason, koCaption, koFetchDay, t2Day, espnEvents, espnIdFor, fotmobDay, fotmobEvents, koKey, koSharedKey, koFmKey, koPublish, fmFindByTeams, fmUnavailableHit, fmIsStaleLive, FM_STALE_LIVE_MS, fmLineupsFrom, fmLineupType, fmLineupTypeEx, xiIndex, sameXi, xiDelta, fmLineupsByTeams, fmUnavailableNames, lineupRun, lineupSkipOf, mustCoverTick, mcPublish, mcGoalKey, mcRedKey, isRedCard, isSecondYellow, postedGoalMinutes, applyPostedMinutes, goalMinRecheck, postedGoalKey, mcRetractCheck, mcGoalIdxAppend, mcGoalKeyParts, mcGoalScore, mcWrite, mcGet, mcDay, truthBlockKeyFm, truthBlockKeyPair, truthBlockWrite, isBlocked, trustGet, trustDec, trustBump, trustReset, TRUTH_BLOCK_TTL, TRUTH_TRUST_START, TRUTH_DROP_STATES, TRUTH_HOLD_STATES, concacafImportantNow, isSauDomestic, sauImportantMatch, isBraDomestic, braImportantMatch, isArgDomestic, argImportantMatch, isEgyDomestic, egyImportantMatch, isNewLeagueCup, isCupFinal, cupFinalRound, isEgyBig, isBraBig, isArgBig, isArgPlayoffRound, isAlgBig7, isSauBig, LG_EN, ESPN_LG, ESPN_FALLBACK_LG, ESPN_SLUG, espnSlug, makeAccept, extractFbPostId, bumpOkDay, refundMonthly, kcIncr, foPost, manualFtTick, manualRound, AMPUTEE_WC, NBA_AR, NBA_CARD_SUMMARY, NBA_CARD_MATCH, nbaFetchDay, nbaPhase, nbaSummaryTick, nbaGameTick, nbaCardUrl, nbaParseEvent, nbaSummaryCaption, nbaGameCaption, nbaSeriesLine, NBA_TEAMS, nbaResolveTri, nbaCanonicalId, nbaSameGame, nbaEtDate, nbaPreDispatchFailure, NBA_ID_LEGACY_UNTIL, NBA_SERIES_PHASES, nbaSeriesRecord, nbaPost, nbaClaimLeg, nbaSeriesId, cleanTeamAr, gemName, cleanAr, wdLabels, lev, LR, feedJob, feedSplitTick, feedSplitStart, feedSplitFinish, feedSelfUrl, feedCallSelf, feedCallVia, feedHasTransport, feedWatchdogStale, feedAuthOk, FEED_SPLIT_STALE_MS, FEED_SPLIT_TIMEOUT_MS, d1On, d1ClaimOne, d1ClaimMany, d1MarkGoal, d1MarkClaim, d1Unclaim, d1BlockDelete, d1BlockHas, d1ClaimGet, d1ClaimGetMany, d1PostedTriples, d1PostedTriplesAll, d1ClaimGetAny, claimHeld, claimHeldMany, claimHeldFb, d1RoundGet, d1RoundPut, d1RoundPutSafe, d1RoundPosted, d1SnapGet, d1GuardInsert, d1GuardRead, d1GuardReadFm, guardFilterFm, d1Cleanup, d1Reconcile, d1Backfill, d1NoteFallback, d1NoteFallbackMany, d1FbAdd, d1FbAddMany, d1FbList, d1FbLock, d1FbUnlock, d1FbClear, d1FbRemove, d1CancelFallbacks, d1MirrorAdd, d1MirrorList, d1MirrorRemove, d1MirrorReconcile, D1_MIRROR_KEY, guardBufRestore, kcPrune, D1_FB_KEY, guardLogRows, GUARD_LOG_KEEP_ROWS, stNextRoundCheck, stWikiRowsFromText, ftSkippedMark, bannedDropLog, FEED_KO_MAX_AGE_MS, actorStaleCheck, COACH_OVERRIDES, coachOverrideFor, nameFits, skelH, nameOK, bareFirstName, FIRST_N, PLAYERS_TEAM, PLAYERS_AR_VALUES, bareNameOverride, BARE_NAME_OVERRIDES, plc, NM_W, NICK, f_isRepost, tsdbParseKo }
 export const getCard = () => CARD;
 export const getKvLvl = () => KV_LVL;
 export const setDoQPct = (v) => { DO_Q_PCT = +v || 0; DO_Q_AT = Date.now(); }; // DO RADICAL (2026-11-19): test hook — set the DO-usage signal directly

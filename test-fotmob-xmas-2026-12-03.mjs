@@ -279,15 +279,16 @@ for (const reason of ["bad-signature", "build-too-old"]) {
   eq("F no raw fetch() of fotmob.com/api remains", rawApiFetches.length, 0);
   const wrapped = [...src.matchAll(/await fmFetch\([^)]*fotmob\.com\/api[^)]*\)/g)].length;
   const site = (s) => src.split(s).length - 1;
-  ok("F all 9 FotMob api sites go through fmFetch", site("await fmFetch(`https://www.fotmob.com/api/data/matches?date=${d}`, FMUA)") === 1
-    && site("await fmFetch(`https://www.fotmob.com/api/data/matchDetails?matchId=${mid}`, FMUA)") === 2 // referee + cup leg
-    && site('await fmFetch("https://www.fotmob.com/api/data/leagues?id=112&season=2026", FMUA)') === 1
-    && site("await fmFetch(`https://www.fotmob.com/api/data/matches?date=${ymd}`, FMUA)") === 1
+  ok("F all 9 FotMob api sites go through fmFetch", site("await fmFetch(`https://www.fotmob.com/api/data/matches?date=${d}`, FMUA, env)") === 1
+    && site("await fmFetch(`https://www.fotmob.com/api/data/matchDetails?matchId=${mid}`, FMUA, env)") === 2 // referee + cup leg
+    && site('await fmFetch("https://www.fotmob.com/api/data/leagues?id=112&season=2026", FMUA, env)') === 1
+    && site("await fmFetch(`https://www.fotmob.com/api/data/matches?date=${ymd}`, FMUA, env)") === 1
     && site("await fmFetch(SRCFB_FM_URL,") === 1 && site("await fmFetch(SRCFB_FM_DETAILS_URL(") === 1
     && site("await fmFetch(FM_UCL_LEAGUE,") === 1,
-    `ref-day=${site("await fmFetch(`https://www.fotmob.com/api/data/matches?date=${d}`, FMUA)")} ref/cup-details=${site("await fmFetch(`https://www.fotmob.com/api/data/matchDetails?matchId=${mid}`, FMUA)")} arg=${site('await fmFetch("https://www.fotmob.com/api/data/leagues?id=112&season=2026", FMUA)')} day=${site("await fmFetch(`https://www.fotmob.com/api/data/matches?date=${ymd}`, FMUA)")} srcfb=${site("await fmFetch(SRCFB_FM_URL,")}/${site("await fmFetch(SRCFB_FM_DETAILS_URL(")} awards=${site("await fmFetch(FM_UCL_LEAGUE,")}`);
-  ok("F mcCountedFetch routes through fmFetch", src.includes("const res = await fmFetch(url, init);"));
+    `ref-day=${site("await fmFetch(`https://www.fotmob.com/api/data/matches?date=${d}`, FMUA, env)")} ref/cup-details=${site("await fmFetch(`https://www.fotmob.com/api/data/matchDetails?matchId=${mid}`, FMUA, env)")} arg=${site('await fmFetch("https://www.fotmob.com/api/data/leagues?id=112&season=2026", FMUA, env)')} day=${site("await fmFetch(`https://www.fotmob.com/api/data/matches?date=${ymd}`, FMUA, env)")} srcfb=${site("await fmFetch(SRCFB_FM_URL,")}/${site("await fmFetch(SRCFB_FM_DETAILS_URL(")} awards=${site("await fmFetch(FM_UCL_LEAGUE,")}`);
+  ok("F mcCountedFetch routes through fmFetch", src.includes("const res = await fmFetch(url, init, env);")); // 2026-12-09 (FotMob systemic fix): env threaded so the KV store is reachable from the counted path
   ok("F x-mas helper present", src.includes("function fmXmasFor(") && src.includes("function fmMd5Hex(") && src.includes("function fmXmasRederive("));
+  ok("F systemic-fix helpers present", src.includes("function fmXmasParseChunk(") && src.includes("function fmLoadConstants(") && src.includes("function fmValidateAndStore(") && src.includes("function fmLog(") && src.includes("function fmXmasRederiveCandidate("));
 }
 
 fmXmasResetForTest();
