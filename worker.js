@@ -4463,18 +4463,149 @@ function endroundZonesFromNotes(rows, uefa) { // endpoint zones from ESPN note.d
     for (const [a, b] of kr) collect(a, b); }
   return runs;
 }
+// 2026-12-09 (emerald-endround 409 fix, unified design §3–§6): the 05:35:37Z 409 came from the InstaBox proxy answering for a suspended machine (machine_cooldown), not from server.py. The fix lives at the single render fetch site: classify every outcome, retry proxy/transport/5xx once inside the tick, and log one class-tagged line + a per-round ledger. No workflow, no machine change, no server.py change.
+const ENDROUND_RENDER_HEALTH_URL = new URL("/health", ENDROUND_RENDER_URL).href; // pre-warm target (§5): GET /health, 5 s, no auth, no retry
+const ENDROUND_RETRY_DELAY_MS = 15000; // fixed delay between attempt 1 and attempt 2 (§3.3)
+const ENDROUND_CLOCK_BUDGET_MS = 65000; // worst-case envelope: 30 s + 15 s + 20 s (§3.3)
+const ENDROUND_COOLDOWN_MS = 15000; // cooldown-memo lifetime (§3.3)
+const ENDROUND_COOLDOWN_MEMO = { until: 0 }; // module-scope {until} (§3.3): set on the first classified proxy failure of an invocation; siblings skip the fetch. Per-invocation in practice (ticks are 15 min apart); never persisted to KV. Exported for tests.
+function endroundCooldownResetForTest() { ENDROUND_COOLDOWN_MEMO.until = 0; } // tests only (same convention as fmXmasResetForTest / subReset): simulates a fresh invocation
+const ENDROUND_RENDER_LEDGER_TTL = 2592000; // 30 days, same as the st:round:* family (§6.2)
+const ENDROUND_PROXY_KEYWORDS = ["machine_cooldown", "cooldown", "suspended", "sandbox", "instabox", "machine suspended", "instance suspended"]; // §3.2 step 1, case-insensitive
+function endroundTruncateBytes(s, n) { // truncate to n BYTES (§3.2: the body capture is 240 bytes); exact for ASCII, never splits a multi-byte char into a lone surrogate
+  const t = String(s || "");
+  try { const enc = new TextEncoder().encode(t); if (enc.length <= n) return t; return new TextDecoder().decode(enc.slice(0, n)); } catch { return t.slice(0, n); }
+}
+function endroundRedactKey(text, key) { // §3.2: the body must never carry ENDROUND_RENDER_KEY — redact the key value before the body is classified or logged (keys shorter than 4 chars are never redacted: redacting a 1–3 char substring would nuke the body)
+  const t = String(text || "");
+  if (!key || key.length < 4) return t;
+  return t.split(key).join("[redacted]");
+}
+function classifyRenderOutcome(r, bodyText, ms) { // PURE (no env): maps one render outcome to {class, status, body, retryable, machine_cooldown_signal} (§3.2). Evidence order is fingerprint first, status last. ms is accepted for the caller's timing context and is not used by the classification itself. An ok response reaches here ONLY when the caller's PNG validation failed (step 6).
+  const raw = String(bodyText || "");
+  const body = endroundTruncateBytes(raw.replace(/[\r\n]+/g, " "), 240);
+  if (r && r.ok) return { class: "badpng", status: 200, body: "", retryable: false, machine_cooldown_signal: false };
+  if (!r) return { class: "transport", status: "net", body, retryable: true, machine_cooldown_signal: false };
+  const status = r.status;
+  const lower = raw.toLowerCase();
+  if (ENDROUND_PROXY_KEYWORDS.some((k) => lower.includes(k))) return { class: "proxy", status, body, retryable: true, machine_cooldown_signal: lower.includes("machine_cooldown") };
+  let server = "";
+  try { server = r.headers ? String(r.headers.get("server") || "") : ""; } catch {}
+  if (/^BaseHTTP\//i.test(server) && status >= 400 && status < 500) return { class: "server", status, body, retryable: false, machine_cooldown_signal: false }; // the real render service answering: a 4xx is a contract rejection — this is what makes a future server-side 409 non-retryable
+  if (new URL(ENDROUND_RENDER_URL).hostname.endsWith(".instabox.tech") && [409, 502, 503, 504, 429].includes(status)) return { class: "proxy", status, body, retryable: true, machine_cooldown_signal: false };
+  if ([400, 401, 404, 413, 415, 422].includes(status)) return { class: "server", status, body, retryable: false, machine_cooldown_signal: false };
+  if (status === 500 || status === 501) return { class: "5xx", status, body, retryable: true, machine_cooldown_signal: false };
+  if ([502, 503, 504, 429].includes(status)) return { class: "proxy", status, body, retryable: true, machine_cooldown_signal: false };
+  return { class: "unknown", status, body, retryable: true, machine_cooldown_signal: false };
+}
+async function prewarmRenderTable(env) { // §5: GET /health, 5 s, no auth, no retry. Never throws, never blocks the caller. Records the outcome on env.__endroundPrewarm (per-invocation, env-scoped like env.__run) so the next guard line can carry prewarm=<status>. Returns the status string ("200" | "404" | "timeout" | "err").
+  let status = "err";
+  try {
+    const resp = await fetch(ENDROUND_RENDER_HEALTH_URL, { method: "GET", signal: AbortSignal.timeout(5000) });
+    status = String(resp.status);
+  } catch (e) { status = /abort|timeout/i.test(String((e && e.name) || "") + " " + String((e && e.message) || "")) ? "timeout" : "err"; }
+  try { if (env && typeof env === "object") env.__endroundPrewarm = status; } catch {}
+  return status;
+}
+function endroundLedgerKey(lg, zone, rnd) { return "st:render:" + lg + ":" + (zone || "") + ":" + rnd; } // §6.2: zone is the code's zone ("" for ALG, "A"/"B" for ARG groups, "" for t2) — the design example's "1-2" is illustrative, not a code value; the key uses the verbatim zone so the write and the delete-on-seal match exactly
+async function endroundLedgerFail(env, lg, zone, rnd, cls) { // §6.2: per-round ledger write on every render failure. Best-effort (a missing STATE binding or a throwing KV op is skipped silently — the direct unit tests call without STATE). Returns the proxy streak (0 when the ledger is unavailable).
+  if (!env || !env.STATE || typeof env.STATE.get !== "function" || typeof env.STATE.put !== "function") return 0;
+  try {
+    const prev = (await safeKvJson(env, endroundLedgerKey(lg, zone, rnd), null)) || {};
+    const now = new Date().toISOString();
+    const next = { fails: (prev.fails | 0) + 1, proxy: (prev.proxy | 0) + (cls === "proxy" ? 1 : 0), server: (prev.server | 0) + (cls === "server" ? 1 : 0), transport: (prev.transport | 0) + (cls === "transport" ? 1 : 0), streak: cls === "proxy" ? (prev.streak | 0) + 1 : 0, first_fail: prev.first_fail || now, last_fail: now, ok_at: prev.ok_at || null };
+    try { await env.STATE.put(endroundLedgerKey(lg, zone, rnd), JSON.stringify(next), { expirationTtl: ENDROUND_RENDER_LEDGER_TTL }); } catch {}
+    return next.streak;
+  } catch { return 0; }
+}
+async function endroundLedgerOk(env, lg, zone, rnd) { // §6.1/§6.2: on a render success after earlier failures, returns the failure count since the last recovery (after_fail) and resets the counters + stamps ok_at. Returns 0 when the ledger is absent/empty (no recovery line). Best-effort, never throws.
+  if (!env || !env.STATE || typeof env.STATE.get !== "function" || typeof env.STATE.put !== "function") return 0;
+  try {
+    const prev = (await safeKvJson(env, endroundLedgerKey(lg, zone, rnd), null)) || {};
+    const fails = prev.fails | 0;
+    if (!fails) return 0;
+    const next = { fails: 0, proxy: 0, server: 0, transport: 0, streak: 0, first_fail: null, last_fail: prev.last_fail || null, ok_at: new Date().toISOString() };
+    try { await env.STATE.put(endroundLedgerKey(lg, zone, rnd), JSON.stringify(next), { expirationTtl: ENDROUND_RENDER_LEDGER_TTL }); } catch {}
+    return fails;
+  } catch { return 0; }
+}
+async function endroundLedgerDelete(env, lg, zone, rnd) { // §6.2: delete-on-seal — the round is sealed, the render ledger for this round goes with it (same lifecycle as st:round:*). Best-effort, never throws.
+  try { if (env && env.STATE && typeof env.STATE.delete === "function") await env.STATE.delete(endroundLedgerKey(lg, zone, rnd)); } catch {}
+}
+async function endroundThrowFailure(env, o, oc, message) { // final render failure: ledger write + the outcome attached to the thrown error (err.renderOutcome) so the caller's catch can log the class-tagged guard line. Never returns (throws).
+  oc.streak = await endroundLedgerFail(env, o.lg, o.zone || "", o.rnd, oc.class);
+  const err = new Error(message);
+  err.renderOutcome = oc;
+  throw err;
+}
+function endroundFailLineText(o, oc) { // §6.1: the class-tagged guard text. Sized to the LIVE guardLog text cap of 200 chars (worker.js:576) — the design's ≤400-char budget is satisfied by the stricter 200-char cap; the body excerpt is shortened first, then the at= field is dropped (the guard entry's t carries the timestamp). The full 240-byte body capture lives on the outcome object, not in the line.
+  const at = new Date().toISOString();
+  const sig = oc.machine_cooldown_signal ? " machine_cooldown_signal=true" : "";
+  const head = "lg=" + o.lg + " zone=" + (o.zone || "-") + " rnd=" + o.rnd + " class=" + oc.class + " status=" + oc.status + " attempts=" + oc.attempts + " memo=" + (oc.memo || "-") + " prewarm=" + (oc.prewarm || "-") + " ms=" + oc.ms + " streak=" + oc.streak;
+  let tail = " at=" + at + sig;
+  let body = String(oc.body || "");
+  let budget = 200 - head.length - tail.length - 8; // ' body=""' overhead
+  if (budget < 0) { tail = sig; budget = 200 - head.length - tail.length - 8; }
+  if (budget < 0) budget = 0;
+  if (body.length > budget) body = body.slice(0, budget);
+  return (head + (body ? ' body="' + body + '"' : "") + tail).slice(0, 200);
+}
 async function emeraldEndroundCard(env, o) { // o = {lgAr, zone (Arabic letter or ""), rnd, payload:{league, round, rows, zones}} -> Cloudinary URL; THROWS on any failure (endpoint, PNG, upload) — the caller loud-fails, never falls back
   const key = env && env.ENDROUND_RENDER_KEY;
   if (!key) throw new Error("emerald_endround: no ENDROUND_RENDER_KEY");
   const rows = o.payload.rows || [];
   if (rows.length < 2 || rows.length > 24) throw new Error("emerald_endround: bad row count " + rows.length);
-  let r;
-  try { r = await fetch(ENDROUND_RENDER_URL, { method: "POST", headers: { "content-type": "application/json", "authorization": "Bearer " + key }, body: JSON.stringify(o.payload), signal: AbortSignal.timeout(30000) }); }
-  catch (e) { throw new Error("emerald_endround: render-table fetch failed: " + String(e && e.message || e).slice(0, 60)); }
-  if (!r.ok) throw new Error("emerald_endround: render-table HTTP " + r.status);
-  if (!/image/.test(r.headers.get("content-type") || "")) throw new Error("emerald_endround: render-table non-image response");
+  const t0 = Date.now();
+  const tickStart = (env && typeof env.__endroundTickStart === "number") ? env.__endroundTickStart : t0; // test-only override (T11): pins the clock-guard boundary without a real 30 s wait
+  const delayMs = (env && typeof env.__endroundRetryDelayMs === "number") ? env.__endroundRetryDelayMs : ENDROUND_RETRY_DELAY_MS; // test-only override: the settled default is 15_000 (T1 asserts it); the override keeps the suite fast
+  const prewarm = (env && env.__endroundPrewarm) || "-";
+  const lg = o.lg, zone = o.zone || "", rnd = o.rnd;
+  // Cooldown memo (C3, §3.3): a proxy failure earlier in this invocation means the machine is down — siblings skip the fetch entirely instead of each burning a 17 s attempt. The memo lives 15 s (per-invocation in practice: ticks are 15 min apart); it is never persisted to KV.
+  if (ENDROUND_COOLDOWN_MEMO.until > Date.now()) {
+    const oc = { class: "proxy", status: "-", body: "", retryable: false, machine_cooldown_signal: false, attempts: 0, memo: "cooldown", prewarm, ms: Date.now() - t0, streak: 0 };
+    await endroundThrowFailure(env, o, oc, "emerald_endround: render-table skipped (cooldown memo — proxy failure earlier this invocation)");
+  }
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  let r = null, attempts = 0, lastOutcome = null, lastErrMsg = "";
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    attempts = attempt;
+    try { r = await fetch(ENDROUND_RENDER_URL, { method: "POST", headers: { "content-type": "application/json", "authorization": "Bearer " + key }, body: JSON.stringify(o.payload), signal: AbortSignal.timeout(attempt === 1 ? 30000 : 20000) }); }
+    catch (e) {
+      lastErrMsg = String((e && e.message) || e);
+      const oc = classifyRenderOutcome(null, "", Date.now() - t0);
+      oc.attempts = attempt; oc.memo = "-"; oc.prewarm = prewarm; oc.ms = Date.now() - t0;
+      lastOutcome = oc;
+      if (attempt === 2) break;
+      if (Date.now() - tickStart + 15000 + 20000 > ENDROUND_CLOCK_BUDGET_MS) { oc.memo = "clock"; break; }
+      if (!subBudgetOk(false, env)) { oc.memo = "budget"; break; }
+      await sleep(delayMs);
+      continue;
+    }
+    if (r.ok) break; // 200 — PNG validation below (unchanged); a bad PNG is class=badpng, never retried
+    let bodyText = "";
+    try { bodyText = await r.text(); } catch { bodyText = ""; }
+    bodyText = endroundRedactKey(bodyText, key);
+    const oc = classifyRenderOutcome(r, bodyText, Date.now() - t0);
+    oc.attempts = attempt; oc.memo = "-"; oc.prewarm = prewarm; oc.ms = Date.now() - t0;
+    lastOutcome = oc;
+    if (!oc.retryable) break;
+    if (attempt === 2) break;
+    if (Date.now() - tickStart + 15000 + 20000 > ENDROUND_CLOCK_BUDGET_MS) { oc.memo = "clock"; break; }
+    if (!subBudgetOk(false, env)) { oc.memo = "budget"; break; }
+    await sleep(delayMs);
+  }
+  if (!r || !r.ok) { // final render failure (§3.4 rows 2–9): the memo is set on a classified proxy failure; the outcome rides on the error for the caller's class-tagged guard line; the HTTP <status> text is preserved (existing test pin /HTTP 500/)
+    const oc = lastOutcome || classifyRenderOutcome(r, "", Date.now() - t0);
+    oc.attempts = attempts; oc.ms = Date.now() - t0;
+    if (oc.class === "proxy") ENDROUND_COOLDOWN_MEMO.until = Date.now() + ENDROUND_COOLDOWN_MS;
+    await endroundThrowFailure(env, o, oc, r ? "emerald_endround: render-table HTTP " + r.status : "emerald_endround: render-table fetch failed: " + lastErrMsg.slice(0, 60));
+  }
+  if (!/image/.test(r.headers.get("content-type") || "")) { const oc = classifyRenderOutcome(r, "", Date.now() - t0); oc.attempts = attempts; oc.memo = "-"; oc.prewarm = prewarm; oc.ms = Date.now() - t0; await endroundThrowFailure(env, o, oc, "emerald_endround: render-table non-image response"); }
   const buf = new Uint8Array(await r.arrayBuffer());
-  if (!(buf.length > 8 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47)) throw new Error("emerald_endround: render-table bad PNG");
+  if (!(buf.length > 8 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47)) { const oc = classifyRenderOutcome(r, "", Date.now() - t0); oc.attempts = attempts; oc.memo = "-"; oc.prewarm = prewarm; oc.ms = Date.now() - t0; await endroundThrowFailure(env, o, oc, "emerald_endround: render-table bad PNG"); }
+  // Render succeeded — recovery signal (§6.1): only when an earlier tick failed for this league+round. The ledger is the render ledger, so the signal fires on the render, before the (separate) Cloudinary upload below.
+  const afterFail = await endroundLedgerOk(env, lg, zone, rnd);
+  if (afterFail > 0) { try { await guardLog(env, "emerald_endround_ok", "lg=" + lg + " rnd=" + rnd + " after_fail=" + afterFail + " ms=" + (Date.now() - t0) + " at=" + new Date().toISOString(), [lg, "round " + rnd]); } catch {} }
   const h = await sha16(canonJson({ payload: o.payload, rnd: o.rnd, lgAr: o.lgAr, zone: o.zone })); // P1-16 (2026-11-27): the hash used to cover ONLY o.payload, with JSON.stringify key order — not o.rnd/o.lgAr/o.zone, which are drawn as separate text layers over the PNG, and two logically identical payloads built via different paths (endroundPayload vs endroundPayloadFromT2) hashed differently, so a corrected table could silently reuse the stale image. Canonicalise (sorted keys) and hash the drawn layers too.
   const fd = new FormData(); fd.append("upload_preset", "kahwa_br"); fd.append("public_id", `kahwa_br/endround_${h}`); fd.append("file", new Blob([buf], { type: "image/png" }), "table.png");
   let j = {};
@@ -13787,6 +13918,7 @@ async function standingsRun(env, dry = false, force = false) {
         let image = "";
         if (!ENDROUND_ZONES[L.k]) { await guardLog(env, "emerald_endround_blocked", msg, [L.k, "round " + rnd]); }
         else {
+          await prewarmRenderTable(env); // 2026-12-09 (409 fix §5): pre-warm ping before the render — never blocks, never throws
           try {
             const erRows = rows.map((r) => ({ ...r, en: r.t })); // standingsRun rows carry the English name in `t`; the end-round helpers use `en`
             const ar = await endroundArNames(env, erRows);
@@ -13794,7 +13926,12 @@ async function standingsRun(env, dry = false, force = false) {
             const crest = new Map(); for (const r of erRows) crest.set(r.en, await endroundCrest(env, L.k, r));
             image = await emeraldEndroundCard(env, { lg: L.k, lgAr: L.ar, zone: tb.zone, rnd, payload: endroundPayload(L.k, rnd, erRows, ar, form, crest, ENDROUND_ZONES[L.k]) });
             if (!dry) { image = await firstGoodImage([image], env); if (!image) throw new Error("firstGoodImage-empty"); }
-          } catch (e) { await guardLog(env, "emerald_endround_fail", msg, [L.k, "round " + rnd, String(e && e.message || e).slice(0, 80)]); image = ""; }
+          } catch (e) {
+            const oc = e && e.renderOutcome;
+            if (oc) await guardLog(env, "emerald_endround_fail", endroundFailLineText({ lg: L.k, zone: tb.zone, rnd }, oc), [L.k, "round " + rnd, "class=" + oc.class]);
+            else await guardLog(env, "emerald_endround_fail", msg, [L.k, "round " + rnd, String(e && e.message || e).slice(0, 80)]);
+            image = "";
+          }
         }
         stRes = await send2(env, "standings", msg, dry, out, image);
       } else {
@@ -13807,7 +13944,7 @@ async function standingsRun(env, dry = false, force = false) {
         stRes = await send2(env, "standings", msg, dry, out, tableImg);
       }
       if (!send2Ok(stRes)) { out.push({ id: L.k, skip: stRes && stRes.why && stRes.why !== "refused" ? "send2 refused (" + stRes.why + ")" : "send2 refused (round table)" }); continue; } // P0-8 (2026-11-27) + N-P0-4: refused (banned word / three-clock line / day cap) — and now any budget/Make/provider failure too — the round key is NOT sealed, so the next tick retries
-      if (!dry) { await d1RoundPutSafe(env, L.k, tb.suf, rnd, "round"); await env.STATE.put(rk, "1", { expirationTtl: 2592000 }); }
+      if (!dry) { await d1RoundPutSafe(env, L.k, tb.suf, rnd, "round"); await env.STATE.put(rk, "1", { expirationTtl: 2592000 }); await endroundLedgerDelete(env, L.k, tb.zone, rnd); } // 2026-12-09 (409 fix §6.2): the round is sealed — delete the render ledger for this round (same lifecycle as st:round:*)
       posted = true;
     }
     if (posted && !EMERALD_ON(env)) { try { await scorersCard(env, L, dry, out); } catch {} } // 2026-11-24: the scorers card rides a legacy base (kahwa_br/scorers2_base) — blocked with the standings card in emerald mode
@@ -14597,6 +14734,7 @@ async function markT2HistSnap(env, C, T, kind, album, now = Date.now()) {
     if (putHist === false) throw new Error("t2hist put refused");
     const putSnap = await env.STATE.put(`t2snap:${C.lg}`, JSON.stringify(snap), { expirationTtl: 86400 * 300 });
     if (putSnap === false) throw new Error("t2snap put refused");
+    await endroundLedgerDelete(env, C.lg, "", T.n); // 2026-12-09 (409 fix §6.2): the round is sealed (history marked) — delete the render ledger for this round; covers both t2Publish and t2RoundAlbum, which both seal through here
     if (corrupt) { try { await guardLog(env, "t2_hist_fail", C.lg + " :: corrupt history repaired :: " + corrupt, [C.lg, kind, "round " + T.n]); } catch {} }
   } catch (e) {
     try { await guardLog(env, "t2_hist_fail", C.lg + " :: " + String((e && e.message) || e).slice(0, 80), [C.lg, kind, "round " + T.n]); } catch {}
@@ -14604,12 +14742,18 @@ async function markT2HistSnap(env, C, T, kind, album, now = Date.now()) {
 }
 async function t2Publish(env, C, T, kind, dry, out, why, sim = false, now = Date.now()) { // sim: dry publish but keep state (tests)
   if (EMERALD_ON(env)) { // 2026-11-24 end-round card: the table body is rendered by POST /render-table and composited over the static emerald end-round base (emeraldEndroundCard). On ANY failure the card fails LOUDLY (guardLog emerald_endround_fail + text-only post) — NEVER the legacy t2 base. History is still marked so the round is not retried; no story in emerald mode.
+    await prewarmRenderTable(env); // 2026-12-09 (409 fix §5): pre-warm ping before the render — never blocks, never throws
     const msg = await resolveCheap(t2Caption(C, T, kind), env);
     let image = "";
     try {
       image = await emeraldEndroundCard(env, { lg: C.lg, lgAr: C.ar, zone: "", rnd: T.n, payload: await endroundPayloadFromT2(env, C, T) });
       if (!dry) { image = await firstGoodImage([image], env); if (!image) throw new Error("firstGoodImage-empty"); }
-    } catch (e) { await guardLog(env, "emerald_endround_fail", msg, [C.lg, kind, "round " + T.n, String(e && e.message || e).slice(0, 80)]); image = ""; }
+    } catch (e) {
+      const oc = e && e.renderOutcome;
+      if (oc) await guardLog(env, "emerald_endround_fail", endroundFailLineText({ lg: C.lg, zone: "", rnd: T.n }, oc), [C.lg, kind, "round " + T.n, "class=" + oc.class]);
+      else await guardLog(env, "emerald_endround_fail", msg, [C.lg, kind, "round " + T.n, String(e && e.message || e).slice(0, 80)]);
+      image = "";
+    }
     FP_SUB = kind + ":" + C.lg; let t2Res; try { t2Res = await send2(env, "table2", msg, dry, out, image); } finally { FP_SUB = ""; }
     if (!send2Ok(t2Res)) { out.push({ lg: C.lg, kind, skip: t2Res && t2Res.why && t2Res.why !== "refused" ? "send2 refused (" + t2Res.why + ")" : "send2 refused (banned word or daily cap)" }); return false; } // 2026-11-27 (N-P0-4): judge by send2's delivery outcome — a budget/Make failure must not write history/snapshot
     Object.assign(out[out.length - 1], { lg: C.lg, t2kind: kind, why, story: "", round: T.n, emerald_endround: image ? "card" : "text-only" });
@@ -15530,13 +15674,19 @@ async function scorersCapture(env, lg) { // renders the scorers card without pos
 // table v2 "round" post replaced by an album (table + scorers); returns true when queued/published
 async function t2RoundAlbum(env, C, T, kind, dry, out, why, F, now) {
   if (EMERALD_ON(env)) { // 2026-11-24 end-round card: the table body is rendered by POST /render-table and composited over the static emerald end-round base (emeraldEndroundCard). On ANY failure the card fails LOUDLY (guardLog emerald_endround_fail + text-only post) — NEVER the legacy table card. History marked (album: 0), no album queued, no story.
+    await prewarmRenderTable(env); // 2026-12-09 (409 fix §5): pre-warm ping before the render — never blocks, never throws
     let msg = await resolveCheap(t2Caption(C, T, kind), env);
     if (isBanned(msg)) { out.push({ lg: C.lg, skip: "banned" }); return false; }
     let image = "";
     try {
       image = await emeraldEndroundCard(env, { lg: C.lg, lgAr: C.ar, zone: "", rnd: T.n, payload: await endroundPayloadFromT2(env, C, T) });
       if (!dry) { image = await firstGoodImage([image], env); if (!image) throw new Error("firstGoodImage-empty"); }
-    } catch (e) { await guardLog(env, "emerald_endround_fail", msg, [C.lg, kind, "round " + T.n, String(e && e.message || e).slice(0, 80)]); image = ""; }
+    } catch (e) {
+      const oc = e && e.renderOutcome;
+      if (oc) await guardLog(env, "emerald_endround_fail", endroundFailLineText({ lg: C.lg, zone: "", rnd: T.n }, oc), [C.lg, kind, "round " + T.n, "class=" + oc.class]);
+      else await guardLog(env, "emerald_endround_fail", msg, [C.lg, kind, "round " + T.n, String(e && e.message || e).slice(0, 80)]);
+      image = "";
+    }
     FP_SUB = kind + ":" + C.lg; let albRes; try { albRes = await send2(env, "table2", msg, dry, out, image); } finally { FP_SUB = ""; }
     if (!send2Ok(albRes)) { out.push({ lg: C.lg, kind, skip: albRes && albRes.why && albRes.why !== "refused" ? "send2 refused (" + albRes.why + ")" : "send2 refused (banned word or daily cap)" }); return false; } // 2026-11-27 (N-P0-4): judge by send2's delivery outcome — a budget/Make failure must not write history/snapshot (queue logic below untouched — N-P0-5 is a separate finding)
     Object.assign(out[out.length - 1], { lg: C.lg, kind: "round_album", why, emerald_endround: image ? "card" : "text-only", message: msg });
@@ -16698,7 +16848,7 @@ async function fpReport(env) {
 
 export const setReach = (v) => { REACH_ON = !!v; };
 export const setAfViaRelay = (v) => { AF_VIA_RELAY = !!v; }; // test hook for the AF relay flip (2026-11-21) — live flip is the AF_VIA_RELAY const (flipped true 2026-11-23)
-export { tgNorm, tgChoose, tgRetag, tgSplit, tgIndex, tagsValidate, tagsSelftest, tagsLoad, tagsRoute, tagsState, tagsReset, tagsSet, TAGS_SEED, TG_LATIN_ALLOW, kvbReset, DIAG_DROPPED, luHoldLedger, luTally, kvbAllow, KVB_CRIT, KVB_HARD, KVB_SOFT, subReset, subCount, subBudgetOk, SUB_NONCRITICAL_STOP, runCtx, runReset, SUB_LIM, MC_BUDGET_RESERVE, mcBudgetLeft, mcBudgetGuard, mcCountedFetch, espnRescueGoals, espnRescueEvent, espnGoalFtRescue, hasBait, reachClean, kvFlush, kvFlushInner, guardFlush, guardLog, foRecord, foEvaluate, kvCacheClear, KV_LIMITS, KV_GW_RESERVE, CAF_LG, CAF_LG_NAMES, CAF_LOGO_KEYS, CAF_OFFICIAL, cafEmbL, cafMarkL, cafLayerId, cxLogoL, xl, xurlBig, csz, CARD_AR_F, CARD_COMP_F, isTopTeam, isTopMatch, isPopTeam, topLine, popular, leagueAr, capUndo, capDayKey, fpPlan, fpMegaFrom, fpFlush, fpNote, fpDaily, fpReport, fpQuiet, fpAlign, fpIsNU, FP, TOP_RE, send2, send2Ok, publishAlbum, albDrain, albQueue, ALB_MAX_TRIES, ALB_RETRY_MS, holdUntil, capAllowed, dayCap, threeClockOk, luKey, goalEvKey, goalEvKeyOld, claimGoalScoreKey, koPostedKey, koClaimKey, koClaimTake, koClaimRelease, koClaimMarkPosted, koSealedFor, koSealSource, hasInMatchPost, tickCommitOk, teamCanon, pruneClaimMem, t2Publish, markT2HistSnap, safeKvJson, t2Claim, t2SealOk, pubOff, t2RoundAlbum, scorersCapture, dzHM, asList, crestFor, crestWarm, crestMatch, crestList, crestInitials, crestFotmob, fmBadgeId, FM_BADGE_SEED, FM_BADGE_ALIAS, cardCrests, nmReview, crestLayers, NAT_ISO, sha16, canonJson, claimOnce, claimMany, unclaim, unclaimIf, unclaimAll, tickLockInfo, tickOutage, tickLockRead, TICK_LOCK_TTL_MS, renewLease, renewLeaseOrThrow, LEASE_LOST, TICK_LEASE_TTL, evKey, evClaimTtl, evGoalMinKey, evMinKey, minScorerKey, claimMinKeys, zernioFind, ytRun, ytParseTeams, fixturesRun, scorersRun, onThisDayRun, spHandle, spDecide, spFresh, postStory, storyDrain, ftStar, playerPk, ppLayers, portraitFor, getLastSc, SP, spDO, isBanned, uaeOk, uaeLive, uaeFor, wrapState, kcHandle, kvUsage, KV_ONLY, _setBanUae, run, bufferPost, bufferPost0, zernioPost, woopPost, shapelessPost, hermosoPost, classifyFbErr, pubHealth, cxSetBudget, cxFmCrest, cupsTick, cxCupJob, cxActive, cxGroupTick, cxRoundTick, cxFinalTick, cxFinalPost, cxRoundTies, cxMatchCard, cxMatchLayers, cxStandings, cxCards, cxGroupLayers, cxChain, cxNames, cxWikiBoxes, cxClinched, cxCrestPrep, cxPrep, cxPublish, cxComps, CX_SAUDI, CX_AFRICA, CX_GROUPS, CX_ROUNDS, CX_FINALS, CUPS_WIN, bracketRun, cupDay, cupRun, cupNote, cupSide, roundAr, table2Tick, standingsRun, stRoundGate, stTableSig, stPlayoffStage, stPlayoffKey, stPlayoffParseLeague, stPlayoffData, stZoneKey, t2Form, t2Standings, t2Layers, t2Render, t2Caption, t2EspnDone, t2RoundOver, t2TickSummary, t2Stale, t2StaleUnresolved, T2_COMPS, TEAMS, TEAMS_EXTRA, NM_DROP, teamKey, playerKey, toArabic, HT_RESUME_LINE, resolve, resolveCheap, EMERALD_ON, emeraldCardUrl, VAR_CARD, varCardUrl, emeraldStatsCardUrl, emeraldFixtureCard, emeraldLineupLayers, emeraldLineupsUrl, emeraldEndroundCard, endroundZonesFromNotes, endroundPayload, endroundPayloadFromT2, endroundArNames, endroundForm, endroundCrest, t2LeagueGames, ENDROUND_RENDER_URL, ENDROUND_ZONES, ENDROUND_BASE, cardImageFor, xurlSplit, cardUrl, firstGoodImage, scorersBlock, goalInfo, espnScorersFallback, espnFinalCheck, espnLiveCheck, fotmobScorersByTeams, verifyFeedGoal, verifyEspnGoal, espnPressMinute, espnPressMinuteX, feedGoalMark, verifyGoalDecide, goalScorerRewrite, verifyFtDecide, verifyFeedFt, verifyHtDecide, verifyFeedHt, htGoalGate, countHeldGoalKeys, htGoalGateMc, verifyRedDecide, verifyPenDecide, verifyVarDecide, verifyFeedRed, verifyFeedPen, verifyFeedVar, redInfo, penInfo, varInfo, fmPlayerMatch, verifyFeedKo, verifyKoDecide, koDropKey, koDropMark, koDroppedFor, fixtureTruthDecide, fixtureTruth, liveTruthFor, koVerdict, mappingHealth, mappingHealthTick, COVERED_LG_PROBES, postFixtureRecord, phantomAudit, verifyAfGoal, afGoalDecide, afFindFixture, afLeagueForFm, afTeamMatch, afFetch, afFixtures, feedLeagueKey, fmFindMatch, fmClock, goalMin, fmMinStr, fmEventTime, parseScore, fmScorersFrom, fmShootout, tr, pl, teamLookup, playerLookup, guardText, guardImageUrl, translitName, phonOK, resolveNames, goodAr, NON_ARABIC_LETTERS, PLAYERS_AR, isBadScorer, tagify, bigTeam, coachOf, badCoachName, groupedLines, POSRANK, POSGRP_AR, ESPN_POS, koDtLine, espnStatsFor, fmStatsFrom, verifyFtStats, statsCardUrl, statsScorerLayout, fifaRankingFetch, fifaRankingFetchFifa, fifaRankingFetchWiki, fifaIsoDate, fotmobReferee, refereeLine, fmStartedSet, FM_LG, fmMatchLeagues, fmLgKey, fmLiveRecs, fmFinishedRecs, fmDetails, fmDayBundle, fmBundleFetchedAt, fmKoEvent, FM_FT_ONLY, fmMd5Hex, fmXmasFor, fmFetch, fmXmasConsts, fmXmasResetForTest, fmBundleFinished, rankingCardUrl, rankingCaption, rankingTick, rankingSeed, uefaPotwParse, uefaPotwFetch, fmTotwSlot, fmTotwPick, fmTotwFromDetails, awardsRound, AWARDS_CURSOR_KEY, AWARDS_BACKFILL_MAX, potwCaption, totwCaption, potwCardUrl, totwCardUrl, awardsTick, AWARDS_AR, fifaRowAr, fifaDateStr, kickoffTick, coldBurstPlan, SRC_FLOOR, BOARDS_CAP, koDecide, koGatePass, koArgPlayoff, PLAYOFF_KO_MAX_AGE_MS, KO_TRUTH_RESCUE_MS, koHeldKey, logTickSkips, lineupKoWatch, gateDropReason, koCaption, koFetchDay, t2Day, espnEvents, espnIdFor, fotmobDay, fotmobEvents, koKey, koSharedKey, koFmKey, koPublish, fmFindByTeams, fmUnavailableHit, fmIsStaleLive, FM_STALE_LIVE_MS, fmLineupsFrom, fmLineupType, fmLineupTypeEx, xiIndex, sameXi, xiDelta, fmLineupsByTeams, fmUnavailableNames, lineupRun, lineupSkipOf, mustCoverTick, mcPublish, mcGoalKey, mcRedKey, isRedCard, isSecondYellow, postedGoalMinutes, applyPostedMinutes, goalMinRecheck, postedGoalKey, mcRetractCheck, mcGoalIdxAppend, mcGoalKeyParts, mcGoalScore, mcWrite, mcGet, mcDay, truthBlockKeyFm, truthBlockKeyPair, truthBlockWrite, isBlocked, trustGet, trustDec, trustBump, trustReset, TRUTH_BLOCK_TTL, TRUTH_TRUST_START, TRUTH_DROP_STATES, TRUTH_HOLD_STATES, concacafImportantNow, isSauDomestic, sauImportantMatch, isBraDomestic, braImportantMatch, isArgDomestic, argImportantMatch, isEgyDomestic, egyImportantMatch, isNewLeagueCup, isCupFinal, cupFinalRound, isEgyBig, isBraBig, isArgBig, isArgPlayoffRound, isAlgBig7, isSauBig, LG_EN, ESPN_LG, ESPN_FALLBACK_LG, ESPN_SLUG, espnSlug, makeAccept, extractFbPostId, bumpOkDay, refundMonthly, kcIncr, foPost, manualFtTick, manualRound, AMPUTEE_WC, NBA_AR, NBA_CARD_SUMMARY, NBA_CARD_MATCH, nbaFetchDay, nbaPhase, nbaSummaryTick, nbaGameTick, nbaCardUrl, nbaParseEvent, nbaSummaryCaption, nbaGameCaption, nbaSeriesLine, NBA_TEAMS, nbaResolveTri, nbaCanonicalId, nbaSameGame, nbaEtDate, nbaPreDispatchFailure, NBA_ID_LEGACY_UNTIL, NBA_SERIES_PHASES, nbaSeriesRecord, nbaPost, nbaClaimLeg, nbaSeriesId, cleanTeamAr, gemName, cleanAr, wdLabels, lev, LR, feedJob, feedSplitTick, feedSplitStart, feedSplitFinish, feedSelfUrl, feedCallSelf, feedCallVia, feedHasTransport, feedWatchdogStale, feedAuthOk, FEED_SPLIT_STALE_MS, FEED_SPLIT_TIMEOUT_MS, d1On, d1ClaimOne, d1ClaimMany, d1MarkGoal, d1MarkClaim, d1Unclaim, d1BlockDelete, d1BlockHas, d1ClaimGet, d1ClaimGetMany, d1PostedTriples, d1PostedTriplesAll, d1ClaimGetAny, claimHeld, claimHeldMany, claimHeldFb, d1RoundGet, d1RoundPut, d1RoundPutSafe, d1RoundPosted, d1SnapGet, d1GuardInsert, d1GuardRead, d1GuardReadFm, guardFilterFm, d1Cleanup, d1Reconcile, d1Backfill, d1NoteFallback, d1NoteFallbackMany, d1FbAdd, d1FbAddMany, d1FbList, d1FbLock, d1FbUnlock, d1FbClear, d1FbRemove, d1CancelFallbacks, d1MirrorAdd, d1MirrorList, d1MirrorRemove, d1MirrorReconcile, D1_MIRROR_KEY, guardBufRestore, kcPrune, D1_FB_KEY, guardLogRows, GUARD_LOG_KEEP_ROWS, stNextRoundCheck, stWikiRowsFromText, ftSkippedMark, bannedDropLog, FEED_KO_MAX_AGE_MS, actorStaleCheck, COACH_OVERRIDES, coachOverrideFor, nameFits, skelH, nameOK, bareFirstName, FIRST_N, PLAYERS_TEAM, PLAYERS_AR_VALUES, bareNameOverride, BARE_NAME_OVERRIDES, plc, NM_W, NICK, f_isRepost, tsdbParseKo }
+export { tgNorm, tgChoose, tgRetag, tgSplit, tgIndex, tagsValidate, tagsSelftest, tagsLoad, tagsRoute, tagsState, tagsReset, tagsSet, TAGS_SEED, TG_LATIN_ALLOW, kvbReset, DIAG_DROPPED, luHoldLedger, luTally, kvbAllow, KVB_CRIT, KVB_HARD, KVB_SOFT, subReset, subCount, subBudgetOk, SUB_NONCRITICAL_STOP, runCtx, runReset, SUB_LIM, MC_BUDGET_RESERVE, mcBudgetLeft, mcBudgetGuard, mcCountedFetch, espnRescueGoals, espnRescueEvent, espnGoalFtRescue, hasBait, reachClean, kvFlush, kvFlushInner, guardFlush, guardLog, foRecord, foEvaluate, kvCacheClear, KV_LIMITS, KV_GW_RESERVE, CAF_LG, CAF_LG_NAMES, CAF_LOGO_KEYS, CAF_OFFICIAL, cafEmbL, cafMarkL, cafLayerId, cxLogoL, xl, xurlBig, csz, CARD_AR_F, CARD_COMP_F, isTopTeam, isTopMatch, isPopTeam, topLine, popular, leagueAr, capUndo, capDayKey, fpPlan, fpMegaFrom, fpFlush, fpNote, fpDaily, fpReport, fpQuiet, fpAlign, fpIsNU, FP, TOP_RE, send2, send2Ok, publishAlbum, albDrain, albQueue, ALB_MAX_TRIES, ALB_RETRY_MS, holdUntil, capAllowed, dayCap, threeClockOk, luKey, goalEvKey, goalEvKeyOld, claimGoalScoreKey, koPostedKey, koClaimKey, koClaimTake, koClaimRelease, koClaimMarkPosted, koSealedFor, koSealSource, hasInMatchPost, tickCommitOk, teamCanon, pruneClaimMem, t2Publish, markT2HistSnap, safeKvJson, t2Claim, t2SealOk, pubOff, t2RoundAlbum, scorersCapture, dzHM, asList, crestFor, crestWarm, crestMatch, crestList, crestInitials, crestFotmob, fmBadgeId, FM_BADGE_SEED, FM_BADGE_ALIAS, cardCrests, nmReview, crestLayers, NAT_ISO, sha16, canonJson, claimOnce, claimMany, unclaim, unclaimIf, unclaimAll, tickLockInfo, tickOutage, tickLockRead, TICK_LOCK_TTL_MS, renewLease, renewLeaseOrThrow, LEASE_LOST, TICK_LEASE_TTL, evKey, evClaimTtl, evGoalMinKey, evMinKey, minScorerKey, claimMinKeys, zernioFind, ytRun, ytParseTeams, fixturesRun, scorersRun, onThisDayRun, spHandle, spDecide, spFresh, postStory, storyDrain, ftStar, playerPk, ppLayers, portraitFor, getLastSc, SP, spDO, isBanned, uaeOk, uaeLive, uaeFor, wrapState, kcHandle, kvUsage, KV_ONLY, _setBanUae, run, bufferPost, bufferPost0, zernioPost, woopPost, shapelessPost, hermosoPost, classifyFbErr, pubHealth, cxSetBudget, cxFmCrest, cupsTick, cxCupJob, cxActive, cxGroupTick, cxRoundTick, cxFinalTick, cxFinalPost, cxRoundTies, cxMatchCard, cxMatchLayers, cxStandings, cxCards, cxGroupLayers, cxChain, cxNames, cxWikiBoxes, cxClinched, cxCrestPrep, cxPrep, cxPublish, cxComps, CX_SAUDI, CX_AFRICA, CX_GROUPS, CX_ROUNDS, CX_FINALS, CUPS_WIN, bracketRun, cupDay, cupRun, cupNote, cupSide, roundAr, table2Tick, standingsRun, stRoundGate, stTableSig, stPlayoffStage, stPlayoffKey, stPlayoffParseLeague, stPlayoffData, stZoneKey, t2Form, t2Standings, t2Layers, t2Render, t2Caption, t2EspnDone, t2RoundOver, t2TickSummary, t2Stale, t2StaleUnresolved, T2_COMPS, TEAMS, TEAMS_EXTRA, NM_DROP, teamKey, playerKey, toArabic, HT_RESUME_LINE, resolve, resolveCheap, EMERALD_ON, emeraldCardUrl, VAR_CARD, varCardUrl, emeraldStatsCardUrl, emeraldFixtureCard, emeraldLineupLayers, emeraldLineupsUrl, emeraldEndroundCard, endroundZonesFromNotes, endroundPayload, endroundPayloadFromT2, endroundArNames, endroundForm, endroundCrest, t2LeagueGames, ENDROUND_RENDER_URL, ENDROUND_ZONES, ENDROUND_BASE, classifyRenderOutcome, prewarmRenderTable, ENDROUND_COOLDOWN_MEMO, ENDROUND_RETRY_DELAY_MS, endroundCooldownResetForTest, cardImageFor, xurlSplit, cardUrl, firstGoodImage, scorersBlock, goalInfo, espnScorersFallback, espnFinalCheck, espnLiveCheck, fotmobScorersByTeams, verifyFeedGoal, verifyEspnGoal, espnPressMinute, espnPressMinuteX, feedGoalMark, verifyGoalDecide, goalScorerRewrite, verifyFtDecide, verifyFeedFt, verifyHtDecide, verifyFeedHt, htGoalGate, countHeldGoalKeys, htGoalGateMc, verifyRedDecide, verifyPenDecide, verifyVarDecide, verifyFeedRed, verifyFeedPen, verifyFeedVar, redInfo, penInfo, varInfo, fmPlayerMatch, verifyFeedKo, verifyKoDecide, koDropKey, koDropMark, koDroppedFor, fixtureTruthDecide, fixtureTruth, liveTruthFor, koVerdict, mappingHealth, mappingHealthTick, COVERED_LG_PROBES, postFixtureRecord, phantomAudit, verifyAfGoal, afGoalDecide, afFindFixture, afLeagueForFm, afTeamMatch, afFetch, afFixtures, feedLeagueKey, fmFindMatch, fmClock, goalMin, fmMinStr, fmEventTime, parseScore, fmScorersFrom, fmShootout, tr, pl, teamLookup, playerLookup, guardText, guardImageUrl, translitName, phonOK, resolveNames, goodAr, NON_ARABIC_LETTERS, PLAYERS_AR, isBadScorer, tagify, bigTeam, coachOf, badCoachName, groupedLines, POSRANK, POSGRP_AR, ESPN_POS, koDtLine, espnStatsFor, fmStatsFrom, verifyFtStats, statsCardUrl, statsScorerLayout, fifaRankingFetch, fifaRankingFetchFifa, fifaRankingFetchWiki, fifaIsoDate, fotmobReferee, refereeLine, fmStartedSet, FM_LG, fmMatchLeagues, fmLgKey, fmLiveRecs, fmFinishedRecs, fmDetails, fmDayBundle, fmBundleFetchedAt, fmKoEvent, FM_FT_ONLY, fmMd5Hex, fmXmasFor, fmFetch, fmXmasConsts, fmXmasResetForTest, fmBundleFinished, rankingCardUrl, rankingCaption, rankingTick, rankingSeed, uefaPotwParse, uefaPotwFetch, fmTotwSlot, fmTotwPick, fmTotwFromDetails, awardsRound, AWARDS_CURSOR_KEY, AWARDS_BACKFILL_MAX, potwCaption, totwCaption, potwCardUrl, totwCardUrl, awardsTick, AWARDS_AR, fifaRowAr, fifaDateStr, kickoffTick, coldBurstPlan, SRC_FLOOR, BOARDS_CAP, koDecide, koGatePass, koArgPlayoff, PLAYOFF_KO_MAX_AGE_MS, KO_TRUTH_RESCUE_MS, koHeldKey, logTickSkips, lineupKoWatch, gateDropReason, koCaption, koFetchDay, t2Day, espnEvents, espnIdFor, fotmobDay, fotmobEvents, koKey, koSharedKey, koFmKey, koPublish, fmFindByTeams, fmUnavailableHit, fmIsStaleLive, FM_STALE_LIVE_MS, fmLineupsFrom, fmLineupType, fmLineupTypeEx, xiIndex, sameXi, xiDelta, fmLineupsByTeams, fmUnavailableNames, lineupRun, lineupSkipOf, mustCoverTick, mcPublish, mcGoalKey, mcRedKey, isRedCard, isSecondYellow, postedGoalMinutes, applyPostedMinutes, goalMinRecheck, postedGoalKey, mcRetractCheck, mcGoalIdxAppend, mcGoalKeyParts, mcGoalScore, mcWrite, mcGet, mcDay, truthBlockKeyFm, truthBlockKeyPair, truthBlockWrite, isBlocked, trustGet, trustDec, trustBump, trustReset, TRUTH_BLOCK_TTL, TRUTH_TRUST_START, TRUTH_DROP_STATES, TRUTH_HOLD_STATES, concacafImportantNow, isSauDomestic, sauImportantMatch, isBraDomestic, braImportantMatch, isArgDomestic, argImportantMatch, isEgyDomestic, egyImportantMatch, isNewLeagueCup, isCupFinal, cupFinalRound, isEgyBig, isBraBig, isArgBig, isArgPlayoffRound, isAlgBig7, isSauBig, LG_EN, ESPN_LG, ESPN_FALLBACK_LG, ESPN_SLUG, espnSlug, makeAccept, extractFbPostId, bumpOkDay, refundMonthly, kcIncr, foPost, manualFtTick, manualRound, AMPUTEE_WC, NBA_AR, NBA_CARD_SUMMARY, NBA_CARD_MATCH, nbaFetchDay, nbaPhase, nbaSummaryTick, nbaGameTick, nbaCardUrl, nbaParseEvent, nbaSummaryCaption, nbaGameCaption, nbaSeriesLine, NBA_TEAMS, nbaResolveTri, nbaCanonicalId, nbaSameGame, nbaEtDate, nbaPreDispatchFailure, NBA_ID_LEGACY_UNTIL, NBA_SERIES_PHASES, nbaSeriesRecord, nbaPost, nbaClaimLeg, nbaSeriesId, cleanTeamAr, gemName, cleanAr, wdLabels, lev, LR, feedJob, feedSplitTick, feedSplitStart, feedSplitFinish, feedSelfUrl, feedCallSelf, feedCallVia, feedHasTransport, feedWatchdogStale, feedAuthOk, FEED_SPLIT_STALE_MS, FEED_SPLIT_TIMEOUT_MS, d1On, d1ClaimOne, d1ClaimMany, d1MarkGoal, d1MarkClaim, d1Unclaim, d1BlockDelete, d1BlockHas, d1ClaimGet, d1ClaimGetMany, d1PostedTriples, d1PostedTriplesAll, d1ClaimGetAny, claimHeld, claimHeldMany, claimHeldFb, d1RoundGet, d1RoundPut, d1RoundPutSafe, d1RoundPosted, d1SnapGet, d1GuardInsert, d1GuardRead, d1GuardReadFm, guardFilterFm, d1Cleanup, d1Reconcile, d1Backfill, d1NoteFallback, d1NoteFallbackMany, d1FbAdd, d1FbAddMany, d1FbList, d1FbLock, d1FbUnlock, d1FbClear, d1FbRemove, d1CancelFallbacks, d1MirrorAdd, d1MirrorList, d1MirrorRemove, d1MirrorReconcile, D1_MIRROR_KEY, guardBufRestore, kcPrune, D1_FB_KEY, guardLogRows, GUARD_LOG_KEEP_ROWS, stNextRoundCheck, stWikiRowsFromText, ftSkippedMark, bannedDropLog, FEED_KO_MAX_AGE_MS, actorStaleCheck, COACH_OVERRIDES, coachOverrideFor, nameFits, skelH, nameOK, bareFirstName, FIRST_N, PLAYERS_TEAM, PLAYERS_AR_VALUES, bareNameOverride, BARE_NAME_OVERRIDES, plc, NM_W, NICK, f_isRepost, tsdbParseKo }
 export const getCard = () => CARD;
 export const getKvLvl = () => KV_LVL;
 export const setDoQPct = (v) => { DO_Q_PCT = +v || 0; DO_Q_AT = Date.now(); }; // DO RADICAL (2026-11-19): test hook — set the DO-usage signal directly
