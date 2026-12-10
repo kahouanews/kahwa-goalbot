@@ -8019,10 +8019,555 @@ async function woopPost(env, text, image = "", video = "", fbType = "post") {
 }
 // ===== Zernio (2nd publisher, free: 100 FB posts/day, 25/h, 60 req/min). Success ONLY when the Facebook entry is "published" =====
 // Secret ZERNIO_KEY (profile-scoped key "kahwa-goalbot-worker"), var ZERNIO_ON=true, ZERNIO_ACCOUNT, ZERNIO_DAILY. KV zskip / zday:<date> / zok / zerr.
-async function zernioFind(api, H, text, why) { // -> {ok, pid, why}; found & not failed = published/going out; lookup impossible = assumed (never risk a duplicate)
+// ===== Zernio v2 migration (goalbot wave, 10 Dec 2026) =====
+// Unified design: ZERNIO-V2-UNIFIED-DESIGN.md §11.2; observed facts:
+// IMPLEMENTATION-BRIEF-OBSERVED-FACTS.md (10 Dec 2026 ~00:25 CET).
+// Per-call flags (env vars, default OFF = the retained v1 call runs; the
+// owner flips each ON per call after proof). No flag changes a live gate, a
+// secret, a schedule, or a counter name — only which Zernio API version a
+// call uses:
+//   ZERNIO_V2_ACCOUNTS (B8 ?ztest=1 listAccounts), ZERNIO_V2_HEALTH (B6 /health zerP listAccounts + stored-health companion), ZERNIO_V2_PUBHEALTH (B5 pubHealth live health-check POST + stored companion), ZERNIO_V2_FIND (B1 listPosts), ZERNIO_V2_GET (B3 getPost), ZERNIO_V2_POLL (B3/B2 job poll), ZERNIO_V2_DELETE (B4 deletePost), ZERNIO_V2_ZTEST2 (B7 ?ztest=2 create+delete), ZERNIO_V2_POST (B2 createPost/job).
+// v2 answers a BARE Post (no `post` wrapper); `_id` is now `id`; list
+// endpoints answer `{data, pagination}` with cursor pagination (`page` is a
+// 400 `unknown_field`). A leg `error` is an OBJECT {message, category,
+// source} or null — never a string; read `platforms[].error?.message`,
+// never `errorMessage`. ONLY the leg status "published" counts as published;
+// every other observed leg status is named in the `why` string, never guessed.
+// On an unexpected v2 shape or a 5xx the call logs `zernio_v2_shape_mismatch`
+// and falls back to the retained v1 code for that one call — EXCEPT the
+// create: once a v2 create was sent, a v1 re-POST would risk a duplicate, so
+// a sent-create fallback reconciles via zernioFind first and re-POSTs via v1
+// only when the reconcile proves nothing landed (design §3.4; Zernio's own
+// 24 h duplicate_content dedupe is the second guard).
+// U1 CORRECTION (observed 10 Dec 2026, overrides design §6.2 as written):
+// the live POST /v2/accounts/{id}/health-checks returns NO canPost, NO
+// needsReconnect, NO tokenExpiresAt; tokenStatus = {valid, expiresAt: null,
+// expiresIn: "Never expires" (string — NEVER parse it)}. The STORED GET
+// /v2/accounts/{id}/health HAS needsReconnect, canPost, tokenExpiresAt,
+// disconnectReason, issues[]. So B6's companion is the STORED GET (it
+// supplies fields the live endpoint does not emit; stored NEVER proves
+// liveness — B5's live POST stays the liveness probe). B5 takes status /
+// tokenValid / issues / cls from the live POST and canPost + tokenExpiresAt
+// from the stored GET companion (canPost falls back to deriving from live
+// permissions.posting required-scopes-granted when the stored read fails).
+const ZERNIO_V2 = "https://api.zernio.com/v2";
+const zernioV2On = (env, name) => env[name] === "true";
+// Diagnostic KV write for v2 mismatches (14-day TTL, same as zok/zerr).
+// A KV refusal never fails the call — the fallback still runs.
+async function zernioV2Log(env, k, o) { try { await env.STATE.put(k, JSON.stringify({ t: new Date().toISOString(), ...o }).slice(0, 2000), { expirationTtl: 1209600 }); } catch {} }
+// Retry-After wait, bounded for in-worker retries: honour the header up to
+// 10 s; a longer wait is not feasible inside a Worker handler — a retry after
+// the cap still reuses the SAME Idempotency-Key, so it replays rather than
+// duplicates. Absent/invalid header -> 5 s (design §3.2).
+const zernioRetryWaitMs = (r) => { const v = parseInt(r.headers.get("retry-after") || "", 10); if (!isNaN(v) && v > 0) return Math.min(v, 10) * 1000; return 5000; };
+const zernioFbLeg = (p) => (p?.platforms || []).find((x) => x.platform === "facebook") || {};
+// Job id from a 202: Location: /v2/jobs/job_post_{id} first, then body fields.
+const zernioJobIdFrom = (r, d) => { let loc = ""; try { loc = r.headers.get("location") || ""; } catch {} const m = /\/v2\/jobs\/([A-Za-z0-9_-]+)/.exec(loc || ""); if (m) return m[1]; if (typeof d?.jobId === "string") return d.jobId; if (typeof d?.job?.id === "string") return d.job.id; return null; };
+// v2 listAccounts with cursor pagination (≤10 pages). Returns the account
+// array, or null when the v2 shape/5xx must fall back to the v1 list.
+// (A fetch throw propagates to the caller, which logs and falls back.)
+async function zernioListAccountsV2(H) {
+  const out = [];
+  let cursor = null;
+  for (let page = 0; page < 10; page++) {
+    const r = await fetch(ZERNIO_V2 + "/accounts" + (cursor ? "?cursor=" + encodeURIComponent(cursor) : ""), { signal: AbortSignal.timeout(10000), headers: H });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok || !Array.isArray(d?.data)) return null;
+    out.push(...d.data);
+    const pg = d.pagination || {};
+    if (!pg.hasMore || !pg.nextCursor) break;
+    cursor = pg.nextCursor;
+  }
+  return out;
+}
+
+// B1 (v2): GET /v2/posts?limit=10&sort=created-desc, cursor page 2 (design §8).
+// Returns {ok, pid, why, published} like zernioFind, or {fellBack:true} when
+// the v2 shape/5xx must fall back to the retained v1 list. A pre-send budget
+// error means the lookup NEVER ran — it returns {budget:true} (g67 F5),
+// never a phantom "assumed" and never a fallback (the v1 list would hit the
+// same budget wall).
+async function zernioFindV2(env, H, text, why) {
+  try {
+    const L = [];
+    let cursor = null;
+    for (let page = 0; page < 2; page++) {
+      const url = ZERNIO_V2 + "/posts?limit=10&sort=created-desc" + (cursor ? "&cursor=" + encodeURIComponent(cursor) : "");
+      const r = await fetch(url, { headers: H, signal: AbortSignal.timeout(12000) });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok || !Array.isArray(d?.data)) throw new Error("list shape " + r.status);
+      L.push(...d.data);
+      const pg = d.pagination || {};
+      if (!pg.hasMore || !pg.nextCursor) { await zernioV2Log(env, "zernio_find_singlepage", { why }); break; } // no cursor = no more results; never synthesize page=2
+      cursor = pg.nextCursor;
+    }
+    const fb = (p) => (p?.platforms || []).find((x) => x.platform === "facebook") || {};
+    const match = (L2) => (L2 || []).find((p) => String(p.content || "").trim() === String(text).trim() && Date.now() - Date.parse(p.createdAt || 0) < 900e3);
+    const hit = match(L);
+    if (hit) {
+      const st = fb(hit).status || hit.status;
+      return st === "failed" || st === "cancelled" ? { ok: false, pid: hit.id, why: why + " | found " + st, published: false } : { ok: true, pid: hit.id, why: "found after error (" + st + ")", published: st === "published" };
+    }
+    return { ok: false, pid: null, why: why + " | not created", published: false };
+  } catch (e) {
+    if (isPreSendErr(e)) return { ok: false, pid: null, why: "budget: lookup never sent", budget: true };
+    await zernioV2Log(env, "zernio_v2_shape_mismatch", { call: "listPosts", err: String(e).slice(0, 200) });
+    return { fellBack: true };
+  }
+}
+
+// B3 read helpers. v2 getPost answers a BARE Post (no `post` wrapper).
+// {st, err, notFound} — st is the facebook leg status (or the post status
+// when there is no leg); {fellBack:true} when the v2 shape/5xx must fall back.
+async function zernioGetPostV1(env, H, pid) {
+  try {
+    const r = await fetch(`https://zernio.com/api/v1/posts/${pid}`, { headers: H, signal: AbortSignal.timeout(10000) });
+    const d = await r.json().catch(() => ({}));
+    const p = d?.post;
+    if (!p) return { st: null, err: null, notFound: false };
+    return { st: zernioFbLeg(p).status || p.status || null, err: zernioFbLeg(p).errorMessage || null, notFound: false };
+  } catch { return { st: null, err: null, notFound: false }; }
+}
+async function zernioGetPostV2(env, H, pid) {
+  let r, d;
+  try {
+    r = await fetch(`${ZERNIO_V2}/posts/${pid}`, { headers: H, signal: AbortSignal.timeout(10000) });
+    d = await r.json().catch(() => ({}));
+  } catch (e) {
+    await zernioV2Log(env, "zernio_v2_shape_mismatch", { call: "getPost", err: String(e).slice(0, 200) });
+    return { fellBack: true };
+  }
+  if (r.status === 404 && d?.error?.code === "post_not_found") return { st: null, err: null, notFound: true };
+  if (!r.ok || typeof d?.id !== "string") {
+    await zernioV2Log(env, "zernio_v2_shape_mismatch", { call: "getPost", status: r.status, body: JSON.stringify(d).slice(0, 200) });
+    return { fellBack: true };
+  }
+  const leg = zernioFbLeg(d);
+  return { st: leg.status || d.status || null, err: leg.error?.message || null, notFound: false };
+}
+// B3: getPost behind its per-call flag; v2 shape/5xx falls back to the v1 GET.
+async function zernioReadPost(env, H, pid) {
+  if (zernioV2On(env, "ZERNIO_V2_GET")) {
+    const r2 = await zernioGetPostV2(env, H, pid);
+    if (!r2.fellBack) return r2;
+  }
+  return zernioGetPostV1(env, H, pid);
+}
+
+// B4: DELETE-cancel. v2 answers 200 {deleted:true}; GET-after-DELETE 404s
+// `post_not_found` (observed 10 Dec). Returns {deleted, gone, assumed}.
+// A v2 5xx (or a 2xx without the expected shape) logs and falls back to the
+// retained v1 DELETE; any other 4xx (incl. 400 invalid_resource_state =
+// already published) is a definitive answer -> assumed, and the caller
+// ALWAYS re-reads after a delete before the next leg (design §3.4).
+async function zernioDeleteV1(env, H, pid) {
+  const r3 = await fetch(`https://zernio.com/api/v1/posts/${pid}`, { method: "DELETE", headers: H, signal: AbortSignal.timeout(10000) }).catch(() => null);
+  if (r3 && (r3.status === 200 || r3.status === 204)) return { deleted: true, gone: false, assumed: false };
+  return { deleted: false, gone: false, assumed: true }; // v1 rule: 400 "published" or no clean cancel -> it went out
+}
+async function zernioCancelPost(env, H, pid) {
+  if (zernioV2On(env, "ZERNIO_V2_DELETE")) {
+    let r, d;
+    try {
+      r = await fetch(`${ZERNIO_V2}/posts/${pid}`, { method: "DELETE", headers: H, signal: AbortSignal.timeout(10000) });
+      d = await r.json().catch(() => ({}));
+    } catch (e) {
+      await zernioV2Log(env, "zernio_v2_shape_mismatch", { call: "deletePost", err: String(e).slice(0, 200) });
+      return zernioDeleteV1(env, H, pid);
+    }
+    if (r.status === 204) return { deleted: true, gone: false, assumed: false }; // confirmed delete, no body
+    if (r.status === 200 && d?.deleted === true) return { deleted: true, gone: false, assumed: false };
+    if (r.status === 404 && d?.error?.code === "post_not_found") return { deleted: true, gone: true, assumed: false }; // already gone
+    if (r.status >= 500 || (r.status >= 200 && r.status < 300 && typeof d?.deleted !== "boolean")) {
+      await zernioV2Log(env, "zernio_v2_shape_mismatch", { call: "deletePost", status: r.status, body: JSON.stringify(d).slice(0, 200) });
+      return zernioDeleteV1(env, H, pid);
+    }
+    return { deleted: false, gone: false, assumed: true }; // e.g. 400 invalid_resource_state (already published) -> it went out; caller re-reads to confirm
+  }
+  return zernioDeleteV1(env, H, pid);
+}
+
+// B3/B2 (v2): job poll — GET /v2/jobs/{jobId} at 5 s, 14-poll budget (design §3.3).
+// Returns {terminal:"succeeded"|"failed"|"partial"|"published"|"cancelled"|
+// "running"|"job404", job, st, err}. When ZERNIO_V2_POLL is OFF the poll
+// reads the post via the retained v1 GET (the job id is then unused); a v2
+// 5xx/shape-mismatch on one read logs and falls back to the retained v1 GET
+// of the post for that read; a 404 job is returned for the caller to
+// reconcile via zernioFind.
+async function zernioPollJobV2(env, H, jobId, pid) {
+  const useV2 = zernioV2On(env, "ZERNIO_V2_POLL");
+  let st = null, err = null;
+  for (let i = 0; i < 14; i++) {
+    await new Promise((res) => setTimeout(res, 5000));
+    if (!useV2) {
+      const v1 = await zernioGetPostV1(env, H, pid);
+      if (v1.st) { st = v1.st; err = v1.err; if (["published", "failed", "cancelled"].includes(st)) return { terminal: st, st, err }; }
+      continue;
+    }
+    let r, d;
+    try {
+      r = await fetch(`${ZERNIO_V2}/jobs/${jobId}`, { headers: H, signal: AbortSignal.timeout(10000) });
+      d = await r.json().catch(() => ({}));
+    } catch (e) {
+      await zernioV2Log(env, "zernio_v2_shape_mismatch", { call: "getJob", err: String(e).slice(0, 200) });
+      const v1 = await zernioGetPostV1(env, H, pid);
+      if (v1.st) { st = v1.st; err = v1.err; if (["published", "failed", "cancelled"].includes(st)) return { terminal: st, st, err }; }
+      continue;
+    }
+    if (r.ok && typeof d?.status === "string") {
+      if (d.status === "succeeded" || d.status === "failed" || d.status === "partial") return { terminal: d.status, job: d, st, err };
+      if (d.status !== "queued" && d.status !== "running") await zernioV2Log(env, "zernio_v2_shape_mismatch", { call: "getJob", status: d.status });
+      continue; // queued/running: keep polling
+    }
+    if (r.status === 404) return { terminal: "job404", st, err };
+    await zernioV2Log(env, "zernio_v2_shape_mismatch", { call: "getJob", status: r.status, body: JSON.stringify(d).slice(0, 200) });
+    const v1 = await zernioGetPostV1(env, H, pid);
+    if (v1.st) { st = v1.st; err = v1.err; if (["published", "failed", "cancelled"].includes(st)) return { terminal: st, st, err }; }
+  }
+  return { terminal: "running", st, err };
+}
+
+// B2 (v2): POST /v2/posts with `platformOptions` (not `platformSpecificData`),
+// `publishNow: true`, no conflicting fields, one random-UUID Idempotency-Key
+// per logical request reused across that request's retries (design §4).
+// `ok` is the chain decision (stop vs fall through to the next leg — true
+// also covers "assumed published" and "race accepted", which must stop the
+// chain to avoid a duplicate); `verified` drives the zok/zokday record and
+// is true ONLY on job `succeeded` + legs `published` (or a sync
+// all-published read, or a reconcile/find that confirms `published`) — never
+// on a 202, a running job, a partial, a delete, or a 201-on-publishNow
+// (draft-trap, design §3.5). Returns true/false/"budget" like zernioPost,
+// or {fellBack:true} when the v2 create provably never landed AND the
+// reconcile proves nothing landed (design §1.3 + §3.4; after a 2xx the post
+// exists and is never re-posted). The 4x5 s v1 poll becomes a 14x5 s job
+// poll (design §3.3 — a publish job takes longer than a status read; the
+// extension is documented here and in the PR).
+// Shared verified-success marker (v1 + v2): the contract test C-KEY-09 pins
+// exactly ONE zokday bump call site in this file, so both
+// publish paths record through this helper — never a second inline call.
+async function zernioMarkOk(env, pid, fbType) {
+  await env.STATE.put("zok", JSON.stringify({ t: new Date().toISOString(), pid, type: fbType }), { expirationTtl: 1209600 });
+  await bumpOkDay(env, "zokday:"); // zokday = verified successes only
+}
+async function zernioPostV2(env, text, image = "", video = "", fbType = "post") {
+  if (env.ZERNIO_ON !== "true" || !env.ZERNIO_KEY) return false;
+  if (await env.STATE.get("zskip")) return false; // 429 cooldown
+  const day = "zday:" + new Date().toISOString().slice(0, 10);
+  if (await zernioCapped(env)) return false; // same cap gate as the v1 path
+  const media = video || image;
+  if (fbType === "story" && !media) return false;
+  const ent = { platform: "facebook", accountId: env.ZERNIO_ACCOUNT || "6adfe7ed36dd6c3b8548414a" };
+  if (fbType === "story" || fbType === "reel") ent.platformOptions = { contentType: fbType };
+  const body = { content: text, platforms: [ent], publishNow: true };
+  if (media) body.mediaItems = video ? [{ type: "video", url: video }] : asList(image).map((u) => ({ type: "image", url: u })); // album = several images
+  const H = { "content-type": "application/json", authorization: "Bearer " + env.ZERNIO_KEY.trim(), "user-agent": "kahwa-goalbot" };
+  const idem = crypto.randomUUID();
+  const finish = async (ok, verified, why, pid) => {
+    await kcIncr(env, day); // zday = ATTEMPTS (same rule as the v1 path; a budget failure never reaches here, so it never burns the cap)
+    if (ok && verified) { await zernioMarkOk(env, pid, fbType); } // zokday = verified successes only (via zernioMarkOk — C-KEY-09 pins one call site)
+    else await env.STATE.put("zerr", JSON.stringify({ t: new Date().toISOString(), why, pid, type: fbType, text: text.slice(0, 80) }), { expirationTtl: 1209600 }); // an unverified chain-stop is recorded as the last error (with its why) — the watchdog only alerts on a real Graph class in the why, so this cannot false-alarm
+    return ok;
+  };
+  const lookup = async (why) => { // content lookup; "budget" when it never ran, else the find result
+    const f = await zernioFind(ZERNIO_V2 + "/posts", H, text, why, env);
+    if (f.budget) return "budget";
+    return f;
+  };
+  const reconcile = async (why) => { // ambiguous outcome: look it up before any fall-through (design §3.4)
+    const f = await lookup(why);
+    if (f === "budget") return "budget";
+    if (f.ok) return finish(true, f.published === true, "reconciled: " + f.why, f.pid || null);
+    return finish(false, false, why + " | reconciled not found", null);
+  };
+  let sent = false;
+  try {
+    let r, d;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      r = await fetch(ZERNIO_V2 + "/posts", { method: "POST", signal: AbortSignal.timeout(45000), headers: { ...H, "Idempotency-Key": idem }, body: JSON.stringify(body) });
+      sent = true;
+      d = await r.json().catch(() => ({}));
+      if (r.status === 429 && attempt === 0 && !r.headers.get("retry-after")) { await new Promise((res) => setTimeout(res, 5000)); continue; } // no header: fixed 5 s, retry once, SAME key (design §3.2)
+      if (r.status === 409 && d?.error?.code === "idempotency_conflict" && attempt === 0) { await new Promise((res) => setTimeout(res, zernioRetryWaitMs(r))); continue; } // same key in flight: wait, retry SAME key
+      break;
+    }
+    const code = d?.error?.code || null;
+    let pid = (d && typeof d.id === "string") ? d.id : null;
+    if (!pid && d?.post && typeof d.post._id === "string") { // v1-shaped body on the v2 endpoint: unexpected, but the id is usable
+      await zernioV2Log(env, "zernio_v2_shape_mismatch", { call: "createPost", note: "v1-shaped body on v2 endpoint" });
+      pid = d.post._id;
+    }
+    const leg = zernioFbLeg(d);
+    const st = leg.status || null, err = leg.error?.message || null;
+    if (r.status === 402 && code === "workspace_billing_required") {
+      return finish(false, false, "402 workspace_billing_required (free workspace blocks v2 writes; writes stay on v1)", pid);
+    }
+    if (r.status === 409 && code === "duplicate_content") {
+      const exId = d?.error?.details?.existingPostId || d?.details?.existingPostId || null;
+      if (!exId) return reconcile("409 dup (no existingPostId)");
+      pid = exId;
+      const read = await zernioReadPost(env, H, exId);
+      if (read.notFound) return finish(false, false, "409 dup gone (404 post_not_found)", exId);
+      if (read.st === "published") return finish(true, true, "409 dup published", exId);
+      if (read.st === "failed" || read.st === "cancelled") return finish(false, false, "409 dup " + read.st, exId);
+      if (read.st) return finish(true, false, "409 dup " + read.st + " (exists, assumed — not counted as zok)", exId);
+      return reconcile("409 dup (read unreadable)"); // g67 F2, v2 form: the GET came back unreadable — fall back to the content lookup instead of failing the leg and duplicating a post Zernio says already exists
+    }
+    if (r.status === 409 && code === "idempotency_conflict") {
+      return reconcile("409 idempotency_conflict (still in flight after same-key retry)");
+    }
+    if (r.status === 429) {
+      const ra = Math.max(60, Math.min(3600, parseInt(r.headers.get("retry-after") || "300") || 300));
+      await env.STATE.put("zskip", "429", { expirationTtl: ra });
+      return finish(false, false, "429 " + JSON.stringify(d).slice(0, 250), pid);
+    }
+    if (r.status === 400 && code === "unknown_field") {
+      return finish(false, false, "400 unknown_field (caller bug, no fall-through): " + String(d?.error?.message || "").slice(0, 200), pid);
+    }
+    if (r.status === 400 && code === "missing_required_field") {
+      return finish(false, false, "400 missing_required_field (caller bug, no fall-through): " + String(d?.error?.message || "").slice(0, 200), pid);
+    }
+    if (r.status >= 500) return reconcile(r.status + " ambiguous");
+    if (r.status === 202) {
+      const jobId = zernioJobIdFrom(r, d);
+      if (!jobId) {
+        const f = await lookup("202 accepted, job id unreadable");
+        if (f === "budget") return "budget";
+        if (f.ok) return finish(true, f.published === true, "202 accepted, job unreadable; find: " + f.why, f.pid || pid);
+        return finish(true, false, "202 accepted, job id unreadable — assumed publishing (no re-post, not counted as zok)", pid);
+      }
+      const poll = await zernioPollJobV2(env, H, jobId, pid);
+      if (poll.terminal === "succeeded") {
+        const postId = (poll.job?.result?.postId) || pid;
+        const read = await zernioReadPost(env, H, postId);
+        if (read.notFound) return finish(false, false, "job succeeded but post gone (404 post_not_found)", postId);
+        if (read.st === "published") return finish(true, true, "job succeeded, leg published", postId);
+        if (read.st === "failed" || read.st === "cancelled") return finish(false, false, "job succeeded but leg " + read.st + (read.err ? " " + read.err.slice(0, 200) : ""), postId);
+        return finish(false, false, "job succeeded but leg " + (read.st || "unreadable") + " (not published)", postId);
+      }
+      if (poll.terminal === "published") return finish(true, true, "poll read published", pid);
+      if (poll.terminal === "failed" || poll.terminal === "partial" || poll.terminal === "cancelled") {
+        const msgs = (poll.job?.errors || []).map((e) => e.message).filter(Boolean);
+        const detail = msgs.length ? ": " + msgs.join("; ").slice(0, 200) : (poll.err ? " " + String(poll.err).slice(0, 200) : "");
+        return finish(false, false, "job " + poll.terminal + detail, pid);
+      }
+      if (poll.terminal === "job404") return reconcile("job gone (404)");
+      // Still running at budget exhaustion (design §3.4): DELETE, then RE-READ.
+      const cancel = await zernioCancelPost(env, H, pid);
+      const read = await zernioReadPost(env, H, pid);
+      if (read.notFound) return finish(false, false, "poll budget exhausted; delete confirmed (post gone)", pid);
+      if (read.st === "cancelled" || read.st === "failed") return finish(false, false, "poll budget exhausted; delete confirmed (" + read.st + ")", pid);
+      if (read.st === "published") return finish(true, true, "poll budget exhausted; post published anyway", pid);
+      await zernioV2Log(env, "zernio_race_accepted", { pid, st: read.st || "unknown", delete: cancel.deleted ? "ok" : "unconfirmed" });
+      return finish(true, false, "poll budget exhausted; still " + (read.st || "publishing") + " after delete — race accepted, no next leg (not counted as zok)", pid);
+    }
+    if (r.status === 201) {
+      // Draft-trap (design §3.2/§5): a 201 on a publishNow body means
+      // publishNow was dropped — the post was saved, not published. Fail
+      // loudly, do not count zok, never silently leave a draft.
+      return finish(false, false, "expected 202 for publishNow, got 201 (draft-trap)", pid);
+    }
+    if ((r.status === 200 || r.status === 207) && pid) {
+      // Sync publish (rare; 207 unconfirmed — the leg-status read decides).
+      if (st === "published") return finish(true, true, r.status + " sync published", pid);
+      if (st === "failed" || st === "cancelled") return finish(false, false, r.status + " leg " + st + (err ? " " + err.slice(0, 200) : ""), pid);
+      return finish(false, false, r.status + " leg " + (st || "unreadable") + " (partial = failure)", pid);
+    }
+    if ([200, 201, 207].includes(r.status) && !pid) {
+      // 2xx without a usable bare-Post id: the create LANDED — never re-post.
+      await zernioV2Log(env, "zernio_v2_shape_mismatch", { call: "createPost", status: r.status, body: JSON.stringify(d).slice(0, 200) });
+      return reconcile(r.status + " ambiguous (no bare-Post id)");
+    }
+    return finish(false, false, r.status + " " + JSON.stringify(d).slice(0, 250), pid);
+  } catch (e) {
+    const why = String(e).slice(0, 300);
+    if (!sent) {
+      // Nothing was (provably) sent: look it up; if the lookup finds it, it
+      // went out (never re-post); if the lookup proves nothing landed, fall
+      // back to the retained v1 create for this one call. A pre-send budget
+      // error returns "budget" (the v1 create would hit the same wall).
+      const f = await lookup(why);
+      if (f === "budget") return "budget";
+      if (f.ok) return finish(true, f.published === true, "reconciled: " + f.why, f.pid || null);
+      await zernioV2Log(env, "zernio_v2_shape_mismatch", { call: "createPost", err: why.slice(0, 200) });
+      return { fellBack: true };
+    }
+    return reconcile(why + " (reconcile after send)");
+  }
+}
+
+// B5 (v2): LIVE POST /v2/accounts/{id}/health-checks with a 5 s cap (U6: the
+// live check routinely takes 2.5–3.3 s, so the old 2.5 s cap timed out most
+// runs; design §6.1 prescribes the raise. NOTE the watchdog-budget tension:
+// the comment above pubHealth records 5+8+5=18 > the 15 s publishers budget
+// — re-measure the live latency at ?ptest=read after merge; if the live
+// check routinely exceeds 5 s, follow the design's periodic-live alternative,
+// do not decide that now.)
+// U1 CORRECTION (observed 10 Dec 2026, overrides design §6.2 as written):
+// the live POST returns NO canPost, NO needsReconnect, NO tokenExpiresAt;
+// tokenStatus.expiresAt is null and expiresIn is the STRING "Never expires"
+// — NEVER parse it (Date.parse -> NaN kills the expiry alarm). canPost +
+// tokenExpiresAt come from the STORED GET /v2/accounts/{id}/health
+// companion (stored supplies fields the live endpoint does not emit; stored
+// NEVER proves liveness — the live POST stays the liveness probe for
+// status/tokenValid/issues). canPost falls back to deriving from live
+// permissions.posting (every required scope granted) when the stored read
+// fails; tokenExpiresAt falls back to null. `missing` has no v2 source —
+// null, documented drop (the watchdog does not read it).
+// Returns the mapped zernioHealth object, or {fellBack:true} when the live
+// POST fails (network/timeout) or mismatches (5xx / 200 without a status +
+// boolean tokenValid) — the caller then runs the retained v1 GET.
+async function zernioPubHealthV2(env, zid, T) {
+  const H = { authorization: "Bearer " + env.ZERNIO_KEY.trim(), "user-agent": "kahwa-goalbot" };
+  const storedP = (async () => {
+    try {
+      const r = await fetch(`${ZERNIO_V2}/accounts/${zid}/health`, { signal: T(2500), headers: H });
+      const j = await r.json().catch(() => null);
+      if (!r.ok || !j || typeof j.status !== "string") return null;
+      return j;
+    } catch { return null; }
+  })();
+  let r, j;
+  try {
+    r = await fetch(`${ZERNIO_V2}/accounts/${zid}/health-checks`, { method: "POST", signal: T(5000), headers: H });
+    j = await r.json().catch(() => ({}));
+  } catch (e) {
+    await zernioV2Log(env, "zernio_v2_shape_mismatch", { call: "health-check", err: String(e).slice(0, 200) });
+    return { fellBack: true };
+  }
+  if (r.status >= 500 || (r.status === 200 && (!j || typeof j.status !== "string" || !j.tokenStatus || typeof j.tokenStatus.valid !== "boolean"))) {
+    await zernioV2Log(env, "zernio_v2_shape_mismatch", { call: "health-check", status: r.status, body: JSON.stringify(j).slice(0, 200) });
+    return { fellBack: true };
+  }
+  const s = await storedP;
+  const posting = Array.isArray(j?.permissions?.posting) ? j.permissions.posting : [];
+  const required = posting.filter((p) => p.required);
+  const canPostLive = required.length ? required.every((p) => p.granted === true) : null;
+  const canPost = s && typeof s.canPost === "boolean" ? s.canPost : canPostLive;
+  return { http: r.status, status: j.status, tokenValid: j?.tokenStatus?.valid, needsRefresh: j?.tokenStatus?.needsRefresh, expiresIn: j?.tokenStatus?.expiresIn, canPost, tokenExpiresAt: (s && typeof s.tokenExpiresAt === "string") ? s.tokenExpiresAt : null, missing: null, issues: (j?.issues || []).slice(0, 4).map((x) => String(x).slice(0, 200)), cls: classifyFbErr((j?.issues || []).join(" ")) };
+}
+
+// B6 (v2): /health zerP — listAccounts + the STORED health companion.
+// U1 CORRECTION: the companion is the STORED GET /v2/accounts/{id}/health
+// (it HAS needsReconnect, canPost, tokenExpiresAt, disconnectReason — the
+// live POST does not emit them); stored NEVER proves liveness — the live
+// POST in pubHealth (B5) is the liveness probe, and it runs in parallel in
+// the same /health response. Output shape UNCHANGED:
+// {http, acct:{isActive, enabled, needsReconnection, platformStatus,
+// reason, tokenExpiresAt, rateLimitedUntil}} — the fields the watchdog
+// actually reads (kahwa-watchdog.js L48–51, L127–129). `enabled` is set
+// from `isActive` (the watchdog gates on enabled === false);
+// `rateLimitedUntil` has no v2 source and is unread — null, documented
+// drop. If EITHER the v2 list or the stored companion fails/mismatches,
+// the whole call falls back to the retained v1 code below (one consistent
+// version per call).
+async function zernioAcctForHealth(env) {
+  const T = (ms) => AbortSignal.timeout(ms);
+  const zid = env.ZERNIO_ACCOUNT || "6adfe7ed36dd6c3b8548414a";
+  const H = { authorization: "Bearer " + env.ZERNIO_KEY.trim(), "user-agent": "kahwa-goalbot" };
+  if (zernioV2On(env, "ZERNIO_V2_HEALTH")) {
+    try {
+      const safe = async (p) => { try { return await p; } catch { return null; } };
+      const [lr, sr] = await Promise.all([
+        safe(fetch(`${ZERNIO_V2}/accounts`, { signal: T(2500), headers: H })),
+        safe(fetch(`${ZERNIO_V2}/accounts/${zid}/health`, { signal: T(2500), headers: H })),
+      ]);
+      if (!lr || !sr) throw new Error("acct/health fetch failed");
+      const lj = await lr.json().catch(() => null);
+      const sj = await sr.json().catch(() => null);
+      const a = (lj?.data || []).find((x) => x.id === zid);
+      if (!lr.ok || !a || !sr.ok || !sj || typeof sj.status !== "string") throw new Error("acct/health shape " + lr.status + "/" + sr.status);
+      const isActive = a.status === "connected";
+      return { http: lr.status, acct: { isActive, enabled: isActive, needsReconnection: sj.needsReconnect, platformStatus: a.platformStatus, reason: sj.disconnectReason ?? null, tokenExpiresAt: sj.tokenExpiresAt ?? null, rateLimitedUntil: null } };
+    } catch (e) {
+      await zernioV2Log(env, "zernio_v2_shape_mismatch", { call: "listAccounts+health", err: String(e).slice(0, 200) });
+      // fall through to the retained v1 code below
+    }
+  }
+  const r = await fetch("https://zernio.com/api/v1/accounts", { signal: T(2500), headers: H });
+  const j = await r.json().catch(() => null);
+  const a = (j?.accounts || []).find((x) => x._id === zid);
+  return { http: r.status, acct: a ? { isActive: a.isActive, enabled: a.enabled, needsReconnection: a.needsReconnection, platformStatus: a.platformStatus, reason: a.platformStatusReason, tokenExpiresAt: a.tokenExpiresAt, rateLimitedUntil: a.rateLimitedUntil } : null };
+}
+
+// B8: ?ztest=1 — live Zernio account list. Output shape UNCHANGED:
+// {status, accounts:[{id, platform, name, active}]}. v2: `id` (was `_id`);
+// `active` from `status === "connected"` (the v2 list has no `isActive`).
+// Any v2 failure logs `zernio_v2_shape_mismatch` and falls back to the
+// retained v1 list.
+async function zernioTestAccounts(env) {
+  const H = { authorization: "Bearer " + env.ZERNIO_KEY.trim(), "user-agent": "kahwa-goalbot" };
+  if (zernioV2On(env, "ZERNIO_V2_ACCOUNTS")) {
+    try {
+      const accs = await zernioListAccountsV2(H);
+      if (!accs) throw new Error("listAccounts shape");
+      return { status: 200, accounts: accs.map((a) => ({ id: a.id, platform: a.platform, name: a.username, active: a.status === "connected" })) };
+    } catch (e) {
+      await zernioV2Log(env, "zernio_v2_shape_mismatch", { call: "listAccounts", err: String(e).slice(0, 200) });
+      // fall through to the retained v1 list below
+    }
+  }
+  const r = await fetch("https://zernio.com/api/v1/accounts", { headers: H });
+  const d = await r.json().catch(() => null);
+  return { status: r.status, accounts: (d?.accounts || []).map((a) => ({ id: a._id, platform: a.platform, name: a.username, active: a.isActive })) };
+}
+
+// B7 deterministic Idempotency-Key: sha256 of the fixed test-post identity,
+// so repeated owner probes replay instead of creating duplicates (design §4).
+async function zernioTestKey(env) {
+  const ident = ["ztest2", "TEST worker (scheduled 2027, deleted)", env.ZERNIO_ACCOUNT || "6adfe7ed36dd6c3b8548414a", "2027-06-01T10:00:00Z", "story"].join(":");
+  const h = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(ident));
+  return [...new Uint8Array(h)].map((x) => x.toString(16).padStart(2, "0")).join("");
+}
+// B7: ?ztest=2 — non-public create test: schedule a Zernio story for 2027,
+// read it back, delete it (X-Kahwa-Key). v2: deterministic Idempotency-Key
+// (zernioTestKey); createPost 2027-06-01T10:00:00Z (valid); read back the
+// bare Post — this is what captures the U5 leg vocabulary from the deployed
+// path; deletePost. Expect 201 (future schedule), delete -> 200
+// {deleted:true}. Returns the old {create, status, id, delete} plus `read`
+// (GET-back HTTP status), `legs` (the read-back platforms array — the U5
+// vocabulary) and `deleted` (the DELETE body's deleted flag). The v2
+// create/read/delete here are direct v2 calls, NOT the flag-gated helpers
+// (ZERNIO_V2_GET/ZERNIO_V2_DELETE) — this probe is its own call site and
+// must read back the v2 post it just created even when those flags are OFF.
+async function zernioTestCreate(env) {
+  const H = { "content-type": "application/json", authorization: "Bearer " + env.ZERNIO_KEY.trim(), "user-agent": "kahwa-goalbot" };
+  if (zernioV2On(env, "ZERNIO_V2_ZTEST2")) {
+    const zid = env.ZERNIO_ACCOUNT || "6adfe7ed36dd6c3b8548414a";
+    const key = await zernioTestKey(env);
+    const r = await fetch(ZERNIO_V2 + "/posts", { method: "POST", headers: { ...H, "Idempotency-Key": key }, body: JSON.stringify({ content: "TEST worker (scheduled 2027, deleted)", mediaItems: [{ type: "image", url: "https://res.cloudinary.com/rilfrzt6/image/upload/v1793057095/kahwa_br/qorfqtjbxomjkxl3dvsl.jpg" }], platforms: [{ platform: "facebook", accountId: zid, platformOptions: { contentType: "story" } }], scheduledFor: "2027-06-01T10:00:00Z" }) });
+    const d = await r.json().catch(() => ({}));
+    const id = typeof d?.id === "string" ? d.id : null;
+    let read = null, legs = null, del = null, deleted = null;
+    if (id) {
+      const rg = await fetch(`${ZERNIO_V2}/posts/${id}`, { headers: H });
+      const rd = await rg.json().catch(() => ({}));
+      read = rg.status; legs = Array.isArray(rd?.platforms) ? rd.platforms : null;
+      const dr = await fetch(`${ZERNIO_V2}/posts/${id}`, { method: "DELETE", headers: H });
+      const dd = await dr.json().catch(() => ({}));
+      del = dr.status; deleted = dd?.deleted === true;
+    }
+    return { create: r.status, status: d?.status, id, delete: del, deleted, read, legs };
+  }
+  const r = await fetch("https://zernio.com/api/v1/posts", { method: "POST", headers: H, body: JSON.stringify({ content: "TEST worker (scheduled 2027, deleted)", mediaItems: [{ type: "image", url: "https://res.cloudinary.com/rilfrzt6/image/upload/v1793057095/kahwa_br/qorfqtjbxomjkxl3dvsl.jpg" }], platforms: [{ platform: "facebook", accountId: env.ZERNIO_ACCOUNT, platformSpecificData: { contentType: "story" } }], scheduledFor: "2027-06-01T10:00:00Z" }) });
+  const d = await r.json().catch(() => ({})); const id = d?.post?._id;
+  const del = id ? (await fetch("https://zernio.com/api/v1/posts/" + id, { method: "DELETE", headers: H })).status : null;
+  return { create: r.status, status: d?.post?.status, id, delete: del };
+}
+
+async function zernioFind(api, H, text, why, env) { // -> {ok, pid, why}; found & not failed = published/going out; lookup impossible = assumed (never risk a duplicate)
+  // Zernio v2 (B1): when the per-call flag is ON and an env was passed, the
+  // v2 listPosts runs; on a v2 shape/5xx it falls back to the retained v1
+  // code below. With env passed the v1 code always uses the v1 URL (a v2
+  // caller passes a v2 URL, which the v1 code cannot speak). Without env
+  // (older callers/tests) the passed api is used, as before.
+  if (env && zernioV2On(env, "ZERNIO_V2_FIND")) {
+    const r2 = await zernioFindV2(env, H, text, why);
+    if (!r2.fellBack) return r2;
+  }
+  if (env) api = "https://zernio.com/api/v1/posts";
   const fb = (p) => (p?.platforms || []).find((x) => x.platform === "facebook") || {};
   const match = (L) => (L || []).find((p) => String(p.content || "").trim() === String(text).trim() && Date.now() - Date.parse(p.createdAt || 0) < 900e3);
-  const verdict = (hit) => { const st = fb(hit).status || hit.status; return st === "failed" || st === "cancelled" ? { ok: false, pid: hit._id, why: why + " | found " + st } : { ok: true, pid: hit._id, why: "found after error (" + st + ")" }; };
+  const verdict = (hit) => { const st = fb(hit).status || hit.status; return st === "failed" || st === "cancelled" ? { ok: false, pid: hit._id, why: why + " | found " + st, published: false } : { ok: true, pid: hit._id, why: "found after error (" + st + ")", published: st === "published" }; };
   for (let i = 0; i < 2; i++) {
     try {
       const r = await fetch(`${api}?limit=10`, { headers: H, signal: AbortSignal.timeout(12000) });
@@ -8040,13 +8585,21 @@ async function zernioFind(api, H, text, why) { // -> {ok, pid, why}; found & not
       // 2026-11-30 (g67 F5+F1): a pre-send budget error means the lookup NEVER ran — it is not evidence the post published, so it surfaces as "budget" (chain stops, next tick retries) instead of the phantom "assumed" that used to record a zok for a post that may never have gone out. Any other transient error gets ONE retry (the 6 s sleep) before assuming.
       if (isPreSendErr(e)) return { ok: false, pid: null, why: "budget: lookup never sent", budget: true };
       if (!i) { await new Promise((res) => setTimeout(res, 6000)); continue; }
-      return { ok: true, pid: null, why: "assumed (no response, lookup failed): " + why };
+      return { ok: true, pid: null, why: "assumed (no response, lookup failed): " + why, published: false };
     }
     if (!i) await new Promise((res) => setTimeout(res, 6000));
   }
-  return { ok: false, pid: null, why: why + " | not created" };
+  return { ok: false, pid: null, why: why + " | not created", published: false };
 }
 async function zernioPost(env, text, image = "", video = "", fbType = "post") {
+  // Zernio v2 (B2): when the per-call flag is ON, the v2 create runs; it
+  // returns {fellBack:true} only when the v2 create provably never landed
+  // AND the reconcile proves nothing landed — then the retained v1 create
+  // below runs. Any other v2 outcome returns here (design §1.3 + §3.4).
+  if (zernioV2On(env, "ZERNIO_V2_POST")) {
+    const r2 = await zernioPostV2(env, text, image, video, fbType);
+    if (!r2.fellBack) return r2;
+  }
   if (env.ZERNIO_ON !== "true" || !env.ZERNIO_KEY) return false;
   if (await env.STATE.get("zskip")) return false; // 429 cooldown
   const day = "zday:" + new Date().toISOString().slice(0, 10);
@@ -8070,7 +8623,7 @@ async function zernioPost(env, text, image = "", video = "", fbType = "post") {
     if (r.status === 409 && d?.details?.existingPostId) { // same content already sent within 24h: success only if that one is published
       const r2 = await fetch(`${api}/${d.details.existingPostId}`, { headers: H, signal: AbortSignal.timeout(10000) });
       st = fb((await r2.json().catch(() => ({})))?.post).status;
-      if (st === undefined || st === null) { const f = await zernioFind(api, H, text, "409 dup lookup failed"); if (f.budget) zBudget = true; else ({ ok, pid, why } = f); } // 2026-11-30 (g67 F2): the GET came back unreadable — "409 dup undefined" used to fail the leg and hand the post to Woop, duplicating a post Zernio says already exists. Fall back to the content lookup, which knows published/failed by content. (A dup older than the lookup's 15-min window still reads as not-created and falls through, as before.)
+      if (st === undefined || st === null) { const f = await zernioFind(api, H, text, "409 dup lookup failed", env); if (f.budget) zBudget = true; else ({ ok, pid, why } = f); } // 2026-11-30 (g67 F2): the GET came back unreadable — "409 dup undefined" used to fail the leg and hand the post to Woop, duplicating a post Zernio says already exists. Fall back to the content lookup, which knows published/failed by content. (A dup older than the lookup's 15-min window still reads as not-created and falls through, as before.)
       else { ok = st === "published"; why = "409 dup " + st; }
     } else if (r.status === 429) {
       const ra = Math.max(60, Math.min(3600, parseInt(r.headers.get("retry-after") || "300") || 300));
@@ -8094,11 +8647,11 @@ async function zernioPost(env, text, image = "", video = "", fbType = "post") {
     }
   } catch (e) { why = String(e).slice(0, 300);
     if (!zResp && isPreSendErr(why)) zBudget = true; /* 2026-11-22: subrequest budget on the CREATE itself — the POST never left the Worker, so there is nothing to find; do NOT call zernioFind (its lookup would also throw and return a phantom "assumed") */
-    else { const f = await zernioFind(api, H, text, why); if (f.budget) zBudget = true; else ({ ok, pid, why } = f); } // 2026-11-27 (chunk03 P0-4): the lookup used to run ONLY when the POST got no response (!zResp) — exactly when the post was created at Zernio and a LATER call threw (status poll, subrequest-limit), no lookup ran, ok stayed false and the caller fell through to Woop -> duplicate post. Now the lookup runs whenever zResp is true as well; the skip is reserved for a pre-send error on the create call itself. 2026-11-30 (g67 F5): zernioFind can now report budget (its lookup never ran) — propagate it instead of letting the "assumed" it used to return masquerade as a publish. Timeout/network: it may have been published (2026-10-27 15:01 duplicate)
+    else { const f = await zernioFind(api, H, text, why, env); if (f.budget) zBudget = true; else ({ ok, pid, why } = f); } // 2026-11-27 (chunk03 P0-4): the lookup used to run ONLY when the POST got no response (!zResp) — exactly when the post was created at Zernio and a LATER call threw (status poll, subrequest-limit), no lookup ran, ok stayed false and the caller fell through to Woop -> duplicate post. Now the lookup runs whenever zResp is true as well; the skip is reserved for a pre-send error on the create call itself. 2026-11-30 (g67 F5): zernioFind can now report budget (its lookup never ran) — propagate it instead of letting the "assumed" it used to return masquerade as a publish. Timeout/network: it may have been published (2026-10-27 15:01 duplicate)
   }
   if (!zBudget) await kcIncr(env, day); // zday = ATTEMPTS (drives zernioCapped / ZERNIO_DAILY) — see the counter note above the ?*stat handlers; a budget failure never reached Zernio, so it must not burn the daily cap. 2026-11-27 (chunk03 P2-18): atomic increment — the read above is only the cap gate; the count itself must not undercount concurrent ticks.
   if (!ok) await env.STATE.put("zerr", JSON.stringify({ t: new Date().toISOString(), why, pid, type: fbType, text: text.slice(0, 80) }), { expirationTtl: 1209600 });
-  else { await env.STATE.put("zok", JSON.stringify({ t: new Date().toISOString(), pid, type: fbType }), { expirationTtl: 1209600 }); await bumpOkDay(env, "zokday:"); } // zokday = verified successes only
+  else { await zernioMarkOk(env, pid, fbType); } // zokday = verified successes only (via zernioMarkOk — C-KEY-09 pins one call site)
   return zBudget ? "budget" : ok;
 }
 // ===== Publisher chain v2 (2026-10-27 17:00 CET, user OK): Buffer -> Zernio -> WoopSocial -> ShapelessAI -> Hermoso -> Make (Make in callers, ALWAYS last).
@@ -8587,6 +9140,10 @@ async function pubHealth(env) {
   const zid = env.ZERNIO_ACCOUNT || "6adfe7ed36dd6c3b8548414a";
   // 2026-11-21: the 3 probes run IN PARALLEL with 2.5 s caps each (was sequential: Zernio-health 15 s, Shapeless 15 s, Hermoso channels 15 s + pages 20 s — one hung upstream stalled GET /health past the watchdog's 12 s cap). Probe logic unchanged, only sequencing + timeouts. 2.5 s (not 5 s): the watchdog re-reads /health after an 8 s wait when an issue is NEW, inside a 15 s publishers budget — a 5 s first read overflows it (5+8+5=18); 2.5 s fits (2.5+8+2.5=13). Healthy upstreams answer in <1 s from the worker (Zernio ~0.9 s, Buffer ~0.4 s measured live), so 2.5 s is still 2.5x+ headroom. 2026-11-30 (g73 F02): Hermoso's two sequential fetches share ONE 2.5 s deadline (hT0) — two fresh caps had made hP alone ~5 s, i.e. the same 5 s first read this comment records.
   const zP = (async () => { try { if (env.ZERNIO_KEY) { // live Meta token probe (does not disconnect anything)
+    // Zernio v2 (B5): the live POST + stored companion run in zernioPubHealthV2;
+    // it returns {fellBack:true} only when the live POST fails/mismatches —
+    // then the retained v1 GET below runs for this call.
+    if (zernioV2On(env, "ZERNIO_V2_PUBHEALTH")) { const v2r = await zernioPubHealthV2(env, zid, T); if (!v2r.fellBack) return v2r; }
     const r = await fetch(`https://zernio.com/api/v1/accounts/${zid}/health`, { signal: T(2500), headers: { authorization: "Bearer " + env.ZERNIO_KEY.trim(), "user-agent": "kahwa-goalbot" } });
     const j = await r.json().catch(() => null);
     return { http: r.status, status: j?.status, tokenValid: j?.tokenStatus?.valid, needsRefresh: j?.tokenStatus?.needsRefresh, expiresIn: j?.tokenStatus?.expiresIn, canPost: j?.permissions?.canPost, missing: j?.permissions?.missingRequired, issues: (j?.issues || []).slice(0, 4).map((x) => String(x).slice(0, 200)), cls: classifyFbErr((j?.issues || []).join(" ")) };
@@ -16684,7 +17241,7 @@ const GOALBOT = {
       const timed = async (name, fn) => { const s = Date.now(); try { return await fn(); } catch (e) { return { err: String(e).slice(0, 200) }; } finally { timings[name] = Date.now() - s; } };
       const kvP = timed("kv", async () => { const [bok, bskip, zskip, wskip, pday, bday, zday, count, count2, guardRaw, sok, serr, hok, herr, sskip, hskip, sday, hday, zokday, bokday, sokday, hokday, wokday, zok, wok, berr, zerr, werr, feedLastrun, feedWdlog] = await Promise.all([env.STATE.get("bok"), env.STATE.get("bskip"), env.STATE.get("zskip"), env.STATE.get("wskip"), env.STATE.get("pday:" + d), env.STATE.get("bday:" + d), env.STATE.get("zday:" + d), env.STATE.get("count:" + mo), env.STATE.get("count2:" + mo), env.STATE.get("guard:log"), J("sok"), J("serr"), J("hok"), J("herr"), env.STATE.get("sskip"), env.STATE.get("hskip"), env.STATE.get("sday:" + d), env.STATE.get("hday:" + d), env.STATE.get("zokday:" + d), env.STATE.get("bokday:" + d), env.STATE.get("sokday:" + d), env.STATE.get("hokday:" + d), env.STATE.get("wokday:" + d), J("zok"), J("wok"), J("berr"), J("zerr"), J("werr"), env.STATE.get("feed:lastrun"), env.STATE.get("feed:wdlog")]); return { bok, zok, wok, berr, zerr, werr, bskip, zskip, wskip, pday, bday, zday, count, count2, guard: (guardRaw || "").slice(0, 300), sok, serr, hok, herr, sskip, hskip, sday, hday, zokday, bokday, sokday, hokday, wokday, feedLastrun, feedWdlog }; });
       const bufP = timed("buffer", async () => { try { if (env.BUFFER_KEY) { const r = await fetch("https://api.buffer.com", { method: "POST", signal: T(2500), headers: { "content-type": "application/json", authorization: "Bearer " + env.BUFFER_KEY.trim() }, body: JSON.stringify({ query: `query { channel(input:{id:${JSON.stringify(env.BUFFER_CHANNEL || "6b083dab8541f09ecbb01000")}}) { id isDisconnected isLocked } }` }) }); const j = await r.json().catch(() => null); return { http: r.status, ch: j?.data?.channel || null, err: j?.errors ? JSON.stringify(j.errors).slice(0, 200) : null }; } else return { err: "no key" }; } catch (e) { return { err: String(e).slice(0, 200) }; } });
-      const zerP = timed("zernio", async () => { try { if (env.ZERNIO_KEY) { const r = await fetch("https://zernio.com/api/v1/accounts", { signal: T(2500), headers: { authorization: "Bearer " + env.ZERNIO_KEY.trim(), "user-agent": "kahwa-goalbot" } }); const j = await r.json().catch(() => null); const a = (j?.accounts || []).find((x) => x._id === (env.ZERNIO_ACCOUNT || "6adfe7ed36dd6c3b8548414a")); return { http: r.status, acct: a ? { isActive: a.isActive, enabled: a.enabled, needsReconnection: a.needsReconnection, platformStatus: a.platformStatus, reason: a.platformStatusReason, tokenExpiresAt: a.tokenExpiresAt, rateLimitedUntil: a.rateLimitedUntil } : null }; } else return { err: "no key" }; } catch (e) { return { err: String(e).slice(0, 200) }; } });
+      const zerP = timed("zernio", async () => { try { if (env.ZERNIO_KEY) { return await zernioAcctForHealth(env); } else return { err: "no key" }; } catch (e) { return { err: String(e).slice(0, 200) }; } });
       const wooP = timed("woop", async () => { try { if (env.WOOP_KEY) { const r = await fetch(`https://api.woopsocial.com/v1/social-accounts?projectId=${env.WOOP_PROJECT || WOOP_PROJECT_FALLBACK}`, { signal: T(2500), headers: { authorization: "Bearer " + env.WOOP_KEY.trim(), "user-agent": "kahwa-goalbot" } }); const j = await r.json().catch(() => null); const a = (Array.isArray(j) ? j : j?.data || []).find((x) => x.id === (env.WOOP_ACCOUNT || WOOP_ACCOUNT_FALLBACK)); return { http: r.status, acct: a ? { status: a.status } : null }; } else return { err: "no key" }; } catch (e) { return { err: String(e).slice(0, 200) }; } });
       const pubP = timed("pubHealth", async () => { try { return await pubHealth(env); } catch (e) { return { pubHealthErr: String(e).slice(0, 200) }; } });
       const kuP = timed("kvUsage", () => Promise.race([kvUsage(env), new Promise((res) => setTimeout(() => res({ err: "timeout 2000ms" }), 2000))])); // kvUsage is an untimed Durable-Object call — race it so a wedged DO can never stall /health
@@ -16763,13 +17320,9 @@ const GOALBOT = {
     if (new URL(req.url).searchParams.get("wstat") === "1") return Response.json({ on: env.WOOP_ON, hasKey: !!env.WOOP_KEY, today: await env.STATE.get("wokday:" + new Date().toISOString().slice(0, 10)), lastOk: await safeKvJson(env, "wok", null), lastErr: await safeKvJson(env, "werr", null), skip: await env.STATE.get("wskip") });
     if (new URL(req.url).searchParams.get("ztest") === "2") { // non-public create test: schedule a Zernio story for 2027, read it back, delete it (X-Kahwa-Key)
       if (!env.QUOTA_KEY || req.headers.get("x-kahwa-key") !== env.QUOTA_KEY.trim()) return new Response("no", { status: 403 });
-      const H = { "content-type": "application/json", authorization: "Bearer " + env.ZERNIO_KEY.trim(), "user-agent": "kahwa-goalbot" };
-      const r = await fetch("https://zernio.com/api/v1/posts", { method: "POST", headers: H, body: JSON.stringify({ content: "TEST worker (scheduled 2027, deleted)", mediaItems: [{ type: "image", url: "https://res.cloudinary.com/rilfrzt6/image/upload/v1793057095/kahwa_br/qorfqtjbxomjkxl3dvsl.jpg" }], platforms: [{ platform: "facebook", accountId: env.ZERNIO_ACCOUNT, platformSpecificData: { contentType: "story" } }], scheduledFor: "2027-06-01T10:00:00Z" }) });
-      const d = await r.json().catch(() => ({})); const id = d?.post?._id;
-      const del = id ? (await fetch("https://zernio.com/api/v1/posts/" + id, { method: "DELETE", headers: H })).status : null;
-      return Response.json({ create: r.status, status: d?.post?.status, id, delete: del });
+      return Response.json(await zernioTestCreate(env));
     }
-    if (new URL(req.url).searchParams.get("ztest") === "1") { if (!env.ZERNIO_KEY) return Response.json({ err: "no ZERNIO_KEY" }); const r = await fetch("https://zernio.com/api/v1/accounts", { headers: { authorization: "Bearer " + env.ZERNIO_KEY.trim(), "user-agent": "kahwa-goalbot" } }); const d = await r.json().catch(() => null); return Response.json({ status: r.status, accounts: (d?.accounts || []).map((a) => ({ id: a._id, platform: a.platform, name: a.username, active: a.isActive })) }); }
+    if (new URL(req.url).searchParams.get("ztest") === "1") { if (!env.ZERNIO_KEY) return Response.json({ err: "no ZERNIO_KEY" }); return Response.json(await zernioTestAccounts(env)); }
     if (new URL(req.url).searchParams.get("btest") === "1") { if (!env.BUFFER_KEY) return Response.json({ err: "no BUFFER_KEY" }); const r = await fetch("https://api.buffer.com", { method: "POST", headers: { "content-type": "application/json", authorization: "Bearer " + env.BUFFER_KEY.trim() }, body: JSON.stringify({ query: "query { account { id email organizations { id name } } }" }) }); return Response.json({ status: r.status, len: env.BUFFER_KEY.length, body: await r.json().catch(() => null) }); }
     const tq = new URL(req.url).searchParams.get("tr"); if (tq) return Response.json({ q: tq, team: tr(tq), player: pl(tq) }); // dictionary view only (no MT)
     if (new URL(req.url).searchParams.get("review") === "1") { const fmId = new URL(req.url).searchParams.get("fmId"); let guard = await safeKvJson(env, "guard:log", []); let d1ReadError = false;
@@ -17207,7 +17760,7 @@ async function fpReport(env) {
 
 export const setReach = (v) => { REACH_ON = !!v; };
 export const setAfViaRelay = (v) => { AF_VIA_RELAY = !!v; }; // test hook for the AF relay flip (2026-11-21) — live flip is the AF_VIA_RELAY const (flipped true 2026-11-23)
-export { tgNorm, tgChoose, tgRetag, tgSplit, tgIndex, tagsValidate, tagsSelftest, tagsLoad, tagsRoute, tagsState, tagsReset, tagsSet, TAGS_SEED, TG_LATIN_ALLOW, kvbReset, DIAG_DROPPED, luHoldLedger, luTally, kvbAllow, KVB_CRIT, KVB_HARD, KVB_SOFT, subReset, subCount, subBudgetOk, SUB_NONCRITICAL_STOP, runCtx, runReset, SUB_LIM, MC_BUDGET_RESERVE, mcBudgetLeft, mcBudgetGuard, mcCountedFetch, espnRescueGoals, espnRescueEvent, espnGoalFtRescue, hasBait, reachClean, kvFlush, kvFlushInner, guardFlush, guardLog, foRecord, foEvaluate, kvCacheClear, KV_LIMITS, KV_GW_RESERVE, CAF_LG, CAF_LG_NAMES, CAF_LOGO_KEYS, CAF_OFFICIAL, cafEmbL, cafMarkL, cafLayerId, cxLogoL, xl, xurlBig, csz, CARD_AR_F, CARD_COMP_F, isTopTeam, isTopMatch, isPopTeam, topLine, popular, leagueAr, capUndo, capDayKey, fpPlan, fpMegaFrom, fpFlush, fpNote, fpDaily, fpReport, fpQuiet, fpAlign, fpIsNU, FP, TOP_RE, send2, send2Ok, publishAlbum, albDrain, albQueue, ALB_MAX_TRIES, ALB_RETRY_MS, holdUntil, capAllowed, dayCap, threeClockOk, luKey, goalEvKey, goalEvKeyOld, claimGoalScoreKey, koPostedKey, koClaimKey, koClaimTake, koClaimRelease, koClaimMarkPosted, koSealedFor, koSealSource, hasInMatchPost, tickCommitOk, teamCanon, pruneClaimMem, t2Publish, markT2HistSnap, safeKvJson, t2Claim, t2SealOk, pubOff, t2RoundAlbum, scorersCapture, dzHM, asList, crestFor, crestWarm, crestMatch, crestList, crestInitials, crestFotmob, fmBadgeId, FM_BADGE_SEED, FM_BADGE_ALIAS, cardCrests, nmReview, crestLayers, NAT_ISO, sha16, canonJson, claimOnce, claimMany, unclaim, unclaimIf, unclaimAll, tickLockInfo, tickOutage, tickLockRead, TICK_LOCK_TTL_MS, renewLease, renewLeaseOrThrow, LEASE_LOST, TICK_LEASE_TTL, evKey, evClaimTtl, evGoalMinKey, evMinKey, minScorerKey, claimMinKeys, zernioFind, ytRun, ytParseTeams, fixturesRun, scorersRun, onThisDayRun, spHandle, spDecide, spFresh, postStory, storyDrain, ftStar, playerPk, ppLayers, portraitFor, getLastSc, SP, spDO, isBanned, uaeOk, uaeLive, uaeFor, wrapState, kcHandle, kvUsage, KV_ONLY, _setBanUae, run, bufferPost, bufferPost0, zernioPost, woopPost, shapelessPost, hermosoPost, classifyFbErr, pubHealth, cxSetBudget, cxFmCrest, cupsTick, cxCupJob, cxActive, cxGroupTick, cxRoundTick, cxFinalTick, cxFinalPost, cxRoundTies, cxMatchCard, cxMatchLayers, cxStandings, cxCards, cxGroupLayers, cxChain, cxNames, cxWikiBoxes, cxClinched, cxCrestPrep, cxPrep, cxPublish, cxComps, CX_SAUDI, CX_AFRICA, CX_GROUPS, CX_ROUNDS, CX_FINALS, CUPS_WIN, bracketRun, cupDay, cupRun, cupNote, cupSide, roundAr, table2Tick, standingsRun, stRoundGate, stTableSig, stPlayoffStage, stPlayoffKey, stPlayoffParseLeague, stPlayoffData, stZoneKey, t2Form, t2Standings, t2Layers, t2Render, t2Caption, t2EspnDone, t2RoundOver, t2TickSummary, t2Stale, t2StaleUnresolved, T2_COMPS, TEAMS, TEAMS_EXTRA, NM_DROP, teamKey, playerKey, toArabic, HT_RESUME_LINE, resolve, resolveCheap, EMERALD_ON, emeraldCardUrl, VAR_CARD, varCardUrl, emeraldStatsCardUrl, emeraldFixtureCard, emeraldLineupLayers, emeraldLineupsUrl, emeraldEndroundCard, endroundZonesFromNotes, endroundPayload, endroundPayloadFromT2, endroundArNames, endroundForm, endroundCrest, t2LeagueGames, ENDROUND_RENDER_URL, ENDROUND_ZONES, ENDROUND_BASE, classifyRenderOutcome, prewarmRenderTable, ENDROUND_COOLDOWN_MEMO, ENDROUND_RETRY_DELAY_MS, endroundCooldownResetForTest, cardImageFor, xurlSplit, cardUrl, firstGoodImage, scorersBlock, goalInfo, espnScorersFallback, espnFinalCheck, espnLiveCheck, fotmobScorersByTeams, verifyFeedGoal, verifyEspnGoal, espnPressMinute, espnPressMinuteX, feedGoalMark, verifyGoalDecide, goalScorerRewrite, verifyFtDecide, verifyFeedFt, verifyHtDecide, verifyFeedHt, htGoalGate, countHeldGoalKeys, htGoalGateMc, verifyRedDecide, verifyPenDecide, verifyVarDecide, verifyFeedRed, verifyFeedPen, verifyFeedVar, redInfo, penInfo, varInfo, fmPlayerMatch, verifyFeedKo, verifyKoDecide, koDropKey, koDropMark, koDroppedFor, fixtureTruthDecide, fixtureTruth, liveTruthFor, koVerdict, mappingHealth, mappingHealthTick, COVERED_LG_PROBES, postFixtureRecord, phantomAudit, verifyAfGoal, afGoalDecide, afFindFixture, afLeagueForFm, afTeamMatch, afFetch, afFixtures, feedLeagueKey, fmFindMatch, fmClock, goalMin, fmMinStr, fmEventTime, parseScore, fmScorersFrom, fmShootout, tr, pl, teamLookup, playerLookup, guardText, guardImageUrl, translitName, phonOK, resolveNames, goodAr, NON_ARABIC_LETTERS, PLAYERS_AR, isBadScorer, tagify, bigTeam, coachOf, badCoachName, groupedLines, POSRANK, POSGRP_AR, ESPN_POS, koDtLine, espnStatsFor, fmStatsFrom, verifyFtStats, statsCardUrl, statsScorerLayout, fifaRankingFetch, fifaRankingFetchFifa, fifaRankingFetchWiki, fifaIsoDate, fotmobReferee, refereeLine, fmStartedSet, FM_LG, fmMatchLeagues, fmLgKey, fmLiveRecs, fmFinishedRecs, fmDetails, fmDayBundle, fmBundleFetchedAt, fmKoEvent, FM_FT_ONLY, fmMd5Hex, fmXmasFor, fmXmasForSet, fmFetch, fmXmasConsts, fmXmasResetForTest, fmXmasRederive, fmXmasParseChunk, fmXmasParseBuildId, fmXmasShapeOk, fmXmasRederiveCandidate, fmLoadConstants, fmValidateAndStore, fmXmasRefreshLast200, fmXmasKvRead, fmXmasSelectCandidate, fmLog, fmBundleFinished, rankingCardUrl, rankingCaption, rankingTick, rankingSeed, uefaPotwParse, uefaPotwFetch, fmTotwSlot, fmTotwPick, fmTotwFromDetails, awardsRound, AWARDS_CURSOR_KEY, AWARDS_BACKFILL_MAX, potwCaption, totwCaption, potwCardUrl, totwCardUrl, awardsTick, AWARDS_AR, fifaRowAr, fifaDateStr, kickoffTick, coldBurstPlan, SRC_FLOOR, BOARDS_CAP, koDecide, koGatePass, koArgPlayoff, PLAYOFF_KO_MAX_AGE_MS, KO_TRUTH_RESCUE_MS, koHeldKey, logTickSkips, lineupKoWatch, gateDropReason, koCaption, koFetchDay, t2Day, espnEvents, espnIdFor, fotmobDay, fotmobEvents, koKey, koSharedKey, koFmKey, koPublish, fmFindByTeams, fmUnavailableHit, fmIsStaleLive, FM_STALE_LIVE_MS, fmLineupsFrom, fmLineupType, fmLineupTypeEx, xiIndex, sameXi, xiDelta, fmLineupsByTeams, fmUnavailableNames, lineupRun, lineupSkipOf, mustCoverTick, mcPublish, mcGoalKey, mcRedKey, isRedCard, isSecondYellow, postedGoalMinutes, applyPostedMinutes, goalMinRecheck, postedGoalKey, mcRetractCheck, mcGoalIdxAppend, mcGoalKeyParts, mcGoalScore, mcWrite, mcGet, mcDay, truthBlockKeyFm, truthBlockKeyPair, truthBlockWrite, isBlocked, trustGet, trustDec, trustBump, trustReset, TRUTH_BLOCK_TTL, TRUTH_TRUST_START, TRUTH_DROP_STATES, TRUTH_HOLD_STATES, concacafImportantNow, isSauDomestic, sauImportantMatch, isBraDomestic, braImportantMatch, isArgDomestic, argImportantMatch, isEgyDomestic, egyImportantMatch, isNewLeagueCup, isCupFinal, cupFinalRound, isEgyBig, isBraBig, isArgBig, isArgPlayoffRound, isAlgBig7, isSauBig, LG_EN, ESPN_LG, ESPN_FALLBACK_LG, ESPN_SLUG, espnSlug, makeAccept, extractFbPostId, bumpOkDay, refundMonthly, kcIncr, foPost, manualFtTick, manualRound, AMPUTEE_WC, NBA_AR, NBA_CARD_SUMMARY, NBA_CARD_MATCH, nbaFetchDay, nbaPhase, nbaSummaryTick, nbaGameTick, nbaCardUrl, nbaParseEvent, nbaSummaryCaption, nbaGameCaption, nbaSeriesLine, NBA_TEAMS, nbaResolveTri, nbaCanonicalId, nbaSameGame, nbaEtDate, nbaPreDispatchFailure, NBA_ID_LEGACY_UNTIL, NBA_SERIES_PHASES, nbaSeriesRecord, nbaPost, nbaClaimLeg, nbaSeriesId, cleanTeamAr, gemName, cleanAr, wdLabels, lev, LR, feedJob, feedSplitTick, feedSplitStart, feedSplitFinish, feedSelfUrl, feedCallSelf, feedCallVia, feedHasTransport, feedWatchdogStale, feedAuthOk, FEED_SPLIT_STALE_MS, FEED_SPLIT_TIMEOUT_MS, d1On, d1ClaimOne, d1ClaimMany, d1MarkGoal, d1MarkClaim, d1Unclaim, d1BlockDelete, d1BlockHas, d1ClaimGet, d1ClaimGetMany, d1PostedTriples, d1PostedTriplesAll, d1ClaimGetAny, claimHeld, claimHeldMany, claimHeldFb, d1RoundGet, d1RoundPut, d1RoundPutSafe, d1RoundPosted, d1SnapGet, d1GuardInsert, d1GuardRead, d1GuardReadFm, guardFilterFm, d1Cleanup, d1Reconcile, d1Backfill, d1NoteFallback, d1NoteFallbackMany, d1FbAdd, d1FbAddMany, d1FbList, d1FbLock, d1FbUnlock, d1FbClear, d1FbRemove, d1CancelFallbacks, d1MirrorAdd, d1MirrorList, d1MirrorRemove, d1MirrorReconcile, D1_MIRROR_KEY, guardBufRestore, kcPrune, D1_FB_KEY, guardLogRows, GUARD_LOG_KEEP_ROWS, stNextRoundCheck, stWikiRowsFromText, ftSkippedMark, bannedDropLog, FEED_KO_MAX_AGE_MS, actorStaleCheck, COACH_OVERRIDES, coachOverrideFor, nameFits, skelH, nameOK, bareFirstName, FIRST_N, PLAYERS_TEAM, PLAYERS_AR_VALUES, bareNameOverride, BARE_NAME_OVERRIDES, plc, NM_W, NICK, f_isRepost, tsdbParseKo }
+export { tgNorm, tgChoose, tgRetag, tgSplit, tgIndex, tagsValidate, tagsSelftest, tagsLoad, tagsRoute, tagsState, tagsReset, tagsSet, TAGS_SEED, TG_LATIN_ALLOW, kvbReset, DIAG_DROPPED, luHoldLedger, luTally, kvbAllow, KVB_CRIT, KVB_HARD, KVB_SOFT, subReset, subCount, subBudgetOk, SUB_NONCRITICAL_STOP, runCtx, runReset, SUB_LIM, MC_BUDGET_RESERVE, mcBudgetLeft, mcBudgetGuard, mcCountedFetch, espnRescueGoals, espnRescueEvent, espnGoalFtRescue, hasBait, reachClean, kvFlush, kvFlushInner, guardFlush, guardLog, foRecord, foEvaluate, kvCacheClear, KV_LIMITS, KV_GW_RESERVE, CAF_LG, CAF_LG_NAMES, CAF_LOGO_KEYS, CAF_OFFICIAL, cafEmbL, cafMarkL, cafLayerId, cxLogoL, xl, xurlBig, csz, CARD_AR_F, CARD_COMP_F, isTopTeam, isTopMatch, isPopTeam, topLine, popular, leagueAr, capUndo, capDayKey, fpPlan, fpMegaFrom, fpFlush, fpNote, fpDaily, fpReport, fpQuiet, fpAlign, fpIsNU, FP, TOP_RE, send2, send2Ok, publishAlbum, albDrain, albQueue, ALB_MAX_TRIES, ALB_RETRY_MS, holdUntil, capAllowed, dayCap, threeClockOk, luKey, goalEvKey, goalEvKeyOld, claimGoalScoreKey, koPostedKey, koClaimKey, koClaimTake, koClaimRelease, koClaimMarkPosted, koSealedFor, koSealSource, hasInMatchPost, tickCommitOk, teamCanon, pruneClaimMem, t2Publish, markT2HistSnap, safeKvJson, t2Claim, t2SealOk, pubOff, t2RoundAlbum, scorersCapture, dzHM, asList, crestFor, crestWarm, crestMatch, crestList, crestInitials, crestFotmob, fmBadgeId, FM_BADGE_SEED, FM_BADGE_ALIAS, cardCrests, nmReview, crestLayers, NAT_ISO, sha16, canonJson, claimOnce, claimMany, unclaim, unclaimIf, unclaimAll, tickLockInfo, tickOutage, tickLockRead, TICK_LOCK_TTL_MS, renewLease, renewLeaseOrThrow, LEASE_LOST, TICK_LEASE_TTL, evKey, evClaimTtl, evGoalMinKey, evMinKey, minScorerKey, claimMinKeys, zernioFind, ytRun, ytParseTeams, fixturesRun, scorersRun, onThisDayRun, spHandle, spDecide, spFresh, postStory, storyDrain, ftStar, playerPk, ppLayers, portraitFor, getLastSc, SP, spDO, isBanned, uaeOk, uaeLive, uaeFor, wrapState, kcHandle, kvUsage, KV_ONLY, _setBanUae, run, bufferPost, bufferPost0, zernioPost, zernioAcctForHealth, zernioTestAccounts, zernioTestCreate, woopPost, shapelessPost, hermosoPost, classifyFbErr, pubHealth, cxSetBudget, cxFmCrest, cupsTick, cxCupJob, cxActive, cxGroupTick, cxRoundTick, cxFinalTick, cxFinalPost, cxRoundTies, cxMatchCard, cxMatchLayers, cxStandings, cxCards, cxGroupLayers, cxChain, cxNames, cxWikiBoxes, cxClinched, cxCrestPrep, cxPrep, cxPublish, cxComps, CX_SAUDI, CX_AFRICA, CX_GROUPS, CX_ROUNDS, CX_FINALS, CUPS_WIN, bracketRun, cupDay, cupRun, cupNote, cupSide, roundAr, table2Tick, standingsRun, stRoundGate, stTableSig, stPlayoffStage, stPlayoffKey, stPlayoffParseLeague, stPlayoffData, stZoneKey, t2Form, t2Standings, t2Layers, t2Render, t2Caption, t2EspnDone, t2RoundOver, t2TickSummary, t2Stale, t2StaleUnresolved, T2_COMPS, TEAMS, TEAMS_EXTRA, NM_DROP, teamKey, playerKey, toArabic, HT_RESUME_LINE, resolve, resolveCheap, EMERALD_ON, emeraldCardUrl, VAR_CARD, varCardUrl, emeraldStatsCardUrl, emeraldFixtureCard, emeraldLineupLayers, emeraldLineupsUrl, emeraldEndroundCard, endroundZonesFromNotes, endroundPayload, endroundPayloadFromT2, endroundArNames, endroundForm, endroundCrest, t2LeagueGames, ENDROUND_RENDER_URL, ENDROUND_ZONES, ENDROUND_BASE, classifyRenderOutcome, prewarmRenderTable, ENDROUND_COOLDOWN_MEMO, ENDROUND_RETRY_DELAY_MS, endroundCooldownResetForTest, cardImageFor, xurlSplit, cardUrl, firstGoodImage, scorersBlock, goalInfo, espnScorersFallback, espnFinalCheck, espnLiveCheck, fotmobScorersByTeams, verifyFeedGoal, verifyEspnGoal, espnPressMinute, espnPressMinuteX, feedGoalMark, verifyGoalDecide, goalScorerRewrite, verifyFtDecide, verifyFeedFt, verifyHtDecide, verifyFeedHt, htGoalGate, countHeldGoalKeys, htGoalGateMc, verifyRedDecide, verifyPenDecide, verifyVarDecide, verifyFeedRed, verifyFeedPen, verifyFeedVar, redInfo, penInfo, varInfo, fmPlayerMatch, verifyFeedKo, verifyKoDecide, koDropKey, koDropMark, koDroppedFor, fixtureTruthDecide, fixtureTruth, liveTruthFor, koVerdict, mappingHealth, mappingHealthTick, COVERED_LG_PROBES, postFixtureRecord, phantomAudit, verifyAfGoal, afGoalDecide, afFindFixture, afLeagueForFm, afTeamMatch, afFetch, afFixtures, feedLeagueKey, fmFindMatch, fmClock, goalMin, fmMinStr, fmEventTime, parseScore, fmScorersFrom, fmShootout, tr, pl, teamLookup, playerLookup, guardText, guardImageUrl, translitName, phonOK, resolveNames, goodAr, NON_ARABIC_LETTERS, PLAYERS_AR, isBadScorer, tagify, bigTeam, coachOf, badCoachName, groupedLines, POSRANK, POSGRP_AR, ESPN_POS, koDtLine, espnStatsFor, fmStatsFrom, verifyFtStats, statsCardUrl, statsScorerLayout, fifaRankingFetch, fifaRankingFetchFifa, fifaRankingFetchWiki, fifaIsoDate, fotmobReferee, refereeLine, fmStartedSet, FM_LG, fmMatchLeagues, fmLgKey, fmLiveRecs, fmFinishedRecs, fmDetails, fmDayBundle, fmBundleFetchedAt, fmKoEvent, FM_FT_ONLY, fmMd5Hex, fmXmasFor, fmXmasForSet, fmFetch, fmXmasConsts, fmXmasResetForTest, fmXmasRederive, fmXmasParseChunk, fmXmasParseBuildId, fmXmasShapeOk, fmXmasRederiveCandidate, fmLoadConstants, fmValidateAndStore, fmXmasRefreshLast200, fmXmasKvRead, fmXmasSelectCandidate, fmLog, fmBundleFinished, rankingCardUrl, rankingCaption, rankingTick, rankingSeed, uefaPotwParse, uefaPotwFetch, fmTotwSlot, fmTotwPick, fmTotwFromDetails, awardsRound, AWARDS_CURSOR_KEY, AWARDS_BACKFILL_MAX, potwCaption, totwCaption, potwCardUrl, totwCardUrl, awardsTick, AWARDS_AR, fifaRowAr, fifaDateStr, kickoffTick, coldBurstPlan, SRC_FLOOR, BOARDS_CAP, koDecide, koGatePass, koArgPlayoff, PLAYOFF_KO_MAX_AGE_MS, KO_TRUTH_RESCUE_MS, koHeldKey, logTickSkips, lineupKoWatch, gateDropReason, koCaption, koFetchDay, t2Day, espnEvents, espnIdFor, fotmobDay, fotmobEvents, koKey, koSharedKey, koFmKey, koPublish, fmFindByTeams, fmUnavailableHit, fmIsStaleLive, FM_STALE_LIVE_MS, fmLineupsFrom, fmLineupType, fmLineupTypeEx, xiIndex, sameXi, xiDelta, fmLineupsByTeams, fmUnavailableNames, lineupRun, lineupSkipOf, mustCoverTick, mcPublish, mcGoalKey, mcRedKey, isRedCard, isSecondYellow, postedGoalMinutes, applyPostedMinutes, goalMinRecheck, postedGoalKey, mcRetractCheck, mcGoalIdxAppend, mcGoalKeyParts, mcGoalScore, mcWrite, mcGet, mcDay, truthBlockKeyFm, truthBlockKeyPair, truthBlockWrite, isBlocked, trustGet, trustDec, trustBump, trustReset, TRUTH_BLOCK_TTL, TRUTH_TRUST_START, TRUTH_DROP_STATES, TRUTH_HOLD_STATES, concacafImportantNow, isSauDomestic, sauImportantMatch, isBraDomestic, braImportantMatch, isArgDomestic, argImportantMatch, isEgyDomestic, egyImportantMatch, isNewLeagueCup, isCupFinal, cupFinalRound, isEgyBig, isBraBig, isArgBig, isArgPlayoffRound, isAlgBig7, isSauBig, LG_EN, ESPN_LG, ESPN_FALLBACK_LG, ESPN_SLUG, espnSlug, makeAccept, extractFbPostId, bumpOkDay, refundMonthly, kcIncr, foPost, manualFtTick, manualRound, AMPUTEE_WC, NBA_AR, NBA_CARD_SUMMARY, NBA_CARD_MATCH, nbaFetchDay, nbaPhase, nbaSummaryTick, nbaGameTick, nbaCardUrl, nbaParseEvent, nbaSummaryCaption, nbaGameCaption, nbaSeriesLine, NBA_TEAMS, nbaResolveTri, nbaCanonicalId, nbaSameGame, nbaEtDate, nbaPreDispatchFailure, NBA_ID_LEGACY_UNTIL, NBA_SERIES_PHASES, nbaSeriesRecord, nbaPost, nbaClaimLeg, nbaSeriesId, cleanTeamAr, gemName, cleanAr, wdLabels, lev, LR, feedJob, feedSplitTick, feedSplitStart, feedSplitFinish, feedSelfUrl, feedCallSelf, feedCallVia, feedHasTransport, feedWatchdogStale, feedAuthOk, FEED_SPLIT_STALE_MS, FEED_SPLIT_TIMEOUT_MS, d1On, d1ClaimOne, d1ClaimMany, d1MarkGoal, d1MarkClaim, d1Unclaim, d1BlockDelete, d1BlockHas, d1ClaimGet, d1ClaimGetMany, d1PostedTriples, d1PostedTriplesAll, d1ClaimGetAny, claimHeld, claimHeldMany, claimHeldFb, d1RoundGet, d1RoundPut, d1RoundPutSafe, d1RoundPosted, d1SnapGet, d1GuardInsert, d1GuardRead, d1GuardReadFm, guardFilterFm, d1Cleanup, d1Reconcile, d1Backfill, d1NoteFallback, d1NoteFallbackMany, d1FbAdd, d1FbAddMany, d1FbList, d1FbLock, d1FbUnlock, d1FbClear, d1FbRemove, d1CancelFallbacks, d1MirrorAdd, d1MirrorList, d1MirrorRemove, d1MirrorReconcile, D1_MIRROR_KEY, guardBufRestore, kcPrune, D1_FB_KEY, guardLogRows, GUARD_LOG_KEEP_ROWS, stNextRoundCheck, stWikiRowsFromText, ftSkippedMark, bannedDropLog, FEED_KO_MAX_AGE_MS, actorStaleCheck, COACH_OVERRIDES, coachOverrideFor, nameFits, skelH, nameOK, bareFirstName, FIRST_N, PLAYERS_TEAM, PLAYERS_AR_VALUES, bareNameOverride, BARE_NAME_OVERRIDES, plc, NM_W, NICK, f_isRepost, tsdbParseKo }
 export const getCard = () => CARD;
 export const getKvLvl = () => KV_LVL;
 export const setDoQPct = (v) => { DO_Q_PCT = +v || 0; DO_Q_AT = Date.now(); }; // DO RADICAL (2026-11-19): test hook — set the DO-usage signal directly
