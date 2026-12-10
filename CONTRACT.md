@@ -1,15 +1,15 @@
 # CONTRACT.md — Kahwa Workers Frozen Behavioural Contract
 
 **Status:** FROZEN v1. This is the first artifact. No fix or rewrite work starts before it is merged.
-**Pinned to:** kahwa-goalbot live main `8588ac77` (evidence extracted from clone `61f4740` + live stores). kahwa-worker live main `785a5895` is named in the brief, but CONTRACT-EVIDENCE.md has **no extract from it** (see OPEN-00).
+**Pinned to:** kahwa-goalbot live main `8588ac77` (evidence extracted from clone `61f4740` + live stores). kahwa-worker live main `785a5895` is extracted in `CONTRACT-EVIDENCE-APPENDIX-B.md` (kahwa-worker `c53819f2`, from `d33a1874`) and re-extracted at exactly `785a5895` in `contract/worker-785a5895-evidence.json` — see §1.1 (OPEN-00 closed 10 Dec 2026).
 **Source of truth:** CONTRACT-EVIDENCE.md. Every clause below cites the evidence section or the `worker.js` line number it was taken from. Strings in `code` are verbatim.
 
 ## Summary
 
 - **Purpose:** freeze the observable behaviour of the Kahwa workers so that every later fix or rewrite can be checked against it. A change that breaks a clause fails the suite, or it needs an explicit amendment (section 12).
 - **What it covers:** the 9 D1 tables, the claim/KV key formats, the canonical event-key construction, claim TTLs, the 25 DO ops, the 10 publish-leg outcome strings and the behaviour the evidence proves for them, the KO drop/seal behaviour the evidence shows, the gate tables, and the caption/card laws.
-- **What it does not cover:** anything the evidence does not show. Each such gap is listed as **OPEN-nn** with the exact question to answer from code. There are 27 OPEN items. The two largest are the full KO seal-source order (OPEN-10) and any kahwa-worker behaviour (OPEN-00).
-- **Clause count:** 74 testable clauses (C-…). Each one names what a test asserts.
+- **What it does not cover:** anything the evidence does not show. Each such gap is listed as **OPEN-nn** with the exact question to answer from code. There are 26 OPEN items. The largest remaining is the full KO seal-source order (OPEN-14). (OPEN-00, kahwa-worker behaviour, closed 10 Dec 2026 — see §1.1. The Summary previously cited the KO seal order as "OPEN-10"; the correct id is OPEN-14.)
+- **Clause count:** 87 testable clauses (C-…). Each one names what a test asserts. (Was "74" — stale since the 1 Dec remainder PRs; 82 at this amendment's base, +5 C-WKR here.)
 
 ## 0. How to read and enforce this contract
 
@@ -29,10 +29,20 @@ Enforcement rule **C-META-02**: the existing suite (`run_suite.sh`) stays green 
 | Repo / unit | Main pinned | Evidence present | Covered here |
 |---|---|---|---|
 | kahwa-goalbot `worker.js` | `8588ac77` (clone `61f4740`) | Yes | Yes |
-| kahwa-worker | `785a5895` | **No** | No (OPEN-00) |
+| kahwa-worker | `785a5895` | Yes (appendix B + `contract/worker-785a5895-evidence.json`) | Yes (§1.1) |
 | Live stores (D1, KV, DO) | as of extraction | Table names, key prefixes and op names only | Names only. Schemas OPEN. |
 
-**OPEN-00:** CONTRACT-EVIDENCE.md is headed "extracted from worker.js (clone 61f4740, live main 8588ac77)" and contains nothing attributable to kahwa-worker `785a5895`. *Question: run the same extractor against kahwa-worker `785a5895` and append its D1 tables, key prefixes, DO ops and publish-leg outcomes. Until then, does any clause in this contract also bind kahwa-worker (for example a shared D1 database or a shared DO namespace)?*
+**OPEN-00 — CLOSED by this amendment (10 Dec 2026):** the extractor was re-run against kahwa-worker `785a5895` (see §1.1). The answer to the second question is NO: no clause in this contract binds kahwa-worker through a shared store — the stores are disjoint (C-WKR-02).
+
+### 1.1 kahwa-worker evidence (closes OPEN-00)
+
+Source: `CONTRACT-EVIDENCE-APPENDIX-B.md` (kahwa-worker commit `c53819f2`, extracted from `worker.js` at `d33a1874`) + re-extraction at exactly `785a5895` (`contract/worker-785a5895-evidence.json`; `worker.js` 882,171 B, sha256 `32bd9b34…`, 12,558 lines; commit `785a589518ac8a8ec3839480f5e060153f5e8633`, 29 Nov 2026). The two extractions agree in substance; where they differ the `785a5895` reading governs (see the notes under C-WKR-03/C-WKR-04).
+
+- **C-WKR-01:** kahwa-worker `worker.js` at `785a5895` contains no D1 surface: 0 `env.DB` references, 0 `d1All`/`d1Run`/`d1Batch`/`d1First` calls, 0 `CREATE TABLE`, 0 `INSERT INTO`, 0 occurrences of `"d1: no binding"`. (The `FROM <table>` probe returns one false positive, the English word "THE" in a prose comment — no real table reference.) *Test (static):* `contract/test-contract-worker-2026-12-10.mjs` pins these counts at 0 against the evidence JSON.
+- **C-WKR-02:** No clause in this contract binds kahwa-worker through a shared store. Goalbot STATE KV id `1862b6ee99234e2b961bf6090677069c` ≠ worker KAHWA_STATE KV id `a9a763a617024e37816560b52c31e12a`; goalbot D1 `kahwa-goalbot-db` (`ea31a991-…`) has no worker counterpart (worker `wrangler.toml` has no `d1_databases`); goalbot DO `QuotaDO` has no worker counterpart (no `durable_objects` binding). The only shared surface is the Facebook pages / publish legs both workers call — a product-level overlap, not a store-level one. *Test (static):* the worker test pins the two KV ids and the absent bindings.
+- **C-WKR-03:** kahwa-worker has no Durable Object ops and no `kc_*`/`sp_*` identifiers: 0 `op: "<x>"` literals, 0 `kc_` names, 0 `sp_` names at `785a5895`. Its exactly-once guards are KV claims on `env.KAHWA_STATE`: `budgetClaim` (L6829), `budgetRefund` (L6835), `claimBreakingEvent` (L9254), `claimStoryEvent` (L9724). (Appendix B's `op: "claim"` / `op: "refund"` log-detail strings at L7453/L7459 of `d33a1874` are NOT present at `785a5895` — added between 29 Nov and 1 Dec.) *Test (static):* the worker test pins the counts and line numbers.
+- **C-WKR-04:** The 20 one-level `"<word>:"` key prefixes at `785a5895` are frozen verbatim: `bodypart:`, `burst:`, `data:`, `dup:`, `fixture:`, `form:`, `goalless:`, `goals:`, `ht:`, `manager:`, `minute:`, `month:`, `score:`, `shootout:`, `typo:`, `unfinished:`, `unparsed:`, `verb:`, `winner:`, `word:` — plus the two probe-marker constants `kahwa:hermoso_probe_done` / `kahwa:shapeless_probe_done` (L7043–L7044) and the two-level prefix `name:spelling:`. KV keys are built by interpolation (backtick templates, e.g. `` `slot:${page}:${date}:${slot}` ``, `` `kahwa:seen:${date}` ``), not by the goalbot's `"prefix" + id` literals. *Test (static):* the worker test pins the prefix list.
+- **C-WKR-05:** None of the 10 goalbot publish-leg outcome strings (`"ap_failed"`, `"budget"`, `"disabled"`, `"dup"`, `"dup_block"`, `"guard"`, `"guard_block"`, `"make_cap"`, `"plan_block"`, `"quota_skip"`) occurs in kahwa-worker `worker.js` at `785a5895` (0 occurrences each), and there is no `evKey` function (0 definitions, 0 mentions) and no `claimOnce`/`claimHeld`. §6 therefore does not bind kahwa-worker. *Test (static):* the worker test pins the zero counts.
 
 ## 2. D1 tables
 
@@ -340,7 +350,6 @@ Source: evidence § "DO ops". All 25 are frozen verbatim:
 
 | ID | Area | Blocks |
 |---|---|---|
-| OPEN-00 | kahwa-worker `785a5895` has no evidence | All kahwa-worker work |
 | OPEN-01 | D1 schemas empty; `d1: no binding` call site | D1 changes |
 | OPEN-02 | `posted_fixtures` insert verb | posted_fixtures writes |
 | OPEN-03 | Writers of 6 tables; `claims` mirror | D1 writes |
