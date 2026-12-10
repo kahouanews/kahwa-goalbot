@@ -33,7 +33,7 @@
 //     when the ESPN payload carries no series info.
 //   Captions: Arabic team names, all results + top scorer per game (summary),
 //     result + series standing + top scorer (match); no country names.
-import { NBA_AR, NBA_CARD_SUMMARY, NBA_CARD_MATCH, nbaFetchDay, nbaPhase, nbaSummaryTick, nbaGameTick, nbaCardUrl, guardFlush } from "./worker.js";
+import { NBA_AR, NBA_CARD_SUMMARY, NBA_CARD_MATCH, nbaFetchDay, nbaPhase, nbaSummaryTick, nbaGameTick, nbaCardUrl, guardFlush, nbaCanonicalId, nbaParseEvent } from "./worker.js";
 import { readFileSync } from "node:fs";
 
 let pass = 0, fail = 0;
@@ -240,7 +240,15 @@ let summaryCap = "";
 // games already claimed per-game are excluded from the summary
 {
   const env = makeEnv({ KV_BUDGET: "false" });
-  await env.STATE.put("nba:ft:401910044", "1"); // Lakers @ Jazz already posted per-game
+  // G4-01 (2026-12-03, Q-071 G2): the summary probes the CANONICAL claim,
+  // not the legacy leg id — seed the canonical cid, computed via
+  // nbaCanonicalId (not hard-coded) so the ET-date derivation stays the
+  // worker's. The legacy nba:ft:<id> key is only probed inside the window
+  // (ended 9 Dec), so seeding it no longer excludes anything.
+  const claimedGame = nbaParseEvent(NIGHT.events.find((e) => String(e.id) === "401910044"));
+  const claimedCid = nbaCanonicalId(claimedGame, "20261123").cid; // nba:ft:v1:20261122:LAL-UTA
+  check("canonical cid resolves for the claimed game", claimedCid === "nba:ft:v1:20261122:LAL-UTA", claimedCid);
+  await env.STATE.put(claimedCid, "1"); // Lakers @ Jazz already posted per-game
   stubFetch(NIGHT);
   const out = await nbaSummaryTick(env, { dry: true, date: "2026-11-25", day: "20261123", ymd: "20261123" });
   const cap = captionOf(out);
@@ -312,11 +320,17 @@ async function playFinalsGame(env, fixture, date, day) {
   checkAny("Finals G1 caption has series 1-0", seriesTextOf(out1), ["1-0", "1–0"]);
   // translitName("Luka Doncic") = "لوكا دونسيك" — never Latin, never "دونتشيتش".
   checkAny("Finals G1 caption has top scorer Doncic", captionOf(out1), ["دونسيك"]);
-  check("Finals G1 claims nba:ft:<id> (exactly-once)", (await env.STATE.get("nba:ft:401910100")) != null, await env.STATE.get("nba:ft:401910100"));
+  // G4-01 (2026-12-03, Q-071 G2): the game tick claims the CANONICAL cid,
+  // never the leg id — read the cid off the posted entry and pin its
+  // literal form (ET date + sorted tricodes). The legacy nba:ft:<id> key is
+  // only dual-written inside the window (ended 9 Dec).
+  const cid1 = (Array.isArray(out1) ? out1.find((x) => x.posted) : null)?.cid;
+  check("Finals G1 claims the canonical cid (exactly-once)", cid1 === "nba:ft:v1:20270602:BOS-LAL" && (await env.STATE.get(cid1)) != null, cid1 + " / " + (await env.STATE.get(cid1)));
   const out2 = await playFinalsGame(env, FIN_G2, "2027-06-05", "20270605");
   check("Finals G2 posts (LAL 105-101 BOS)", postedOf(out2) === true, JSON.stringify(out2));
   checkAny("Finals G2 caption has series 2-0 (KV-counted)", seriesTextOf(out2), ["2-0", "2–0"]);
-  check("Finals G2 is not a duplicate of G1 (different claim)", (await env.STATE.get("nba:ft:401910101")) != null, await env.STATE.get("nba:ft:401910101"));
+  const cid2 = (Array.isArray(out2) ? out2.find((x) => x.posted) : null)?.cid;
+  check("Finals G2 is not a duplicate of G1 (different canonical claim)", cid2 === "nba:ft:v1:20270604:BOS-LAL" && cid2 !== cid1 && (await env.STATE.get(cid2)) != null, cid2);
 }
 {
   const env = makeEnv({ ENABLED: "true", ZERNIO_ON: "true", ZERNIO_KEY: "test-key", KV_BUDGET: "false" });

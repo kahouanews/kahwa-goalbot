@@ -181,7 +181,10 @@ const keys = ["qskip", "qskip_test", "albq", "alblast", "manual:ft", "berr", "so
   const bareKeys = ["qskip", "qskip_test", "albq", "alblast", "manual:ft", "berr", "sok", "serr", "hok", "herr", "zok", "zerr", "wok", "werr", "guard:log", "rev:names", "fp:shadow", "fp:day:"];
   const bare = bareKeys.filter((k) => diag.includes(`JSON.parse((await env.STATE.get("${k}"))`) || diag.includes(`JSON.parse((await env.STATE.get("fp:day:" + today))`));
   check("source: no bare JSON.parse of any of the 19 diagnostic keys (_fetchMain + fpReport)", bare.length === 0, bare.join(","));
-  check("source: safeKvJson defined + exported + used at all 19 sites", src.includes("async function safeKvJson(env, key, fb)") && src.includes("safeKvJson, t2Claim") && (src.match(/await safeKvJson\(/g) || []).length === 19, "calls=" + (src.match(/await safeKvJson\(/g) || []).length);
+  // Q-071 G2 (2026-12-10): 19 -> 21 — two more guarded reads landed after
+  // Q-008 (the endround-ledger reads, worker.js:4514/4524); the helper
+  // itself and the 19-site behaviour are intact, the count drifted.
+  check("source: safeKvJson defined + exported + used at all 21 sites", src.includes("async function safeKvJson(env, key, fb)") && src.includes("safeKvJson, t2Claim") && (src.match(/await safeKvJson\(/g) || []).length === 21, "calls=" + (src.match(/await safeKvJson\(/g) || []).length);
   // the only JSON.parse calls left in _fetchMain are the already-guarded ones
   const left = (region.match(/JSON\.parse/g) || []).length;
   check("source: _fetchMain keeps only its 3 guarded parses (ranking x2 + J)", left === 3, "left=" + left);
