@@ -21,6 +21,7 @@ const contract = readFileSync(join(ROOT, "CONTRACT.md"), "utf8");
 // 31 from PR #312 + 45 from the remainder (1 Dec 2026) = 76/82 non-meta.
 // + 5 C-WKR from item 1 (OPEN-00, 10 Dec 2026) = 81/87 non-meta.
 // + 6 from item 2 (OPEN-09/10/11/13, 10 Dec 2026) = 87/93 non-meta.
+// + 5 from item 4 (OPEN-15/16/17, 10 Dec 2026) = 92/98 non-meta.
 // The 6 banked trio-owned clauses (C-D1-06, C-INV-07, C-KO-05, C-DO-04,
 // C-GATE-04, C-GATE-08) are NOT in this manifest: live code contradicts
 // each as written, so the trio/owner must decide (correct the clause or
@@ -56,6 +57,8 @@ const COVERED = [
   "C-WKR-01", "C-WKR-02", "C-WKR-03", "C-WKR-04", "C-WKR-05",
   // Item 2 (OPEN-09/10/11/13), 10 Dec 2026:
   "C-EVK-08", "C-EVK-09", "C-TTL-04", "C-TTL-05", "C-MIN-06", "C-KO-07",
+  // Item 4 (OPEN-15/16/17), 10 Dec 2026:
+  "C-PUB-11", "C-PUB-12", "C-PUB-13", "C-PUB-14", "C-PUB-15",
 ];
 
 let pass = 0, fail = 0;
