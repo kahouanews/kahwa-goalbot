@@ -6,22 +6,31 @@ match goals, kickoffs and full-times to the Kahwa Sports Facebook page
 
 ## Live state
 
-- **Repo head `5fbbb475` (main, 1 Dec 2026)** — `worker.js` 15,186 lines,
-  1,693,158 bytes, sha256 `fa00ca5f…`. The last snapshotted live version in
-  this file is #163 (22 Nov 2026, see Deploy history below); the repo has
-  moved hundreds of commits since that snapshot (288 commits / 183 files
-  already at 30 Nov), so the #163 block is history, not current live state.
+- **Repo head `a8dad490` (main, 10 Dec 2026)** — `worker.js` 17,788 lines,
+  1,963,214 bytes, sha256 `d8dcecb4…`. The last snapshotted live version in
+  this file is #296 (9 Dec 2026, see Deploy history below); the repo has
+  moved 3 commits since that deploy (main `6429cf3b` → `a8dad490`), so the
+  #296 block is history, not current live state.
   `manifest.json` in this repo is likewise stale (still live #156, last
   re-derived 30 Nov 2026 22:13 UTC).
 - **Publishing STOPPED — `ENABLED=false`, `ENABLED2=true`** (wrangler.toml,
-  repo main): Sports posting stopped 30 Nov 2026 (PR #162). Do not read the
-  older "ENABLED/ENABLED2=true" line in the history below as current.
-- Cron `* * * * *` (every minute). 59 bindings, DAILY_CAP=200.
-  (44 plain vars incl. `D1_PRIMARY`, 10 secrets, 1 KV, 1 DO, 2 services,
-  1 D1 — wrangler.toml, repo main.)
+  repo main; live settings agree, /ping `enabled:false` 10 Dec 2026):
+  Sports posting stopped 30 Nov 2026 (PR #162). Do not read the older
+  "ENABLED/ENABLED2=true" line in the history below as current.
+- Cron `* * * * *` (every minute). 61 bindings, DAILY_CAP=200.
+  (45 plain vars incl. `D1_PRIMARY`, 11 secrets, 1 KV, 1 DO, 2 services,
+  1 D1 — wrangler.toml, repo main; live settings agree.)
 
-## Deploy history (Nov 2026)
+## Deploy history
 
+- Live version #296 (`d75451fc`), deployed 9 Dec 2026 14:53:56 UTC —
+  FotMob systemic fix, goalbot leg phases 1–4 (main `6429cf3b`): validated
+  KV live-constants store + hardened re-derive. Verified at deploy: live
+  bundle byte-identical to main `6429cf3b`; /ping 200, gates
+  ENABLED=false / ENABLED2=true. Repo main has since advanced 3 commits
+  to `a8dad490` (Zernio v2 #429, LOW-5 Omonia #430, LOW-6 Riga #432) —
+  NOT deployed. Live version re-verified 10 Dec 2026 (still #296, no
+  redeploy since: `list_scripts` modified_on == #296 created_on).
 - Live version #163 (`8c8b5f33`), deployed 22 Nov 2026 11:56:52 CET — the
   Algeria Cup patch (E39: `ALG_CUP_RE` + "Algeria Cup", bare-"Cup" from the
   algeria actor only, `LG_MORE` "Algeria Cup" line; deploy before the 3 Dec
@@ -82,10 +91,11 @@ refusal proof).
 
 ## Files
 
-- `worker.js` — the deployed source (repo main @ `5fbbb475`: 15,186 lines,
-  sha256 `fa00ca5f…`; `manifest.json` still records live #156 — stale).
+- `worker.js` — the deployed source (repo main @ `a8dad490`: 17,788 lines,
+  sha256 `d8dcecb4…`; `manifest.json` still records live #156 — stale).
 - `wrangler.toml` — worker config (crons, bindings, compat date).
-- `test-*.mjs` — the test suite (313 files, run with node).
+- `test-*.mjs` — the test suite (419 files: 410 root `test-*.mjs` +
+  3 `tests/*.mjs` + 6 `contract/*.mjs`, run with node).
 - `audit-teams.mjs`, `build-fm-seed.mjs`, `build_matrix.mjs` — helpers.
 - `manifest.json` — live manifest (version, bindings, source sha256).
 - `live-sync.meta.json` — live-sync metadata.
