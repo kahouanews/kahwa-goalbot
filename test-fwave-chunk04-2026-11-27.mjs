@@ -7,7 +7,7 @@
 // main (negative control) and PASSES on the patched worker — except the checks
 // marked GUARD, which pin behaviour identical before/after.
 import {
-  nbaParseEvent, nbaGameTick, nbaSummaryTick, nbaSummaryCaption, nbaPhase,
+  nbaParseEvent, nbaCanonicalId, nbaGameTick, nbaSummaryTick, nbaSummaryCaption, nbaPhase,
   nbaFetchDay, mcGoalScore, mcGoalKey, mcRedKey, mcGoalKeyParts,
   mcGoalIdxAppend, feedGoalMark, koDecide, TRUTH_DROP_STATES,
   TRUTH_HOLD_STATES, truthBlockWrite, isBlocked, bufferPost, hermosoPost,
@@ -445,9 +445,14 @@ console.log("== P1-12 nbaSummaryTick per-game skip ==");
 {
   const finEv = mkEvent(401910930, { ...MEM, score: 117, star: "Ty Jerome", pts: 29 }, { ...CHA, score: 111, star: "Christian Anderson", pts: 25 }, { date: "2026-11-23T00:00Z" });
   // (a) Already posted per-game (claim lives in D1 only).
+  // G4-01 (2026-12-03, Q-071 G2): the summary probes the CANONICAL claim,
+  // not the legacy leg id — seed the canonical cid, computed via
+  // nbaCanonicalId (not hard-coded) so the ET-date derivation stays the
+  // worker's. The legacy key is only probed inside the window (ended 9 Dec).
   {
     const db = new MockD1();
-    db.claims.set("nba:ft:401910930", { value: "1", created_at: Date.now(), expires_at: Date.now() + 5 * 86400e3 });
+    const cidA = nbaCanonicalId(nbaParseEvent(finEv), "20261123").cid; // nba:ft:v1:20261122:CHA-MEM
+    db.claims.set(cidA, { value: "1", created_at: Date.now(), expires_at: Date.now() + 5 * 86400e3 });
     const env = makeEnv({ DB: db, D1_PRIMARY: "true" });
     globalThis.fetch = async () => espnResp({ events: [finEv] });
     const out = await nbaSummaryTick(env, { day: "20261123", dry: true });

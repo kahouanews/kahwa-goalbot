@@ -379,9 +379,16 @@ console.log("== (15) summary: canonical probe + unresolvable fail-open ==");
   // legacy key DOES exclude a game inside the window (summary probes it too —
   // a pre-deploy post under its leg id must not re-list; test-nba-2026-11-24
   // and chunk04 P1-12(a) pin this). After the window the legacy key is dead.
+  // Q-071 G2 (2026-12-10): the tick's legacy probe is gated on the WALL
+  // CLOCK (opts.now, default Date.now()) — without the pin, today (10 Dec)
+  // is past the window (ended 9 Dec) and the probe never fires. Pin `now`
+  // inside the window as a historical record of the pre-canonical behaviour
+  // (the plan's accepted alternative for this one check — its subject IS the
+  // legacy probe, so it cannot be re-seeded canonically), mirroring the
+  // sibling "after the window" check that pins `now` to 2027-01-01.
   const env2 = makeEnv();
   await env2.STATE.put("nba:ft:401909300", "1");
-  const out2 = await nbaSummaryTick(env2, { dry: true, day });
+  const out2 = await nbaSummaryTick(env2, { dry: true, day, now: Date.parse("2026-12-03T09:00:00Z") });
   const entry2 = out2.find((x) => x && x.day === day);
   check("summary skips on a legacy key inside the window", !!entry2 && entry2.skip === "all_posted_per_game", JSON.stringify(entry2));
   const env2b = makeEnv();

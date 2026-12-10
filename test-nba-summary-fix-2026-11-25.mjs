@@ -37,6 +37,25 @@ const zOk = { ok: true, status: 200, headers: { get: () => null }, json: async (
 // Proven stub pattern (test-nba §f/§g): ESPN -> fixture, everything else -> Zernio OK.
 const stubFetch = (payload) => { globalThis.fetch = async (url) => String(url).includes("espn") ? espnResp(payload) : zOk; };
 
+// G4-01 / Q-071 G2 (2026-12-10): CLOCK PIN — the summary tick dates its
+// summary from the WALL CLOCK (Date.now() - 1 day), and 9 Dec 2026 is a Cup
+// semi-final day (NBA_PER_GAME), so from 10 Dec on the live "yesterday" is
+// a per_game_phase skip and this file's "missed night posts 3 games"
+// premise can never run. Pin the clock to 26 Nov 2026 08:00 UTC —
+// yesterday (25 Nov) is a regular-phase day, the NIGHT3 fixture's night —
+// so every section drives the same deterministic day. Test-only: no live
+// code changes, no assertion weakened (the missed night still posts 3
+// games, the 0-game night still skips no_games, the other hours stay
+// silent). PinnedDate passes through constructor args, Date.UTC and
+// Date.parse unchanged; only no-arg construction and Date.now() are pinned.
+const RealDate = Date;
+const PINNED_NOW_MS = RealDate.UTC(2026, 10, 26, 8, 0, 0);
+class PinnedDate extends RealDate {
+  constructor(...args) { super(...(args.length ? args : [PINNED_NOW_MS])); }
+  static now() { return PINNED_NOW_MS; }
+}
+globalThis.Date = PinnedDate;
+
 // ---------- ESPN fixture builders (copied compactly from test-nba-2026-11-24.mjs) ----------
 function mkCompetitor(team, score, ptsLeader, pts, homeAway, period) {
   const c = { id: team.id, homeAway, winner: undefined, team: { id: team.id, displayName: team.name, shortDisplayName: team.short, abbreviation: team.abbr }, linescores: [] };
@@ -80,8 +99,9 @@ async function drive(env, utcDate, hourUTC) {
 }
 const nbaLines = (log) => log.filter((l) => l.what === "nba_summary");
 // nbaSummaryTick dates its summary from the WALL CLOCK (Date.now() - 1 day),
-// not from event.scheduledTime — scheduledTime only routes the hour. So the
-// expected claim key is always "yesterday" relative to when the test runs.
+// not from event.scheduledTime — scheduledTime only routes the hour. The
+// clock is pinned above to 26 Nov 2026 08:00 UTC, so the expected claim key
+// is always "yesterday" relative to the PINNED clock (20261125).
 const expectedDay = new Date(Date.now() - 86400000).toISOString().slice(0, 10).replace(/-/g, "");
 
 console.log("== premise — nbaPhase for the two nights ==");
@@ -106,7 +126,7 @@ console.log("== (2) 08:00 UTC, 0 finished games — skip, no post, but logged ==
 {
   const env = makeEnv({ ENABLED: "true", ZERNIO_ON: "true", ZERNIO_KEY: "test-key", KV_BUDGET: "false" });
   stubFetch(EMPTY);
-  const { log, claims } = await drive(env, [2026, 11, 27], 8); // usDay 20261126
+  const { log, claims } = await drive(env, [2026, 11, 27], 8); // usDay 20261125 (pinned clock)
   globalThis.fetch = realFetch;
   check("0-game night claims nothing", claims.length === 0, JSON.stringify(claims));
   const lines = nbaLines(log);
