@@ -113,7 +113,7 @@ ok("C-CLM-01 routing regex literal present (9 prefixes to pushClaim)", src.inclu
 
 // ---- C-DO-01 (static): exactly the 26 op values ----
 // 2026-12-08 (Q-071 fix round): 26th op "kc_del_if" (token-checked conditional
-// delete, g06/g10-F03) — live worker.js:916 (d1FbUnlock) and :7680 (kcHandle).
+// delete, g06/g10-F03) — live worker.js:916 (d1FbUnlock) and :7811 (kcHandle dispatch).
 {
   const ops = new Set([...src.matchAll(/(?:^|[{,]\s*)op:\s*"([a-z_]+)"/gm)].map((m) => m[1]));
   const want = new Set(["kc_claim", "kc_claims", "kc_del", "kc_del_if", "kc_idxappend", "kc_incr", "kc_list", "kc_mget", "kc_mput", "kc_put", "kc_renew", "kc_stats", "sp_big", "sp_check", "sp_next", "sp_release", "sp_status", "clear", "published", "rejected", "release", "reserve", "rollback", "seed", "status", "wc"]);

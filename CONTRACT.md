@@ -7,7 +7,7 @@
 ## Summary
 
 - **Purpose:** freeze the observable behaviour of the Kahwa workers so that every later fix or rewrite can be checked against it. A change that breaks a clause fails the suite, or it needs an explicit amendment (section 12).
-- **What it covers:** the 9 D1 tables, the claim/KV key formats, the canonical event-key construction, claim TTLs, the 25 DO ops, the 10 publish-leg outcome strings and the behaviour the evidence proves for them, the KO drop/seal behaviour the evidence shows, the gate tables, and the caption/card laws.
+- **What it covers:** the 9 D1 tables, the claim/KV key formats, the canonical event-key construction, claim TTLs, the 26 DO ops, the 10 publish-leg outcome strings and the behaviour the evidence proves for them, the KO drop/seal behaviour the evidence shows, the gate tables, and the caption/card laws.
 - **What it does not cover:** anything the evidence does not show. Each such gap is listed as **OPEN-nn** with the exact question to answer from code. There are 18 OPEN items. The largest remaining is the full KO seal-source order (OPEN-14). (OPEN-00 closed 10 Dec 2026 — see §1.1; OPEN-09/10/11/13 closed in item 2; OPEN-15/16/17 closed in item 4; OPEN-01 schema half + OPEN-02 closed here, the OPEN-01 call-site half split into OPEN-28.)
 - **Clause count:** 101 testable clauses (C-…). Each one names what a test asserts. (+3 here: C-D1-07/08/09.)
 
@@ -299,15 +299,15 @@ Source: L6241 (2026-11-29 audit Pass A, E6).
 
 ### 8.1 Frozen op names
 
-Source: evidence § "DO ops". All 25 are frozen verbatim:
+Source: evidence § "DO ops". All 26 are frozen verbatim:
 
 | Group (by name prefix only) | Ops |
 |---|---|
-| `kc_` | `kc_claim`, `kc_claims`, `kc_del`, `kc_idxappend`, `kc_incr`, `kc_list`, `kc_mget`, `kc_mput`, `kc_put`, `kc_renew`, `kc_stats` |
+| `kc_` | `kc_claim`, `kc_claims`, `kc_del`, `kc_del_if`, `kc_idxappend`, `kc_incr`, `kc_list`, `kc_mget`, `kc_mput`, `kc_put`, `kc_renew`, `kc_stats` |
 | `sp_` | `sp_big`, `sp_check`, `sp_next`, `sp_release`, `sp_status` |
 | ungrouped | `clear`, `published`, `rejected`, `release`, `reserve`, `rollback`, `seed`, `status`, `wc` |
 
-- **C-DO-01:** The DO handler(s) accept exactly these 25 `op` values. *Test (static):* the set of `op: "<x>"` literals equals this set. *Test (behavioural):* an unknown op does not mutate state (expected response shape: OPEN-19).
+- **C-DO-01:** The DO handler(s) accept exactly these 26 `op` values. *Test (static):* the set of `op: "<x>"` literals equals this set. *Test (behavioural):* an unknown op does not mutate state (expected response shape: OPEN-19).
 
 ### 8.2 Evidenced op semantics
 
@@ -317,7 +317,7 @@ Source: evidence § "DO ops". All 25 are frozen verbatim:
 - **C-DO-05:** Items dropped at flush produce one guard log line, reason `"batch_lost"`, with the dropped keys joined by `","` and an empty actor list. The log call is wrapped so that a logging failure cannot throw out of the flush. *Test (behavioural):* a flush that drops 2 keys gives one `batch_lost` line `"k1,k2"`. A throwing `guardLog` does not throw from the flush.
 - **C-DO-06:** A lost batch is re-derived next tick and cannot cause a duplicate post, because the `kc_claim` still blocks it. *Test (behavioural):* drop the batch, run the next tick, and assert zero additional publishes for an already-claimed event.
 
-**OPEN-19:** *Request and response shapes for all 25 ops, and the response to an unknown op.*
+**OPEN-19:** *Request and response shapes for all 26 ops, and the response to an unknown op.*
 **OPEN-20:** *Which DO class(es) serve which ops: are `reserve`/`published`/`rejected`/`rollback`/`release` one class (a publish-slot ledger?) and `sp_*` another? The evidence lists ops without their class or binding.*
 **OPEN-21:** *What do `kc_renew`, `kc_idxappend`, `seed`, `clear` and `wc` do, and which of them can be invoked from an HTTP route (and therefore need protecting from accidental live use)?*
 
