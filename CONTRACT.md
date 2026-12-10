@@ -8,8 +8,8 @@
 
 - **Purpose:** freeze the observable behaviour of the Kahwa workers so that every later fix or rewrite can be checked against it. A change that breaks a clause fails the suite, or it needs an explicit amendment (section 12).
 - **What it covers:** the 9 D1 tables, the claim/KV key formats, the canonical event-key construction, claim TTLs, the 25 DO ops, the 10 publish-leg outcome strings and the behaviour the evidence proves for them, the KO drop/seal behaviour the evidence shows, the gate tables, and the caption/card laws.
-- **What it does not cover:** anything the evidence does not show. Each such gap is listed as **OPEN-nn** with the exact question to answer from code. There are 19 OPEN items. The largest remaining is the full KO seal-source order (OPEN-14). (OPEN-00 closed 10 Dec 2026 — see §1.1; OPEN-09/10/11/13 closed in item 2; OPEN-15/16/17 closed here.)
-- **Clause count:** 98 testable clauses (C-…). Each one names what a test asserts. (+5 here: C-PUB-11/12/13/14/15; C-PUB-01 amended, not added.)
+- **What it does not cover:** anything the evidence does not show. Each such gap is listed as **OPEN-nn** with the exact question to answer from code. There are 18 OPEN items. The largest remaining is the full KO seal-source order (OPEN-14). (OPEN-00 closed 10 Dec 2026 — see §1.1; OPEN-09/10/11/13 closed in item 2; OPEN-15/16/17 closed in item 4; OPEN-01 schema half + OPEN-02 closed here, the OPEN-01 call-site half split into OPEN-28.)
+- **Clause count:** 101 testable clauses (C-…). Each one names what a test asserts. (+3 here: C-D1-07/08/09.)
 
 ## 0. How to read and enforce this contract
 
@@ -67,12 +67,33 @@ Source: evidence § "D1 tables (from d1All queries)".
 - **C-D1-03:** `phantom_flags` is written with `INSERT INTO phantom_flags`. *Test (static):* the string is present.
 - **C-D1-04:** `posted_fixtures` is written with an explicit column list (`INTO posted_fixtures (`). *Test (static):* the string is present, and no write to `posted_fixtures` omits the column list.
 - **C-D1-05:** No code path drops, truncates or renames any of the 9 tables. *Test (static):* no `DROP TABLE`, `ALTER TABLE … RENAME` or `DELETE FROM <table>` without a `WHERE` targets these names.
-- **C-D1-06:** When the D1 binding is absent, the worker emits the string `"d1: no binding"` instead of throwing. *Test (behavioural):* with `env` lacking the D1 binding, a D1 helper call does not throw and its log/return contains `d1: no binding`. (The string is in the evidence. The exact call site and return value are OPEN-01.)
+- **C-D1-06:** When the D1 binding is absent, the worker emits the string `"d1: no binding"` instead of throwing. *Test (behavioural):* with `env` lacking the D1 binding, a D1 helper call does not throw and its log/return contains `d1: no binding`. (The string is in the evidence. The exact call site and return value are OPEN-01 — now OPEN-28: live code THROWS, see §2.2.)
+
+### 2.1a Frozen schemas (live D1 dump, 10 Dec 2026)
+
+Source: read-only dump of live D1 `kahwa-goalbot-db` (`ea31a991-fb9f-4f88-bb3f-829b8488d0fe`), `SELECT * FROM sqlite_master` + `PRAGMA table_info/index_list/index_info` per table, 2026-12-10T12:26:50Z (`contract/d1-schema-2026-12-10.json`). The live database also holds the internal tables `_cf_KV` and `sqlite_sequence`, which are NOT contract tables. `id INTEGER PRIMARY KEY AUTOINCREMENT` columns are the rowid alias.
+
+| Table | Columns | PK | Indexes (non-PK) |
+|---|---|---|---|
+| `actor_trust` | actor TEXT, score INTEGER NOT NULL, streak INTEGER NOT NULL, updated_at INTEGER NOT NULL, expires_at INTEGER NOT NULL | actor | — |
+| `blocked_fixtures` | fixture_key TEXT, reason TEXT NOT NULL, actor TEXT, payload TEXT, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL | fixture_key | — |
+| `claims` | key TEXT, value TEXT NOT NULL DEFAULT '1', created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL | key | idx_claims_expires (expires_at) |
+| `guard_log` | id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER NOT NULL, what TEXT NOT NULL, text TEXT NOT NULL, issues TEXT NOT NULL DEFAULT '[]' | id | idx_guard_log_ts (ts); idx_guard_log_what (what) |
+| `mc_matches` | day TEXT NOT NULL, espn_id TEXT NOT NULL, fm_id TEXT NOT NULL, payload TEXT NOT NULL, expires_at INTEGER NOT NULL | day, espn_id | idx_mc_matches_fm (fm_id) |
+| `phantom_flags` | id INTEGER PRIMARY KEY AUTOINCREMENT, fm_id TEXT, day TEXT, kind TEXT, post_id TEXT, reason TEXT, payload TEXT, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL | id | idx_phantom_flags_day (day) |
+| `posted_fixtures` | fm_id TEXT NOT NULL, day TEXT NOT NULL, kind TEXT NOT NULL, post_id TEXT, score TEXT, home TEXT, away TEXT, league TEXT, actor TEXT, via TEXT, created_at INTEGER NOT NULL | fm_id, day, kind | idx_posted_fixtures_day (day) |
+| `posted_goals` | fm_id TEXT NOT NULL, min_raw TEXT NOT NULL, min_true INTEGER NOT NULL, team_key TEXT NOT NULL, pk TEXT NOT NULL, posted_at INTEGER NOT NULL, expires_at INTEGER NOT NULL | fm_id, min_raw, team_key, pk | — |
+| `round_posts` | comp TEXT NOT NULL, zone TEXT NOT NULL DEFAULT '', round_no INTEGER NOT NULL, kind TEXT NOT NULL DEFAULT 'round', sig TEXT, settled_at INTEGER, posted_at INTEGER NOT NULL, expires_at INTEGER NOT NULL | comp, zone, round_no, kind | — |
+
+- **C-D1-07:** The 9 tables have exactly the columns, types, NOT NULL marks, DEFAULTs and primary keys in the table above. *Test (static):* `contract/test-contract-d1-schema-2026-12-10.mjs` pins the dump JSON and the §2.1a table.
+- **C-D1-08:** The 6 explicit indexes above are the only non-PK indexes (`idx_claims_expires`, `idx_guard_log_ts`, `idx_guard_log_what`, `idx_mc_matches_fm`, `idx_phantom_flags_day`, `idx_posted_fixtures_day` — that is 6 index names on 5 tables). *Test (static):* the d1-schema test pins the index list per table.
 
 ### 2.2 D1 OPEN items
 
-- **OPEN-01:** The evidence section "D1 schema notes (CREATE TABLE if present)" is **empty**. *Question: what are the column names, types, primary keys and indexes of each of the 9 tables at live main, taken from the live D1 `sqlite_master`? Which call site emits `"d1: no binding"`, and what does it return?*
-- **OPEN-02:** The `posted_fixtures` insert verb is truncated to `INTO posted_fixtures (`. *Question: is it `INSERT INTO`, `INSERT OR IGNORE INTO` or `INSERT OR REPLACE INTO`? The answer decides whether a duplicate row is an error, a no-op or an overwrite, and that must be frozen.*
+- **OPEN-01 — SCHEMA HALF CLOSED by this amendment (10 Dec 2026):** the schemas are now §2.1a (live dump above). The CALL-SITE half is SPLIT into OPEN-28 (below): appendix A §A.8 proves the four D1 helpers THROW `Error("d1: no binding")` when `d1db(env)` is falsy (`d1db` L638, `d1Run`/`d1All`/`d1First`/`d1Batch` L639–L642 at `01f5f14b`, byte-identical to the appendix) — they do not return/log the string. That contradicts C-D1-06 ("does not throw"), so C-D1-06 needs a trio/owner correction, not a code change here.
+- **OPEN-02 — CLOSED by this amendment (10 Dec 2026):** the verb is `INSERT OR REPLACE INTO posted_fixtures` (`postFixtureRecord`, L3031–L3038 at `01f5f14b`; verbatim appendix A §A.9, byte-identical at `01f5f14b`).
+- **C-D1-09:** `posted_fixtures` is written with `INSERT OR REPLACE INTO posted_fixtures (fm_id, day, kind, post_id, score, home, away, league, actor, via, created_at)` by `postFixtureRecord(env, rec)`. A duplicate row is an OVERWRITE (PK `fm_id, day, kind`), not an error and not a no-op. *Test (static):* the d1-schema test asserts the verb and the writer.
+- **OPEN-28 (NEW — split from OPEN-01, trio-owned):** C-D1-06 says a D1 helper call "does not throw" without the binding, but live code throws `Error("d1: no binding")` from all four helpers (`d1Run`/`d1All`/`d1First`/`d1Batch`, L639–L642 at `01f5f14b`). *Question for the trio/owner: correct the clause to the throwing behaviour, or change the code to the clause? Until decided, no fix may touch the D1 helpers' error path. (Joins the 6 banked trio-owned clauses: C-D1-06, C-INV-07, C-KO-05, C-DO-04, C-GATE-04, C-GATE-08.)*
 - **OPEN-03:** No write is evidenced for `actor_trust`, `blocked_fixtures`, `claims`, `mc_matches`, `posted_goals` or `round_posts`. *Question: which functions write each table, and is `claims` the D1 mirror target of `pushClaim` at L874 (section 3.3)?*
 
 ## 3. Claim and KV key formats
@@ -357,8 +378,6 @@ Source: evidence § "DO ops". All 25 are frozen verbatim:
 
 | ID | Area | Blocks |
 |---|---|---|
-| OPEN-01 | D1 schemas empty; `d1: no binding` call site | D1 changes |
-| OPEN-02 | `posted_fixtures` insert verb | posted_fixtures writes |
 | OPEN-03 | Writers of 6 tables; `claims` mirror | D1 writes |
 | OPEN-04 | Behaviour after manual:ft errors / lease lost | Tick-lock, manual FT |
 | OPEN-05 | Store/TTL/shape of undescribed prefixes | Any change to those keys |
@@ -377,6 +396,7 @@ Source: evidence § "DO ops". All 25 are frozen verbatim:
 | OPEN-25 | L8447 coverage rule | Gate changes |
 | OPEN-26 | Emerald branches; legacy path; other zone tables | Card changes |
 | OPEN-27 | L7311 outage bound | C-INV-05 |
+| OPEN-28 | C-D1-06 vs live throw (`d1: no binding`) | D1 helpers' error path |
 
 ## 14. Next steps
 

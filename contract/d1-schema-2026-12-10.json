@@ -1,0 +1,604 @@
+{
+  "database": "kahwa-goalbot-db",
+  "uuid": "ea31a991-fb9f-4f88-bb3f-829b8488d0fe",
+  "dumped_utc": "2026-12-10T12:26:50Z",
+  "source": "Cloudflare D1 query API (read-only SELECT sqlite_master + PRAGMA)",
+  "tables": {
+    "actor_trust": {
+      "create_sql": "CREATE TABLE actor_trust (\n  actor       TEXT PRIMARY KEY,          \n  score       INTEGER NOT NULL,          \n  streak      INTEGER NOT NULL,          \n  updated_at  INTEGER NOT NULL,          \n  expires_at  INTEGER NOT NULL           \n)",
+      "columns": [
+        {
+          "name": "actor",
+          "type": "TEXT",
+          "notnull": false,
+          "pk": 1,
+          "default": null
+        },
+        {
+          "name": "score",
+          "type": "INTEGER",
+          "notnull": true,
+          "pk": 0,
+          "default": null
+        },
+        {
+          "name": "streak",
+          "type": "INTEGER",
+          "notnull": true,
+          "pk": 0,
+          "default": null
+        },
+        {
+          "name": "updated_at",
+          "type": "INTEGER",
+          "notnull": true,
+          "pk": 0,
+          "default": null
+        },
+        {
+          "name": "expires_at",
+          "type": "INTEGER",
+          "notnull": true,
+          "pk": 0,
+          "default": null
+        }
+      ],
+      "indexes": [
+        {
+          "name": "sqlite_autoindex_actor_trust_1",
+          "unique": true,
+          "origin": "pk",
+          "columns": [
+            "actor"
+          ]
+        }
+      ]
+    },
+    "blocked_fixtures": {
+      "create_sql": "CREATE TABLE blocked_fixtures (\n  fixture_key TEXT PRIMARY KEY,          \n  reason      TEXT NOT NULL,             \n  actor       TEXT,                      \n  payload     TEXT,                      \n  created_at  INTEGER NOT NULL,          \n  expires_at  INTEGER NOT NULL           \n)",
+      "columns": [
+        {
+          "name": "fixture_key",
+          "type": "TEXT",
+          "notnull": false,
+          "pk": 1,
+          "default": null
+        },
+        {
+          "name": "reason",
+          "type": "TEXT",
+          "notnull": true,
+          "pk": 0,
+          "default": null
+        },
+        {
+          "name": "actor",
+          "type": "TEXT",
+          "notnull": false,
+          "pk": 0,
+          "default": null
+        },
+        {
+          "name": "payload",
+          "type": "TEXT",
+          "notnull": false,
+          "pk": 0,
+          "default": null
+        },
+        {
+          "name": "created_at",
+          "type": "INTEGER",
+          "notnull": true,
+          "pk": 0,
+          "default": null
+        },
+        {
+          "name": "expires_at",
+          "type": "INTEGER",
+          "notnull": true,
+          "pk": 0,
+          "default": null
+        }
+      ],
+      "indexes": [
+        {
+          "name": "sqlite_autoindex_blocked_fixtures_1",
+          "unique": true,
+          "origin": "pk",
+          "columns": [
+            "fixture_key"
+          ]
+        }
+      ]
+    },
+    "claims": {
+      "create_sql": "CREATE TABLE claims (\n  key         TEXT PRIMARY KEY,          \n  value       TEXT NOT NULL DEFAULT '1', \n  created_at  INTEGER NOT NULL,          \n  expires_at  INTEGER NOT NULL           \n)",
+      "columns": [
+        {
+          "name": "key",
+          "type": "TEXT",
+          "notnull": false,
+          "pk": 1,
+          "default": null
+        },
+        {
+          "name": "value",
+          "type": "TEXT",
+          "notnull": true,
+          "pk": 0,
+          "default": "'1'"
+        },
+        {
+          "name": "created_at",
+          "type": "INTEGER",
+          "notnull": true,
+          "pk": 0,
+          "default": null
+        },
+        {
+          "name": "expires_at",
+          "type": "INTEGER",
+          "notnull": true,
+          "pk": 0,
+          "default": null
+        }
+      ],
+      "indexes": [
+        {
+          "name": "idx_claims_expires",
+          "unique": false,
+          "origin": "c",
+          "columns": [
+            "expires_at"
+          ]
+        },
+        {
+          "name": "sqlite_autoindex_claims_1",
+          "unique": true,
+          "origin": "pk",
+          "columns": [
+            "key"
+          ]
+        }
+      ]
+    },
+    "guard_log": {
+      "create_sql": "CREATE TABLE guard_log (\n  id         INTEGER PRIMARY KEY AUTOINCREMENT,\n  ts         INTEGER NOT NULL,          \n  what       TEXT NOT NULL,             \n  text       TEXT NOT NULL,             \n  issues     TEXT NOT NULL DEFAULT '[]' \n)",
+      "columns": [
+        {
+          "name": "id",
+          "type": "INTEGER",
+          "notnull": false,
+          "pk": 1,
+          "default": null
+        },
+        {
+          "name": "ts",
+          "type": "INTEGER",
+          "notnull": true,
+          "pk": 0,
+          "default": null
+        },
+        {
+          "name": "what",
+          "type": "TEXT",
+          "notnull": true,
+          "pk": 0,
+          "default": null
+        },
+        {
+          "name": "text",
+          "type": "TEXT",
+          "notnull": true,
+          "pk": 0,
+          "default": null
+        },
+        {
+          "name": "issues",
+          "type": "TEXT",
+          "notnull": true,
+          "pk": 0,
+          "default": "'[]'"
+        }
+      ],
+      "indexes": [
+        {
+          "name": "idx_guard_log_ts",
+          "unique": false,
+          "origin": "c",
+          "columns": [
+            "ts"
+          ]
+        },
+        {
+          "name": "idx_guard_log_what",
+          "unique": false,
+          "origin": "c",
+          "columns": [
+            "what"
+          ]
+        }
+      ]
+    },
+    "mc_matches": {
+      "create_sql": "CREATE TABLE mc_matches (\n  day        TEXT NOT NULL,             \n  espn_id    TEXT NOT NULL,             \n  fm_id      TEXT NOT NULL,             \n  payload    TEXT NOT NULL,             \n  expires_at INTEGER NOT NULL,          \n  PRIMARY KEY (day, espn_id)\n)",
+      "columns": [
+        {
+          "name": "day",
+          "type": "TEXT",
+          "notnull": true,
+          "pk": 1,
+          "default": null
+        },
+        {
+          "name": "espn_id",
+          "type": "TEXT",
+          "notnull": true,
+          "pk": 2,
+          "default": null
+        },
+        {
+          "name": "fm_id",
+          "type": "TEXT",
+          "notnull": true,
+          "pk": 0,
+          "default": null
+        },
+        {
+          "name": "payload",
+          "type": "TEXT",
+          "notnull": true,
+          "pk": 0,
+          "default": null
+        },
+        {
+          "name": "expires_at",
+          "type": "INTEGER",
+          "notnull": true,
+          "pk": 0,
+          "default": null
+        }
+      ],
+      "indexes": [
+        {
+          "name": "idx_mc_matches_fm",
+          "unique": false,
+          "origin": "c",
+          "columns": [
+            "fm_id"
+          ]
+        },
+        {
+          "name": "sqlite_autoindex_mc_matches_1",
+          "unique": true,
+          "origin": "pk",
+          "columns": [
+            "day",
+            "espn_id"
+          ]
+        }
+      ]
+    },
+    "phantom_flags": {
+      "create_sql": "CREATE TABLE phantom_flags (\n  id         INTEGER PRIMARY KEY AUTOINCREMENT,\n  fm_id      TEXT,\n  day        TEXT,\n  kind       TEXT,\n  post_id    TEXT,\n  reason     TEXT,                       \n  payload    TEXT,                       \n  created_at INTEGER NOT NULL,           \n  expires_at INTEGER NOT NULL            \n)",
+      "columns": [
+        {
+          "name": "id",
+          "type": "INTEGER",
+          "notnull": false,
+          "pk": 1,
+          "default": null
+        },
+        {
+          "name": "fm_id",
+          "type": "TEXT",
+          "notnull": false,
+          "pk": 0,
+          "default": null
+        },
+        {
+          "name": "day",
+          "type": "TEXT",
+          "notnull": false,
+          "pk": 0,
+          "default": null
+        },
+        {
+          "name": "kind",
+          "type": "TEXT",
+          "notnull": false,
+          "pk": 0,
+          "default": null
+        },
+        {
+          "name": "post_id",
+          "type": "TEXT",
+          "notnull": false,
+          "pk": 0,
+          "default": null
+        },
+        {
+          "name": "reason",
+          "type": "TEXT",
+          "notnull": false,
+          "pk": 0,
+          "default": null
+        },
+        {
+          "name": "payload",
+          "type": "TEXT",
+          "notnull": false,
+          "pk": 0,
+          "default": null
+        },
+        {
+          "name": "created_at",
+          "type": "INTEGER",
+          "notnull": true,
+          "pk": 0,
+          "default": null
+        },
+        {
+          "name": "expires_at",
+          "type": "INTEGER",
+          "notnull": true,
+          "pk": 0,
+          "default": null
+        }
+      ],
+      "indexes": [
+        {
+          "name": "idx_phantom_flags_day",
+          "unique": false,
+          "origin": "c",
+          "columns": [
+            "day"
+          ]
+        }
+      ]
+    },
+    "posted_fixtures": {
+      "create_sql": "CREATE TABLE posted_fixtures (\n  fm_id      TEXT NOT NULL,              \n  day        TEXT NOT NULL,              \n  kind       TEXT NOT NULL,              \n  post_id    TEXT,                       \n  score      TEXT,                       \n  home       TEXT,\n  away       TEXT,\n  league     TEXT,\n  actor      TEXT,\n  via        TEXT,                       \n  created_at INTEGER NOT NULL,           \n  PRIMARY KEY (fm_id, day, kind)\n)",
+      "columns": [
+        {
+          "name": "fm_id",
+          "type": "TEXT",
+          "notnull": true,
+          "pk": 1,
+          "default": null
+        },
+        {
+          "name": "day",
+          "type": "TEXT",
+          "notnull": true,
+          "pk": 2,
+          "default": null
+        },
+        {
+          "name": "kind",
+          "type": "TEXT",
+          "notnull": true,
+          "pk": 3,
+          "default": null
+        },
+        {
+          "name": "post_id",
+          "type": "TEXT",
+          "notnull": false,
+          "pk": 0,
+          "default": null
+        },
+        {
+          "name": "score",
+          "type": "TEXT",
+          "notnull": false,
+          "pk": 0,
+          "default": null
+        },
+        {
+          "name": "home",
+          "type": "TEXT",
+          "notnull": false,
+          "pk": 0,
+          "default": null
+        },
+        {
+          "name": "away",
+          "type": "TEXT",
+          "notnull": false,
+          "pk": 0,
+          "default": null
+        },
+        {
+          "name": "league",
+          "type": "TEXT",
+          "notnull": false,
+          "pk": 0,
+          "default": null
+        },
+        {
+          "name": "actor",
+          "type": "TEXT",
+          "notnull": false,
+          "pk": 0,
+          "default": null
+        },
+        {
+          "name": "via",
+          "type": "TEXT",
+          "notnull": false,
+          "pk": 0,
+          "default": null
+        },
+        {
+          "name": "created_at",
+          "type": "INTEGER",
+          "notnull": true,
+          "pk": 0,
+          "default": null
+        }
+      ],
+      "indexes": [
+        {
+          "name": "idx_posted_fixtures_day",
+          "unique": false,
+          "origin": "c",
+          "columns": [
+            "day"
+          ]
+        },
+        {
+          "name": "sqlite_autoindex_posted_fixtures_1",
+          "unique": true,
+          "origin": "pk",
+          "columns": [
+            "fm_id",
+            "day",
+            "kind"
+          ]
+        }
+      ]
+    },
+    "posted_goals": {
+      "create_sql": "CREATE TABLE posted_goals (\n  fm_id      TEXT NOT NULL,             \n  min_raw    TEXT NOT NULL,             \n  min_true   INTEGER NOT NULL,          \n  team_key   TEXT NOT NULL,             \n  pk         TEXT NOT NULL,             \n  posted_at  INTEGER NOT NULL,          \n  expires_at INTEGER NOT NULL,          \n  PRIMARY KEY (fm_id, min_raw, team_key, pk)\n)",
+      "columns": [
+        {
+          "name": "fm_id",
+          "type": "TEXT",
+          "notnull": true,
+          "pk": 1,
+          "default": null
+        },
+        {
+          "name": "min_raw",
+          "type": "TEXT",
+          "notnull": true,
+          "pk": 2,
+          "default": null
+        },
+        {
+          "name": "min_true",
+          "type": "INTEGER",
+          "notnull": true,
+          "pk": 0,
+          "default": null
+        },
+        {
+          "name": "team_key",
+          "type": "TEXT",
+          "notnull": true,
+          "pk": 3,
+          "default": null
+        },
+        {
+          "name": "pk",
+          "type": "TEXT",
+          "notnull": true,
+          "pk": 4,
+          "default": null
+        },
+        {
+          "name": "posted_at",
+          "type": "INTEGER",
+          "notnull": true,
+          "pk": 0,
+          "default": null
+        },
+        {
+          "name": "expires_at",
+          "type": "INTEGER",
+          "notnull": true,
+          "pk": 0,
+          "default": null
+        }
+      ],
+      "indexes": [
+        {
+          "name": "sqlite_autoindex_posted_goals_1",
+          "unique": true,
+          "origin": "pk",
+          "columns": [
+            "fm_id",
+            "min_raw",
+            "team_key",
+            "pk"
+          ]
+        }
+      ]
+    },
+    "round_posts": {
+      "create_sql": "CREATE TABLE round_posts (\n  comp       TEXT NOT NULL,             \n  zone       TEXT NOT NULL DEFAULT '',  \n  round_no   INTEGER NOT NULL,          \n  kind       TEXT NOT NULL DEFAULT 'round', \n  sig        TEXT,                      \n  settled_at INTEGER,                  \n  posted_at  INTEGER NOT NULL,          \n  expires_at INTEGER NOT NULL,          \n  PRIMARY KEY (comp, zone, round_no, kind)\n)",
+      "columns": [
+        {
+          "name": "comp",
+          "type": "TEXT",
+          "notnull": true,
+          "pk": 1,
+          "default": null
+        },
+        {
+          "name": "zone",
+          "type": "TEXT",
+          "notnull": true,
+          "pk": 2,
+          "default": "''"
+        },
+        {
+          "name": "round_no",
+          "type": "INTEGER",
+          "notnull": true,
+          "pk": 3,
+          "default": null
+        },
+        {
+          "name": "kind",
+          "type": "TEXT",
+          "notnull": true,
+          "pk": 4,
+          "default": "'round'"
+        },
+        {
+          "name": "sig",
+          "type": "TEXT",
+          "notnull": false,
+          "pk": 0,
+          "default": null
+        },
+        {
+          "name": "settled_at",
+          "type": "INTEGER",
+          "notnull": false,
+          "pk": 0,
+          "default": null
+        },
+        {
+          "name": "posted_at",
+          "type": "INTEGER",
+          "notnull": true,
+          "pk": 0,
+          "default": null
+        },
+        {
+          "name": "expires_at",
+          "type": "INTEGER",
+          "notnull": true,
+          "pk": 0,
+          "default": null
+        }
+      ],
+      "indexes": [
+        {
+          "name": "sqlite_autoindex_round_posts_1",
+          "unique": true,
+          "origin": "pk",
+          "columns": [
+            "comp",
+            "zone",
+            "round_no",
+            "kind"
+          ]
+        }
+      ]
+    }
+  }
+}
