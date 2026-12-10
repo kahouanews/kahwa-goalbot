@@ -8,8 +8,8 @@
 
 - **Purpose:** freeze the observable behaviour of the Kahwa workers so that every later fix or rewrite can be checked against it. A change that breaks a clause fails the suite, or it needs an explicit amendment (section 12).
 - **What it covers:** the 9 D1 tables, the claim/KV key formats, the canonical event-key construction, claim TTLs, the 25 DO ops, the 10 publish-leg outcome strings and the behaviour the evidence proves for them, the KO drop/seal behaviour the evidence shows, the gate tables, and the caption/card laws.
-- **What it does not cover:** anything the evidence does not show. Each such gap is listed as **OPEN-nn** with the exact question to answer from code. There are 26 OPEN items. The largest remaining is the full KO seal-source order (OPEN-14). (OPEN-00, kahwa-worker behaviour, closed 10 Dec 2026 — see §1.1. The Summary previously cited the KO seal order as "OPEN-10"; the correct id is OPEN-14.)
-- **Clause count:** 87 testable clauses (C-…). Each one names what a test asserts. (Was "74" — stale since the 1 Dec remainder PRs; 82 at this amendment's base, +5 C-WKR here.)
+- **What it does not cover:** anything the evidence does not show. Each such gap is listed as **OPEN-nn** with the exact question to answer from code. There are 22 OPEN items. The largest remaining is the full KO seal-source order (OPEN-14). (OPEN-00 closed 10 Dec 2026 — see §1.1; OPEN-09/10/11/13 closed here.)
+- **Clause count:** 93 testable clauses (C-…). Each one names what a test asserts. (+6 here: C-EVK-08/09, C-TTL-04/05, C-MIN-06, C-KO-07.)
 
 ## 0. How to read and enforce this contract
 
@@ -168,7 +168,8 @@ Frozen order, evaluated top to bottom. The first match wins:
 - **C-EVK-04:** The row-4 text-key fallback uses the **event day** (`new Date(p.indexedAt).toISOString().slice(0, 10)`), not the wall-clock day. *Test (behavioural):* an item indexed at 23:58Z and re-fired at 00:03Z the next day yields the same `ev:` key.
 - **C-EVK-05:** In verify, a non-null `vH.mid` overwrites `htMid` before key selection (L6238). *Test (behavioural):* with `vH.mid` set, the HT key uses `vH.mid`.
 
-**OPEN-09:** *The evidence section "evKey (verbatim, strips +)" contains the body of `bumpOkDay`, not `evKey`. The extractor misfired. What is the verbatim body of `evKey(kind, ar, day)`, what does "strips +" refer to, and what key format does `goalEvKey(mid, min)` return (the L6241 comment calls it the "ev:goal score key")?* Note also that the L6323 comment says both "takes the EVENT day" and "falls back to today's text key". The **code** (event day) is what C-EVK-04 freezes. The comment wording should be corrected in a later docs-only change.
+- **C-EVK-08 (evKey body, L8829 at `01f5f14b`; verbatim appendix A §A.1, byte-identical at `01f5f14b`):** `evKey(kind, ar, day)` returns `kind + "|" + day + "|" + first`, where `first` is the first line stripped to letters/digits/`:`/spaces. Goals with ≥2 `🔸` scorelines return `goal|day|teams|first` with the team names sorted and the scoreline stripped; `ko` returns `ko|day|team1|team2` with the pair sorted; `ft`/`ht`/`var` with ≥2 scorelines return `kind|day|sc` with the scores kept. "Strips +" is the minute handling: a stoppage minute reaches `first` as ONE merged digit-run ("90+4" -> "904") and is written back as runs joined by "p" ("90p4"), so "90+4" and "45+2" by the same scorer never collide. *Test (behavioural):* `contract/test-contract-evkey-2026-12-10.mjs` asserts all four formats plus the "90+4" -> "90p4" canonicalisation.
+- **C-EVK-09 (goalEvKey / goalEvKeyOld / claimGoalScoreKey, L9965/L9966/L9968 at `01f5f14b`; verbatim appendix A §§A.2–A.3, byte-identical at `01f5f14b`):** the canonical goal key is `goalEvKey(fmId, score)` = `` `ev:goal:fm${fmId}:${score}` `` — FotMob id + post-goal score "H-A", never the minute. `goalEvKeyOld(fmId, min)` is the pre-deploy minute key, migration READ only (never written); a post-deploy re-fire probes it before claiming the score key. `claimGoalScoreKey(env, fmId, score, min, actor)` claims the score key with claim VALUE `"actor:minute"` (so a later fire can read the stored minute back), returns `{ok:true, key}` on claim or `{ok:false, why, key}` otherwise, and never throws: a store error on the value read is "held, minute unknown" (fail-closed). The VAR collision rule (§A.3) governs same-minute corrections vs disallowed-then-real goals. *Test (behavioural):* the evkey test asserts the key formats and the read-only comment; the full VAR-collision matrix is appendix-cited (a D1-stubbed test is owed — see the record).
 
 ### 4.2 FT already-posted check (L5861)
 
@@ -189,8 +190,8 @@ Frozen order, evaluated top to bottom. The first match wins:
 - **C-TTL-02:** An HT re-fire 41 min after the original, with the claim still held, does not post (Sabah–Barcelona regression). *Test (behavioural).*
 - **C-TTL-03:** A goal re-fire 37 min after the original does not post, through either path (Ronaldo regression). *Test (behavioural).*
 
-**OPEN-10 (TTL source):** the TTL values come from the **comments** at L7277 and L6327. The body of `evClaimTtl` is not in the evidence, and the L6327 comment still says "GOALS keep 6h" (historical). *Question: confirm the four return values and the unit from the function body. What does `evClaimTtl` return for any other kind?*
-**OPEN-11:** *What unit does `evClaimTtl` return (seconds or ms), and what TTL does the `ko:shared:` key use in code (6h per the comment)?*
+- **C-TTL-04 (evClaimTtl body, L8679 at `01f5f14b`; verbatim appendix A §A.4, byte-identical at `01f5f14b`):** `evClaimTtl(kind)` returns **seconds**: `goal` → 48h (`48 * 3600`), `ht`/`ft`/`red`/`var`/`pen` → 6h (`6 * 3600`), anything else (including `ko` and unknown kinds) → 30 min (`30 * 60`). The L6327 comment saying "GOALS keep 6h" is historical; the body is 48h since the 2026-11-29 audit Pass A. *Test (behavioural):* the evkey test asserts every branch including the unknown-kind fall-through.
+- **C-TTL-05 (ko:shared: TTL, L9964 at `01f5f14b`; appendix A §A.4):** the `ko:shared:` key TTL is 6h via the named constant `KO_SHARED_TTL = 6 * 3600`. *Test (static):* the evkey test asserts the constant.
 
 ### 4.4 Minute-key claim (L6328)
 
@@ -199,6 +200,7 @@ Frozen order, evaluated top to bottom. The first match wins:
 - **C-MIN-03:** When `claimMinKeys` returns `null`, **all** of the following happen, then the item is skipped (`continue`): guard log `"dup_goal_min"` (goal) or `"dup_min"` (other kinds) with `[actor]`; `capUndo(env, capRes && capRes.dayKey)`; `unclaim` of `evK`, `skK` and `skFmK`, each only if set. *Test (behavioural):* a stub that returns null asserts the log reason, the capUndo call and the three unclaims, and asserts no publish call.
 - **C-MIN-04:** When the `ev:` claim is lost while the chain holds `koSharedKey`, the shared KO keys are released (L6327, N-P1-1). They are never held for 6h. *Test (behavioural):* a lost `ev:` claim leads to an `unclaim` of the held `ko:shared:` key(s).
 - **C-MIN-05:** The existing test `test-sabah-fa-ko-crest-2026-11-25` keeps its pinned count of the bare-form release at **5** (L6327 comment). *Test:* that test stays unmodified and green.
+- **C-MIN-06 (claimMinKeys body, L8878 at `01f5f14b`; verbatim appendix A §A.5, byte-identical at `01f5f14b`):** `claimMinKeys(env, kind, ar, actor, ttl, score, eventDay)` returns the claimed `["ev:..."]` keys, an empty array when the caption carries no minute (nothing to claim), or `null` on dup — releasing any keys claimed in the call first. Nameless events claim `{gm-1, gm, gm+1}`; named events claim `{gm, gm-1}` scorer keys plus the exact-minute scorer-less alias LAST, carrying the scorer as its owner value (`"scorer:<sk>"`): a different `"scorer:"` holder is a different scorer's goal (proceed WITHOUT the alias); the same scorer or a nameless holder is a dup (release and fail closed); an unreadable holder (store outage) fails OPEN. The score key (`ev:goal:fm<id>:<h>-<a>`) is the binding dedupe; the minute keys are the backstop. *Test (behavioural):* the evkey test asserts the nameless 3-key claim, the identical re-fire `null`, the 1-minute-off collision, the no-minute empty array, and the named 3-key claim plus same-scorer `null`. The D1-holder branches of the alias rule are appendix-cited (a D1-stubbed test is owed — see the record).
 
 ## 5. KO behaviour and seal-source order
 
@@ -212,7 +214,8 @@ Frozen order, evaluated top to bottom. The first match wins:
   4. skip the item (`continue`).
   *Test (behavioural):* both log lines in this order with the exact payload. In dry mode, neither `koDropMark` nor `trustDec` is called.
 - **C-KO-03 (no block on suspicion, P2-19):** the L6083 branch writes **no** fixture block (the "7-day feed block"). Only the `ko_status_drop` branch, where fixture truth also contradicts, writes the block. *Test (behavioural):* after the L6083 branch, no write occurs to `blocked_fixtures` or to any `blocked:` key. **OPEN-12:** *which store holds the 7-day block (`blocked_fixtures`, `blocked:` or both)? This test must target the right one.*
-- **C-KO-04:** The drop marker (`ko:drop:`) holds follow-ups for 6h through "gate #2". *Test (behavioural):* a follow-up for the same fixture within 6h of `koDropMark` is held. **OPEN-13:** *what is "gate #2" (function and line), and what key does `koDropMark` write (`ko:drop:` + what)?*
+- **C-KO-04:** The drop marker (`ko:drop:`) holds follow-ups for 6h through "gate #2". *Test (behavioural):* a follow-up for the same fixture within 6h of `koDropMark` is held.
+- **C-KO-07 (koDropKey / koDropMark / koDroppedFor / gate #2, L2945/L2949/L2952 at `01f5f14b`; verbatim appendix A §§A.6–A.7, byte-identical at `01f5f14b`):** `koDropKey(day, home, away)` = `"ko:drop:" + day + ":" + [teamKey(home).k, teamKey(away).k].sort().join(":")` — the day is the COMPACT `ymd()` day (`YYYYMMDD`). `koDropMark(env, home, away, day)` writes `"1"` with `expirationTtl: 21600` (6h) via `env.STATE.put`, best-effort, never throws. `koDroppedFor(env, sc, day)` is true when a KO for the fixture was dropped today or yesterday (UTC-midnight boundary); a STATE failure reads as "not dropped" (fail open). "Gate #2" is the `ko_missing` hold in `run__0` (L6924–L6927 at `01f5f14b`): a goal/HT follow-up for a dropped fixture is held (`guardLog(env, "ko_missing", ar, [actor, kind, "ko-dropped-phantom"])`, `blockedAny = true`), skipped in dry mode. *Test (behavioural):* the evkey test asserts the key format, the marker write, same-day/next-day true, other-fixture false, and the gate #2 call site.
 - **C-KO-05:** mustCover never consults the blocklist and still posts the fixture's goals and FTs after a KO drop (L6083 comment). *Test (behavioural):* with a block and a drop marker present, mcPublish still publishes a verified goal and FT for that fixture.
 - **C-KO-06 (Saudi actor first tick, L7):** for actor `saudi-pro-league.goalbot.dev`, the first tick posts nothing and only sets the high-water mark. *Test (behavioural):* with no `last:<actor>`, the tick publishes 0 items and writes `last:saudi-pro-league.goalbot.dev`.
 
@@ -358,11 +361,7 @@ Source: evidence § "DO ops". All 25 are frozen verbatim:
 | OPEN-06 | Context of L874 `pushClaim` | Claim mirroring |
 | OPEN-07 | `fo:` key format | Failover |
 | OPEN-08 | `bumpOkDay` prefixes; `kcIncr` → `kc_incr` | Diagnostics |
-| OPEN-09 | `evKey` body (extractor misfire); `goalEvKey` format | Event keys |
-| OPEN-10 | `evClaimTtl` body vs comments | TTL changes |
-| OPEN-11 | TTL unit; `ko:shared:` TTL | TTL changes |
 | OPEN-12 | Store of the 7-day block | C-KO-03 test |
-| OPEN-13 | "gate #2"; `koDropMark` key | KO drop |
 | OPEN-14 | **KO seal-source order (absent)** | **All KO work** |
 | OPEN-15 | 7 publish outcomes without contracts | Publish-leg work |
 | OPEN-16 | bufferPost leg order and short-circuits | Publish-leg work |
