@@ -108,7 +108,8 @@ function stubFetch(mode) {
 
 // ---------- (h) real-table payload shape ----------
 {
-  const dir = new URL("../../cards-swap-2026-11-24/endround-real-tables/", import.meta.url);
+  // Fixture vendored in-repo (Q-071 G3): was ../../cards-swap-2026-11-24/ (external, CANNOT-VERIFY from a clean checkout).
+  const dir = new URL("./cards-swap-2026-11-24/endround-real-tables/", import.meta.url);
   const load = (f) => JSON.parse(readFileSync(new URL(f, dir), "utf8"));
   for (const [f, lg, rnd, n] of [["arg16.json", "arg.1", 16, 15], ["arg16-group-b.json", "arg.1", 16, 15], ["alg10.json", "alg", 10, 16]]) {
     const d = load(f);
