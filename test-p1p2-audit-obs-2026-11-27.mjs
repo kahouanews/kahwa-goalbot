@@ -595,17 +595,21 @@ console.log("== §10. P2-20 banned_drop ==");
   // mentions inside comments (:17 timeout comment, :6318 inline comment).
   // It must NOT appear anywhere else — in particular not in the run__0
   // isBanned/kind-gate drop paths (those log banned_drop, per P2-20).
-  check("P2-20e feed_actor_err logged by exactly 3 guardLog sites, all in the P2-35 actor fetch/parse catches (G3 owns it)", (() => {
+  // BL-04D E10 PR-A: actor fetch moved to feedFetchActor (parallel + paging):
+  // SIX guardLog sites there (first page fetch/http/json + paging
+  // fetch/http/json), still none in run__0 drop paths.
+  check("P2-20e feed_actor_err logged by exactly 6 guardLog sites, all in feedFetchActor fetch/parse catches (PR-A)", (() => {
     const occ = [...src.matchAll(/feed_actor_err/g)].map((m) => m.index);
     const callSites = [...src.matchAll(/guardLog\(env, "feed_actor_err"/g)].map((m) => m.index);
-    if (occ.length !== 5 || callSites.length !== 3) return false;
+    if (occ.length !== 7 || callSites.length !== 6) return false;
+    const fetchAt = src.indexOf("async function feedFetchActor");
     const run0At = src.indexOf("async function run__0");
-    const freshAt = src.indexOf("for (const p of fresh)", run0At);
-    const seg = src.slice(run0At, freshAt);
-    return callSites.every((i) => i > run0At && i < freshAt)
+    const seg = src.slice(fetchAt, run0At);
+    return callSites.every((i) => i > fetchAt && i < run0At)
       && seg.includes('guardLog(env, "feed_actor_err", actor + " :: "')
       && seg.includes('guardLog(env, "feed_actor_err", actor + " :: http "')
-      && seg.includes('guardLog(env, "feed_actor_err", actor + " :: bad json :: "');
+      && seg.includes('guardLog(env, "feed_actor_err", actor + " :: bad json :: "')
+      && seg.includes('" :: page "');
   })());
 }
 
