@@ -400,8 +400,9 @@ const HT11 = "⏸️ HALFTIME — CR Belouizdad 1–1 CS Constantine. Ligue 1";
   const env = makeEnv(BASE_ENV);
   await env.STATE.put("last:algeria.goalbot.dev", iso(30));
   const mark0 = posted.length;
-  await runFeed(env, false);
-  checkBool("E7 real half (KO+HT, started): BOTH posted", posted.length - mark0 === 2, JSON.stringify(posted.slice(mark0).map((t) => t.slice(0, 60))));
+  await runFeed(env, false); // KO posts; HT scorer_defer (BL-04D E10 Q3, no HT scorers in det)
+  await runFeed(env, false); // HT posts next tick
+  checkBool("E7 real half (KO+HT, started): BOTH posted (HT after one scorer_defer tick)", posted.length - mark0 === 2, JSON.stringify(posted.slice(mark0).map((t) => t.slice(0, 60))));
   checkBool("E7b first post is the kickoff (🔔), second the HT (⏸️)", (posted[mark0] || "").startsWith("🔔") && (posted[mark0 + 1] || "").startsWith("⏸️"), JSON.stringify(posted.slice(mark0).map((t) => t.slice(0, 30))));
 }
 {
@@ -443,8 +444,9 @@ const HT11 = "⏸️ HALFTIME — CR Belouizdad 1–1 CS Constantine. Ligue 1";
   await env.STATE.put("last:algeria.goalbot.dev", iso(30));
   await env.STATE.put("mcgoalidx:5989902", JSON.stringify([["23", teamKey("ES Sétif").k, "karibi"], ["38", teamKey("MC Oran").k, "bplayer"]]));
   const mark0 = posted.length;
+  await runFeed(env, false); // scorer_defer first tick (BL-04D E10 Q3)
   await runFeed(env, false);
-  checkBool("E7d old minute index (2 entries) => HT posts", posted.length - mark0 === 1, JSON.stringify(posted.slice(mark0).map((t) => t.slice(0, 60))));
+  checkBool("E7d old minute index (2 entries) => HT posts (after one scorer_defer tick)", posted.length - mark0 === 1, JSON.stringify(posted.slice(mark0).map((t) => t.slice(0, 60))));
   checkBool("E7d the post is the HT (⏸️)", (posted[mark0] || "").startsWith("⏸️"), (posted[mark0] || "").slice(0, 60));
 }
 

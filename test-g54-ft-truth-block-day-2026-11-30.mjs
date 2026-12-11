@@ -235,8 +235,9 @@ console.log("== G54 pass 2c. Control: unblocked future-dated FT POSTS ==");
   // claimOnce seed is invisible to the gate in this harness.
   await env.STATE.put(koSharedKey("CR Belouizdad", "CS Constantine", ymdShift(TODAY, 2)), "1", { expirationTtl: 6 * 3600 });
   await env.STATE.put(koFmKey(ymdShift(TODAY, 2), 5989893), "1", { expirationTtl: 6 * 3600 });
-  const out = await runFeed(env, false);
-  checkEq("G54-3a unblocked finished FT posts", out.length, 1);
+  await runFeed(env, false); // BL-04D E10 Q3: scorers missing -> scorer_defer first tick
+  const out = await runFeed(env, false); // next tick posts
+  checkEq("G54-3a unblocked finished FT posts (after one scorer_defer tick)", out.length, 1);
   checkBool("G54-3b the post reached Buffer", posted.length === 1, JSON.stringify(posted));
   await readGuardLog();
 }

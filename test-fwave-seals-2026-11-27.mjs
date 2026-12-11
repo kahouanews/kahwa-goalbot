@@ -425,7 +425,7 @@ globalThis.fetch = async (u, o) => {
   check("F14-1 yesterday's 3 FTs all post (the tick ran the whole queue)", ftY.every((f) => f && f.posted === true), JSON.stringify(ftY));
   check("F14-2 today's FT still posts", !!ftT && ftT.posted === true, JSON.stringify(ftT));
   check("F14-3 yesterday's FTs: exactly 2 matchDetails fetches each (main + FT stats guard — NO 45 s retry)", [Y1, Y2, Y3].every((id) => detCalls[String(id)] === 2), JSON.stringify(detCalls));
-  check("F14-4 today's FT: 3 fetches (main + 45 s retry + stats guard) — 2 on baseline, retry skipped", detCalls[String(T1)] === 3, "T1 matchDetails calls=" + JSON.stringify(detCalls[String(T1)]));
+  check("F14-4 today's FT: 2 fetches (main + ESPN/FotMob scorers fallback re-fetch; BL-04D E10 Q3 removed the 45 s sleep retry)", detCalls[String(T1)] === 2, "T1 matchDetails calls=" + JSON.stringify(detCalls[String(T1)]));
   check("F14-5 today's FT caption carries the retry-found scorers block (⚽ الأهداف:)", !!ftCapT && ftCapT.includes("الأهداف:"), (ftCapT || "").slice(0, 200));
   check("F14-6 today's FT caption names the retry-found scorer (سالم الدوسري)", !!ftCapT && ftCapT.includes("سالم الدوسري"), (ftCapT || "").slice(0, 200));
 }

@@ -117,10 +117,11 @@ if (chainLine) {
     chainLine.includes("unclaimIf(env, \"tick:lock\", tickToken)") &&
     chainLine.indexOf(".finally(") > chainLine.indexOf("tickLockRead(env)"));
 }
-// Both 45 s sleep sites renew first, and return early with partial results
-// on confirmed loss.
-ok("source: both 45s sleep sites renew first, early-return on confirmed loss",
-  (src.match(/await renewLeaseOrThrow\(env, "tick:lock", token\); \} catch \(e\) \{ if \(e && e\.code === LEASE_LOST\) return out;/g) || []).length === 2);
+// BL-04D E10 Q3: the 45 s scorer-retry sleeps (and their pre-sleep lease
+// renewals) are GONE — defer/requeue instead of sleeping in the tick.
+ok("source: no 45s scorer sleep sites remain (Q3 defer/requeue)",
+  !src.includes("setTimeout(res, 45000)") &&
+  (src.match(/await renewLeaseOrThrow\(env, "tick:lock", token\); \} catch \(e\) \{ if \(e && e\.code === LEASE_LOST\) return out;/g) || []).length === 0);
 ok("source: renewal (a) in kickoffTick still best-effort renewLease",
   src.includes('await renewLease(env, "tick:lock", token)'));
 
