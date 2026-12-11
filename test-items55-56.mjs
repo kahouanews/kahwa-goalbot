@@ -119,7 +119,7 @@ check("HT stats title still نهاية الشوط الأول (HT unchanged)", la
 check("FT standard card still kahwa_ft_dev1 (fallback path intact)", ftCard.includes("/q_87/kahwa_ft_dev1.jpg"), true);
 check("FT standard card scores still at ±72", ftCard.includes("g_center,x_72,y_195") && ftCard.includes("g_center,x_-72,y_195"), true);
 // Gates: feed loop extended to FT, mcPublish attempts FT, old HT-only gate gone.
-check("feed-loop merged gate covers ft", SRC.includes('(kind === "ht" || kind === "ft") && card.hcr && card.acr && card.lgEn'), true);
+check("feed-loop merged gate covers ft", SRC.includes('(kind === "ht" || kind === "ft") && !(kind === "ht" && htLate && htLateClock > 45) && card.hcr && card.acr && card.lgEn'), true); // BL-04D E7 PR-2: late HT (clock>45) skips cumulative stats
 check("mcPublish merged gate covers ft", SRC.includes('if (kind === "ft" && card.hcr && card.acr && card.lgEn)'), true);
 check("old HT-only merged gate is gone", SRC.includes('if (kind === "ht" && card.hcr && card.acr && card.lgEn)'), false);
 check("statsCardUrl called from exactly the 2 merged gates (never a separate post)",
