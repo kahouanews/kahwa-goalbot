@@ -3,12 +3,12 @@ import { penCardUrl, CHOSEN_BASE, nbaCardUrl, emeraldScorersCardUrl, potwCardUrl
 let pass=0,fail=0; const check=(n,c)=>{console.log((c?"PASS":"FAIL")+" — "+n);c?pass++:fail++;};
 const src=readFileSync(new URL("./worker.js",import.meta.url),"utf8");
 check("no Dec11 base ids wired", !/kahwa_emerald_\w+_base_1080/.test(src));
-check("pen missing chosen -> text-only", penCardUrl({home:"مصر",away:"المغرب",hs:1,as:1,pen:{min:"67",player:"عمر مرموش",team:"مصر",side:"left"}})==="");
-check("nba missing chosen -> text-only", nbaCardUrl("summary",{games:[{home:"Boston Celtics",away:"Miami Heat",hs:110,as:102}]})==="" && nbaCardUrl("match",{home:"Boston Celtics",away:"Miami Heat",hs:110,as:102})==="");
-check("scorers missing chosen -> held", emeraldScorersCardUrl({rows:[{rank:1,name:"أ",team:"ب",goals:1}]})==="");
+check("pen chosen v2 base", penCardUrl({home:"مصر",away:"المغرب",hs:1,as:1,pen:{min:"67",player:"عمر مرموش",team:"مصر",side:"left"}}).endsWith("/kahwa_emerald_pen_v2.jpg"));
+check("nba chosen bases", nbaCardUrl("summary",{games:[{home:"Boston Celtics",away:"Miami Heat",hs:110,as:102}]}).endsWith("/kahwa_emerald_nba_night.jpg") && nbaCardUrl("match",{home:"Boston Celtics",away:"Miami Heat",hs:110,as:102}).endsWith("/kahwa_emerald_nba_match.jpg"));
+check("scorers chosen base", emeraldScorersCardUrl({rows:[{rank:1,name:"أ",team:"ب",goals:1}]}).endsWith("/kahwa_emerald_scorers.jpg"));
 check("album missing chosen -> empty", albumCoverCardUrl({title:"x"})==="");
 check("potw chosen base", potwCardUrl({name:"Kylian Mbappé",club:"Real Madrid",round:6}).endsWith("/kahwa_emerald_potw.jpg"));
 const xi=Array.from({length:11},(_,i)=>({name:"Kylian Mbappé",team:"Real Madrid",slot:["GK","RB","CB","CB","LB","MF","MF","MF","FW","FW","FW"][i],rating:8}));
 check("totw chosen base", totwCardUrl({xi,round:6}).endsWith("/kahwa_emerald_totw.jpg"));
-check("chosen registry only potw/totw", Object.keys(CHOSEN_BASE).join(",")==="potw,totw");
+check("chosen registry complete", Object.keys(CHOSEN_BASE).join(",")==="potw,totw,nbaNight,nbaMatch,scorers,album");
 console.log(`\n${pass} pass / ${fail} fail`); process.exit(fail?1:0);
