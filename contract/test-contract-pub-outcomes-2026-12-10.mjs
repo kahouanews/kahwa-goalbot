@@ -35,9 +35,9 @@ function makeEnv(vars = {}) {
   return { STATE, QUOTA, ENABLED: "true", ENABLED2: "true", BUFFER_ON: "true", BUFFER_KEY: "test", BUFFER_ORG_ID: "x", BUFFER_DAILY: "230", ...vars, _store: store };
 }
 
-// ---- C-PUB-01 (amended): 9 returned outcomes; "guard" never returned ----
+// ---- C-PUB-01 (amended 11 Dec 2026): 10 returned outcomes incl. make_failed; "guard" never returned ----
 {
-  const returned = ["ap_failed", "budget", "disabled", "dup", "dup_block", "guard_block", "make_cap", "plan_block", "quota_skip"];
+  const returned = ["ap_failed", "budget", "disabled", "dup", "dup_block", "guard_block", "make_cap", "make_failed", "plan_block", "quota_skip"];
   for (const o of returned) {
     const asReturn = new RegExp(`return\\s+["']${o}["']`).test(src);
     const asVia = src.includes(`via: "${o}"`) || src.includes(`via:"${o}"`);

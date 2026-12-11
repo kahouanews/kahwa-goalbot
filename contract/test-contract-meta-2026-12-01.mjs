@@ -23,12 +23,10 @@ const contract = readFileSync(join(ROOT, "CONTRACT.md"), "utf8");
 // + 6 from item 2 (OPEN-09/10/11/13, 10 Dec 2026) = 87/93 non-meta.
 // + 5 from item 4 (OPEN-15/16/17, 10 Dec 2026) = 92/98 non-meta.
 // + 3 from item 5 (OPEN-01/02, 10 Dec 2026) = 95/101 non-meta.
-// The 6 banked trio-owned clauses (C-D1-06, C-INV-07, C-KO-05, C-DO-04,
-// C-GATE-04, C-GATE-08) are NOT in this manifest: live code contradicts
-// each as written, so the trio/owner must decide (correct the clause or
-// change the code) — see contract-c-tests-remainder.md. C-GATE-04/C-GATE-08
-// are mentioned by [BANKED] documentation tests in the static file; they
-// stay in the INFO uncovered list below by design.
+// + 8 from items 3+6(b) (11 Dec 2026, owner order, agents without the trio):
+// the 6 formerly banked clauses (C-D1-06, C-INV-07, C-KO-05, C-DO-04,
+// C-GATE-04, C-GATE-08) adjudicated + C-KO-08/C-KO-09 (OPEN-14 closed)
+// = 103/103 non-meta. Coverage is complete.
 const COVERED = [
   "C-D1-01", "C-D1-02", "C-D1-03", "C-D1-04", "C-D1-05",
   "C-KEY-01", "C-KEY-02", "C-KEY-03", "C-KEY-04",
@@ -62,6 +60,9 @@ const COVERED = [
   "C-PUB-11", "C-PUB-12", "C-PUB-13", "C-PUB-14", "C-PUB-15",
   // Item 5 (OPEN-01/02), 10 Dec 2026:
   "C-D1-07", "C-D1-08", "C-D1-09",
+  // Items 3+6(b), 11 Dec 2026:
+  "C-D1-06", "C-INV-07", "C-KO-05", "C-DO-04", "C-GATE-04", "C-GATE-08",
+  "C-KO-08", "C-KO-09",
 ];
 
 let pass = 0, fail = 0;

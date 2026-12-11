@@ -8,8 +8,8 @@
 
 - **Purpose:** freeze the observable behaviour of the Kahwa workers so that every later fix or rewrite can be checked against it. A change that breaks a clause fails the suite, or it needs an explicit amendment (section 12).
 - **What it covers:** the 9 D1 tables, the claim/KV key formats, the canonical event-key construction, claim TTLs, the 26 DO ops, the 10 publish-leg outcome strings and the behaviour the evidence proves for them, the KO drop/seal behaviour the evidence shows, the gate tables, and the caption/card laws.
-- **What it does not cover:** anything the evidence does not show. Each such gap is listed as **OPEN-nn** with the exact question to answer from code. There are 18 OPEN items. The largest remaining is the full KO seal-source order (OPEN-14). (OPEN-00 closed 10 Dec 2026 — see §1.1; OPEN-09/10/11/13 closed in item 2; OPEN-15/16/17 closed in item 4; OPEN-01 schema half + OPEN-02 closed here, the OPEN-01 call-site half split into OPEN-28.)
-- **Clause count:** 101 testable clauses (C-…). Each one names what a test asserts. (+3 here: C-D1-07/08/09.)
+- **What it does not cover:** anything the evidence does not show. Each such gap is listed as **OPEN-nn** with the exact question to answer from code. There are 16 OPEN items. (OPEN-00 closed 10 Dec 2026 — see §1.1; OPEN-09/10/11/13 closed in item 2; OPEN-15/16/17 closed in item 4; OPEN-01 schema half + OPEN-02 closed in item 5; OPEN-14 + OPEN-28 and the six banked clauses closed 11 Dec 2026 in items 3+6(b), owner order — agents adjudicated without the trio, Infinall down.)
+- **Clause count:** 103 testable clauses (C-…). Each one names what a test asserts. (+3 in item 5: C-D1-07/08/09; +2 in items 3+6(b): C-KO-08/09.)
 
 ## 0. How to read and enforce this contract
 
@@ -67,7 +67,7 @@ Source: evidence § "D1 tables (from d1All queries)".
 - **C-D1-03:** `phantom_flags` is written with `INSERT INTO phantom_flags`. *Test (static):* the string is present.
 - **C-D1-04:** `posted_fixtures` is written with an explicit column list (`INTO posted_fixtures (`). *Test (static):* the string is present, and no write to `posted_fixtures` omits the column list.
 - **C-D1-05:** No code path drops, truncates or renames any of the 9 tables. *Test (static):* no `DROP TABLE`, `ALTER TABLE … RENAME` or `DELETE FROM <table>` without a `WHERE` targets these names.
-- **C-D1-06:** When the D1 binding is absent, the worker emits the string `"d1: no binding"` instead of throwing. *Test (behavioural):* with `env` lacking the D1 binding, a D1 helper call does not throw and its log/return contains `d1: no binding`. (The string is in the evidence. The exact call site and return value are OPEN-01 — now OPEN-28: live code THROWS, see §2.2.)
+- **C-D1-06 (AMENDED 11 Dec 2026, items 3+6(b) — the clause was wrong, OPEN-28 closed):** When the D1 binding is absent (`d1db(env)` falsy), all four D1 helpers (`d1Run`/`d1All`/`d1First`/`d1Batch`, worker.js L639–L642 at `54277a8c`) **throw** `Error("d1: no binding")`. They never return or log the string as a value. The throw is fail-closed: a missing binding must surface as an error the caller handles (claim paths treat it as unknown/held), never as a silent empty result that could read as "not claimed" and double-post. *Test (behavioural):* `contract/test-contract-s14-items36-2026-12-11.mjs` asserts the four throw sites verbatim and that no helper returns/logs the string.
 
 ### 2.1a Frozen schemas (live D1 dump, 10 Dec 2026)
 
@@ -90,10 +90,9 @@ Source: read-only dump of live D1 `kahwa-goalbot-db` (`ea31a991-fb9f-4f88-bb3f-8
 
 ### 2.2 D1 OPEN items
 
-- **OPEN-01 — SCHEMA HALF CLOSED by this amendment (10 Dec 2026):** the schemas are now §2.1a (live dump above). The CALL-SITE half is SPLIT into OPEN-28 (below): appendix A §A.8 proves the four D1 helpers THROW `Error("d1: no binding")` when `d1db(env)` is falsy (`d1db` L638, `d1Run`/`d1All`/`d1First`/`d1Batch` L639–L642 at `01f5f14b`, byte-identical to the appendix) — they do not return/log the string. That contradicts C-D1-06 ("does not throw"), so C-D1-06 needs a trio/owner correction, not a code change here.
+- **OPEN-01 — CLOSED (schema half item 5, call-site half items 3+6(b), 11 Dec 2026):** schemas are §2.1a; the call-site half is adjudicated in C-D1-06 above (helpers throw; clause corrected, code unchanged).
 - **OPEN-02 — CLOSED by this amendment (10 Dec 2026):** the verb is `INSERT OR REPLACE INTO posted_fixtures` (`postFixtureRecord`, L3031–L3038 at `01f5f14b`; verbatim appendix A §A.9, byte-identical at `01f5f14b`).
 - **C-D1-09:** `posted_fixtures` is written with `INSERT OR REPLACE INTO posted_fixtures (fm_id, day, kind, post_id, score, home, away, league, actor, via, created_at)` by `postFixtureRecord(env, rec)`. A duplicate row is an OVERWRITE (PK `fm_id, day, kind`), not an error and not a no-op. *Test (static):* the d1-schema test asserts the verb and the writer.
-- **OPEN-28 (NEW — split from OPEN-01, trio-owned):** C-D1-06 says a D1 helper call "does not throw" without the binding, but live code throws `Error("d1: no binding")` from all four helpers (`d1Run`/`d1All`/`d1First`/`d1Batch`, L639–L642 at `01f5f14b`). *Question for the trio/owner: correct the clause to the throwing behaviour, or change the code to the clause? Until decided, no fix may touch the D1 helpers' error path. (Joins the 6 banked trio-owned clauses: C-D1-06, C-INV-07, C-KO-05, C-DO-04, C-GATE-04, C-GATE-08.)*
 - **OPEN-03:** No write is evidenced for `actor_trust`, `blocked_fixtures`, `claims`, `mc_matches`, `posted_goals` or `round_posts`. *Question: which functions write each table, and is `claims` the D1 mirror target of `pushClaim` at L874 (section 3.3)?*
 
 ## 3. Claim and KV key formats
@@ -140,7 +139,7 @@ These were captured by the key extractor but contain spaces or prose, so they ar
 
 | String (verbatim) | Classification |
 |---|---|
-| `"d1: no binding"` | Error/log string (C-D1-06) |
+| `"d1: no binding"` | Error message thrown by the D1 helpers (C-D1-06) |
 | `"feed:lastrun age "` | Log string about `feed:lastrun` (trailing space is part of it) |
 | `"manual:ft is not an array"` | Error string: `manual:ft` must hold an array |
 | `"manual:ft re-read failed"` | Error string |
@@ -228,31 +227,34 @@ Frozen order, evaluated top to bottom. The first match wins:
 ### 5.1 What the evidence freezes
 
 - **C-KO-01 (storage, L844):** `tick:lock` and the `ko:` state-machine keys live in the DO. *Test (static/behavioural):* writes to `tick:lock` and `ko:` state keys go through DO ops, never only through KV.
-- **C-KO-02 (score-suspect branch, L6083):** when a KO item reaches this branch with `!nPosted`:
+- **C-KO-02 (score-suspect branch, L6835 at `54277a8c`; cited as L6083 in v1):** when a KO item reaches this branch with `!nPosted`:
   1. guard log `"ko_score_suspect"` with `ar` and `[actor, "fm" + koMid, "ko=<hs>-<as>"]`;
   2. guard log `"truth_score_mismatch"` with the same payload;
   3. if not dry: `koDropMark(env, home, away, ymd(indexedAt))` and `trustDec(env, actor, TRUTH_TRUST_DEC_SCORE, "truth_score_mismatch")`;
   4. skip the item (`continue`).
   *Test (behavioural):* both log lines in this order with the exact payload. In dry mode, neither `koDropMark` nor `trustDec` is called.
-- **C-KO-03 (no block on suspicion, P2-19):** the L6083 branch writes **no** fixture block (the "7-day feed block"). Only the `ko_status_drop` branch, where fixture truth also contradicts, writes the block. *Test (behavioural):* after the L6083 branch, no write occurs to `blocked_fixtures` or to any `blocked:` key. **OPEN-12:** *which store holds the 7-day block (`blocked_fixtures`, `blocked:` or both)? This test must target the right one.*
+- **C-KO-03 (no block on suspicion, P2-19):** the score-suspect branch (L6835 at `54277a8c`) writes **no** fixture block (the "7-day feed block"): it writes only the 6h `ko:drop:` marker (`koDropMark`) + trust decrement. Only the `ko_status_drop` branch (L6798), where fixture truth also contradicts, writes the block (`truthBlockWrite`). *Test (behavioural):* after the score-suspect branch, no write occurs to `blocked_fixtures` or to any `blocked:` key. **OPEN-12:** *which store holds the 7-day block (`blocked_fixtures`, `blocked:` or both)? This test must target the right one.*
 - **C-KO-04:** The drop marker (`ko:drop:`) holds follow-ups for 6h through "gate #2". *Test (behavioural):* a follow-up for the same fixture within 6h of `koDropMark` is held.
 - **C-KO-07 (koDropKey / koDropMark / koDroppedFor / gate #2, L2945/L2949/L2952 at `01f5f14b`; verbatim appendix A §§A.6–A.7, byte-identical at `01f5f14b`):** `koDropKey(day, home, away)` = `"ko:drop:" + day + ":" + [teamKey(home).k, teamKey(away).k].sort().join(":")` — the day is the COMPACT `ymd()` day (`YYYYMMDD`). `koDropMark(env, home, away, day)` writes `"1"` with `expirationTtl: 21600` (6h) via `env.STATE.put`, best-effort, never throws. `koDroppedFor(env, sc, day)` is true when a KO for the fixture was dropped today or yesterday (UTC-midnight boundary); a STATE failure reads as "not dropped" (fail open). "Gate #2" is the `ko_missing` hold in `run__0` (L6924–L6927 at `01f5f14b`): a goal/HT follow-up for a dropped fixture is held (`guardLog(env, "ko_missing", ar, [actor, kind, "ko-dropped-phantom"])`, `blockedAny = true`), skipped in dry mode. *Test (behavioural):* the evkey test asserts the key format, the marker write, same-day/next-day true, other-fixture false, and the gate #2 call site.
-- **C-KO-05:** mustCover never consults the blocklist and still posts the fixture's goals and FTs after a KO drop (L6083 comment). *Test (behavioural):* with a block and a drop marker present, mcPublish still publishes a verified goal and FT for that fixture.
+- **C-KO-05 (AMENDED 11 Dec 2026, items 3+6(b) — the clause was false):** mustCover **does** consult the blocklist: `mustCoverTick` refuses a blocklisted fixture-day record with `truth_blocked` (L12744 at `54277a8c`) before any goal/FT publish, and the feed path does the same per kind (L6526/L6642/L6753/L6808/L6956). After a `ko_status_drop` (L6798: `koDropMark` + `truthBlockWrite`) the fixture's goals/FTs are therefore **not** posted by mustCover or the feed until the block expires or a human clears it (`/unblock`). The check belongs in the **callers** (mustCoverTick, feed, manual, lineup, detector), **not** in `mcPublish` (L13257), which has no `isBlocked`/`koDroppedFor` call and relies on its caller — every mcPublish caller gates first. A score-suspect drop alone (C-KO-03, no block written) does not stop mustCover. *Test (static + behavioural):* `contract/test-contract-s14-items36-2026-12-11.mjs` asserts the mustCoverTick `truth_blocked` refusal site, the five feed sites, and zero `isBlocked`/`koDroppedFor` calls inside `mcPublish`.
 - **C-KO-06 (Saudi actor first tick, L7):** for actor `saudi-pro-league.goalbot.dev`, the first tick posts nothing and only sets the high-water mark. *Test (behavioural):* with no `last:<actor>`, the tick publishes 0 items and writes `last:saudi-pro-league.goalbot.dev`.
 
 ### 5.2 KO seal-source order
 
-**OPEN-14 (blocking):** the evidence does **not** contain the KO seal-source order. The only reference is L844, a fragment: "seal check for them stays as-is". No function name, no source list and no precedence is shown. *Question: extract verbatim from 8588ac77 (1) the function(s) that seal a KO, (2) the ordered list of sources consulted (for example FotMob live, the feed actor, the `ko:fire:`/`ko:shared:` claims, manual), (3) what each source's absence or disagreement does (hold, drop or fail open), and (4) the full context around L844 including the antecedent of "them".* Until this is answered, no change may touch KO sealing, and this section must be completed before any KO-related fix is accepted.
+**OPEN-14 — CLOSED 11 Dec 2026 (items 3+6(b), owner order; adjudicated by agents, Infinall down).** The premise was dead twice over: the cited fragment ("seal check for them stays as-is", L1120 at `54277a8c`, `d1Backfill` header) is about legacy standings keys, and KO sealing already exists in code as one choke point (Auxerre KO-order fix, 2026-11-29). Verbatim evidence: appendix A §A.11 (`koSealedFor` L10057, `hasInMatchPost` L10070, `koSealSource` L10089 at `54277a8c`). No code change; the clauses below freeze the live behaviour.
+
+- **C-KO-08 (seal-source order):** `koSealSource(env, fx, truth, ctx)` is the ONE choke point for "may an in-match post overtake the KO?"; callers are the feed gate (L7049), the mustCover gate (L12775) and the mcPublish layer (L13284). It returns the first matching source, `"released"` (caller-side 90-min rescue only), or `null` (hold), in exactly this order: (1) `ko_posted` — `koSealedFor` true (canonical `ko:fm:` or team-pair `ko:shared:` claim held, event day or previous day); (2) `manual_ft` — `ctx.manualFt`; (3) `espn_in` — caller-established ESPN-live truth (`truth.source === "espn-live"` or `truth.why === "ko_truth_override"`); (4) `espn_final` — caller-established ESPN-final truth (`truth.why === "C3-espn-final"`, post + score match; a bare ESPN "post" never seals); (5) `live_fotmob` — caller-established live-rescue truth (`truth.source === "live"`); (6) `index_prior_post` — `hasInMatchPost` (posted-goals index, score-key grid, or `ev:ht`/`ev:ft` claim). `koSealSource` never fetches ESPN itself and consults no FotMob field directly: FotMob-only and stale records never seal. Positive seals memoise per invocation (`env.__koSealMemo`); `null` is never memoised. *Test:* `contract/test-contract-s14-items36-2026-12-11.mjs` pins the six source strings in order, the three call sites, and the no-fetch/no-FotMob-field properties.
+- **C-KO-09 (absence, disagreement, fail-closed):** first match wins; disagreement between sources does not veto a seal. If no source matches, the result is `null` and the caller **holds** (bounded by the caller's own release rule, e.g. mustCover's 90-min `ko_order_release`). An unreadable claim store (`koSealedFor` → `"unknown"`, or any throw inside `koSealSource`) returns `null` immediately — hold, never post blind, and never fall through to a weaker source. `hasInMatchPost` store errors read as "no prior post" for that source only. *Test:* the items36 test pins the `"unknown"` → `return null` site and the memoisation rule.
 
 ## 6. Publish legs and outcomes
 
 ### 6.1 Frozen outcome strings
 
-Source: evidence § "Publish-leg outcomes". All 10 are frozen verbatim:
+Source: evidence § "Publish-leg outcomes". All 10 evidenced strings are frozen verbatim (plus `make_failed`, ruled in 11 Dec 2026 — see C-PUB-01):
 
 `"ap_failed"`, `"budget"`, `"disabled"`, `"dup"`, `"dup_block"`, `"guard"`, `"guard_block"`, `"make_cap"`, `"plan_block"`, `"quota_skip"`
 
-- **C-PUB-01 (AMENDED 10 Dec 2026 — the frozen set was wrong):** NINE of the 10 strings are returned publish-leg outcomes: `"ap_failed"`, `"budget"`, `"disabled"`, `"dup"`, `"dup_block"`, `"guard_block"`, `"make_cap"`, `"plan_block"`, `"quota_skip"`. The tenth, `"guard"`, is NEVER returned by any leg — it occurs only in guard-log internals (`issues: ["guard"]`, `"guard_overflow"`, `"guard_flush_timeout"`). No outcome string is added or renamed without an amendment. KNOWN EXTRA (not frozen, owner/trio to rule): `"make_failed"` is a live `via` value returned by `koPublish` (Make webhook refused, L10598 at `01f5f14b`) and compared in the caller failure sets — it is outside this frozen set. *Test (static + behavioural):* `contract/test-contract-pub-outcomes-2026-12-10.mjs` asserts each of the 9 appears as a `return`/`via:`/`why:` value and `"guard"` appears as none of those; the old presence-only assertion in `test-contract-static-2026-12-01.mjs` is replaced by the same check.
+- **C-PUB-01 (AMENDED 10 Dec 2026; `make_failed` ruled in 11 Dec 2026, items 3+6(b)):** TEN strings are returned publish-leg outcomes: `"ap_failed"`, `"budget"`, `"disabled"`, `"dup"`, `"dup_block"`, `"guard_block"`, `"make_cap"`, `"make_failed"`, `"plan_block"`, `"quota_skip"`. `"make_failed"` (Make webhook refused) is returned as `via` by `koPublish` (L10595 at `54277a8c`) and as `why` by `send2` (L13434), and sits in every caller failure set (L10908/L11400/L13338) exactly like `ap_failed` — it is a returned outcome, not a separate via-only list, so it is frozen here as the 10th. `"guard"` is NEVER returned by any leg — it occurs only in guard-log internals (`issues: ["guard"]`, `"guard_overflow"`, `"guard_flush_timeout"`). No outcome string is added or renamed without an amendment. *Test (static + behavioural):* `contract/test-contract-pub-outcomes-2026-12-10.mjs` asserts each of the 10 appears as a `return`/`via:`/`why:` value and `"guard"` appears as none of those.
 
 ### 6.2 Evidenced return contracts
 
@@ -313,7 +315,7 @@ Source: evidence § "DO ops". All 26 are frozen verbatim:
 
 - **C-DO-02:** `kc_claim` is the exactly-once guard. It is atomic: of two concurrent `kc_claim` calls on the same key, exactly one succeeds (L6892, L6934). *Test (behavioural):* two parallel claims on one DO key produce exactly one success.
 - **C-DO-03:** `putBatched` queues a DO-mirror put that is flushed at end of tick by `kc_mput` (`kvFlush`), with read-your-writes through the memo. *Test (behavioural):* after `putBatched(k, v)`, a `get(k)` in the same tick returns `v` before the flush, and the flush issues one `kc_mput` containing `k`.
-- **C-DO-04:** `putBatched` is used **only** for per-tick state whose exactly-once guard is a `kc_claim` (kickoffTick `ko:` state, mcPublish `claimKey`). It is **never** used for `kc_claim` itself. *Test (static):* every `putBatched(` call site's key belongs to `ko:` state or an mcPublish claimKey. No claim acquisition goes through `putBatched`.
+- **C-DO-04 (AMENDED 11 Dec 2026, items 3+6(b) — the clause was narrower than the code):** `putBatched` queues a DO-mirror put for the end-of-tick `kc_mput` flush. It is used **only** for writes whose loss at flush is safe — re-derived next tick, mirrored from a guard held elsewhere, or purely diagnostic — and **never** for claim acquisition itself (`kc_claim`/`claimOnce` is always direct). The live call sites (12 at `54277a8c`) are exactly: `guard:log` mirror (L557), truth-block keys (L9790), `ko:claim:` posted-marker overwrite (L10056), kickoffTick `ko:` held/state/posted writes (L10842/L10851/L10911/L10912), mcGoal marker mirror (L12347), goal drop markers (L12981/L13054), mcPublish `claimKey` marker (L13342), and the `stgskip:` log-throttle key (L14614). A new call site needs an amendment naming its loss-safety argument. *Test (static):* `contract/test-contract-s14-items36-2026-12-11.mjs` enumerates every `putBatched(` call site and asserts the set equals the 12 above.
 - **C-DO-05:** Items dropped at flush produce one guard log line, reason `"batch_lost"`, with the dropped keys joined by `","` and an empty actor list. The log call is wrapped so that a logging failure cannot throw out of the flush. *Test (behavioural):* a flush that drops 2 keys gives one `batch_lost` line `"k1,k2"`. A throwing `guardLog` does not throw from the flush.
 - **C-DO-06:** A lost batch is re-derived next tick and cannot cause a duplicate post, because the `kc_claim` still blocks it. *Test (behavioural):* drop the batch, run the next tick, and assert zero additional publishes for an already-claimed event.
 
@@ -328,14 +330,14 @@ Source: evidence § "DO ops". All 26 are frozen verbatim:
 - **C-GATE-01:** `bigTeam(s)` returns, in this order: `false` for empty `s`; `true` if `BIG.has(s)`; `false` if `teamKey(s)` is women or youth; `true` if the normalised key is in `BIG_N`; otherwise `true` only if `teamLookup(s)` maps to an Arabic name that some BIG entry maps to through `TEAMS`. *Test (behavioural):* one case per branch, including a BIG name with a " W" suffix (women) returning false.
 - **C-GATE-02:** These evidenced BIG entries are present verbatim (L57, L62, L63, L65, L66): every string listed on those lines in the evidence, including `"Newcastle"` **and** `"Newcastle United"`, `"Al-Qadsiah"`, `"NEOM"`, `"Neom SC"`, `"Neom"`, `"Botafogo"`, `"Cruzeiro"`, `"Fluminense"`, `"Benfica"`, `"SL Benfica"`, `"Celtic"`, `"Celtic FC"`. *Test (static/behavioural):* `bigTeam(x) === true` for every string on those five lines.
 - **C-GATE-03 (Newcastle, HIGH-1):** `bigTeam("Newcastle United") === true`, and the HIGH-1 change did not alter `TEAMS` (the full form is not mapped to the bare-Newcastle Arabic name). *Test:* `bigTeam("Newcastle United")` is true. `TEAMS["Newcastle United"]` equals its value at 8588ac77 (captured as a fixture value; see OPEN-22).
-- **C-GATE-04 (POP ⊆ BIG):** every member of `POP_TEAMS` is `bigTeam` true. This is the existing "BIG invariant test" named at L14671. *Test:* the existing test stays and stays green.
+- **C-GATE-04 (POP ⊆ BIG; code corrected 11 Dec 2026, items 3+6(b)):** every member of `POP_TEAMS` is `bigTeam` true. (At `54277a8c` four members were not — `"MC Algiers"`, `"USM Algiers"`, `"Czech Republic"`, `"Czechia"`; the other nine key-level misses already passed via the Arabic bridge. The four spellings were added to `BIG`; the clause itself is unchanged.) *Test:* `contract/test-contract-remainder-static-2026-12-01.mjs` asserts zero non-big POP members, and the items36 test pins the four spellings.
 - **C-GATE-05 (league list ⊆ BIG):** every club in `BRA_BIG8` and `SAU_BIG4` is `bigTeam` true (L63 Botafogo rule, L62 Qadsiah rule). *Test:* iterate both lists and assert `bigTeam`.
 - **C-GATE-06:** National teams are men only: a name that ends in `" W"` is never BIG (L9). *Test:* `bigTeam("<BIG name> W") === false`.
 
 ### 9.2 League lists
 
 - **C-GATE-07:** `isAlgBig7(n)` and `isSauBig(n)` return true only for a non-empty normalised key that is not women, not youth, and is in `ALG_BIG7_K` / `SAU_BIG4_K` respectively (L14698, L14743). *Test:* a member returns true; the same member flagged as youth or women returns false; empty returns false.
-- **C-GATE-08:** `SAU_BIG4` holds **six** clubs despite its name (L14730). *Test:* the number of distinct normalised keys in `SAU_BIG4_K` is 6.
+- **C-GATE-08 (AMENDED 11 Dec 2026, items 3+6(b) — the test was wrong, the clubs were right):** `SAU_BIG4` holds **six** clubs despite its name (Hilal, Nassr, Ittihad, Ahli, Qadsiah, Neom; L17458 at `54277a8c`) in 18 spellings that normalise to **nine** distinct `teamKey` keys: `al hilal`, `al hilal saudi`, `al nassr`, `al ittihad`, `al ahli`, `al ahli jeddah`, `al qadsiah`, `al qadisiyah`, `neom`. The extra keys are feed spellings `isSauBig` must match; collapsing them would un-match real fixture names. *Test:* distinct normalised keys in `SAU_BIG4_K` is exactly that 9-key set (remainder-static + items36 tests).
 - **C-GATE-09:** `ALG_BIG7` begins with `"MC Alger"`, `"MC Algiers"`, `"USM Alger"`, `"USM Algiers"`, `"CR Belouizdad"`. `SAU_BIG4` begins with `"Al-Hilal Saudi FC"`, `"Al Hilal"`, `"Al-Hilal"`, `"Al Hilal SFC"`. `BRA_BIG8` begins with `"Flamengo"`, `"Corinthians"`, `"Santos"`, `"Palmeiras"`. *Test (static):* these entries are present.
 - **C-GATE-10:** EGY_BIG3 goals get a second verification from API-Football (Egypt PL league `233`) (L2803, L5967, L10989). *Test (behavioural):* an EGY_BIG3 goal triggers one second-verifier call; a non-EGY_BIG3 goal does not.
 
@@ -360,19 +362,19 @@ Source: evidence § "DO ops". All 26 are frozen verbatim:
 | ID | Invariant | Test |
 |---|---|---|
 | C-INV-01 | No double post: a single event (one HT and one FT per match, one goal per match+minute+score, one red per player+minute) publishes at most once across the feed, mustCover and failover paths. | Replay the evidenced incidents (Troyes FT, Nice–PSG HT, Ronaldo goal, Sabah–Barcelona HT) through both paths and assert exactly 1 publish each. |
-| C-INV-02 | No dropped real goal: a verified goal is never permanently suppressed by a suspicion-only gate (P2-19). | After the L6083 branch fires for a fixture, mustCover still posts its verified goals and FT. |
+| C-INV-02 | No dropped real goal: a verified goal is never permanently suppressed by a suspicion-only gate (P2-19). | After the score-suspect branch (L6835) fires for a fixture, mustCover still posts its verified goals and FT (no block is written — C-KO-03). |
 | C-INV-03 | Event-day keys: every dedupe and hold key that includes a day uses the item's `indexedAt` UTC day (C-EVK-04, C-KEY-07, C-MIN-02). Only diagnostic counters (C-KEY-09) use the wall-clock day. | Midnight-crossing replay produces 1 publish. |
 | C-INV-04 | Dry mode writes nothing: with `dry` true, no `koDropMark`, no `trustDec`, no minute-key claim and no publish. | Run a tick with `?dry=1` and stubs, then assert zero writes and zero publish calls. |
 | C-INV-05 | Outage bound: on a DO+KV outage day, re-posting is bounded by the `ev:` claim plus `last:<actor>` (L7311). **OPEN-27:** *the L7311 sentence is truncated. State the bound exactly.* | Pending OPEN-27. |
 | C-INV-06 | Logging never blocks publishing: a failing `guardLog` inside the flush is swallowed (C-DO-05). | Covered by the C-DO-05 test. |
-| C-INV-07 | Live posts are never edited or deleted by any code path in this contract's scope. | Static: no call to a publisher edit/delete endpoint. |
+| C-INV-07 (AMENDED 11 Dec 2026, items 3+6(b) — narrowed to the real invariant) | A post that has gone out is never edited or deleted. No edit/update endpoint is called anywhere. DELETE is issued **only** as cancel-before-publish against a not-yet-published post: Buffer only when not `PUBLISHED`/`FAILED` and only a 204 proves cancellation, else assumed published (L8008); Zernio v1/v2 cancel with re-read, 400 = already published = assumed out (L8162–L8186, L8641); WoopSocial/Hermoso still scheduled/publishing/handoff, unproven delete = assumed published (L9050/L9052/L9121); plus scheduled-2027 test posts created and deleted by the health probes (L8545/L8553/L17297/L17306/L17311). Any DELETE whose outcome is unproven counts the post as published, never as cancelled. | Static: `contract/test-contract-s14-items36-2026-12-11.mjs` enumerates every `method: "DELETE"` site (exactly the 12 above) and asserts no edit/update endpoint call exists. |
 
 ## 12. Amendment rules
 
 1. A clause changes only through a PR that edits CONTRACT.md **and** the clause's test in the same commit, with the reason and the incident or owner decision cited. Only the owner merges it.
 2. An OPEN item is closed by pasting the verbatim code (with line numbers at a named main SHA) into an evidence appendix, then converting it to one or more clauses in the same PR.
 3. The main SHA in the header is bumped only after the full suite, including every C- test, is green on the new main.
-4. Any fix whose diff touches an area governed by an OPEN item (especially OPEN-14 KO sealing and OPEN-15 publish outcomes) is blocked until that item is closed.
+4. Any fix whose diff touches an area governed by an OPEN item is blocked until that item is closed. (OPEN-14 closed 11 Dec 2026: KO-sealing diffs are no longer blocked, but must keep C-KO-08/C-KO-09 and their tests green in the same PR.)
 
 ## 13. OPEN register
 
@@ -385,7 +387,6 @@ Source: evidence § "DO ops". All 26 are frozen verbatim:
 | OPEN-07 | `fo:` key format | Failover |
 | OPEN-08 | `bumpOkDay` prefixes; `kcIncr` → `kc_incr` | Diagnostics |
 | OPEN-12 | Store of the 7-day block | C-KO-03 test |
-| OPEN-14 | **KO seal-source order (absent)** | **All KO work** |
 | OPEN-18 | Bellingham try/catch location | C-PUB-10 test |
 | OPEN-19 | DO op request/response shapes | DO changes |
 | OPEN-20 | DO class per op | DO changes |
@@ -396,7 +397,6 @@ Source: evidence § "DO ops". All 26 are frozen verbatim:
 | OPEN-25 | L8447 coverage rule | Gate changes |
 | OPEN-26 | Emerald branches; legacy path; other zone tables | Card changes |
 | OPEN-27 | L7311 outage bound | C-INV-05 |
-| OPEN-28 | C-D1-06 vs live throw (`d1: no binding`) | D1 helpers' error path |
 
 ## 14. Next steps
 
@@ -404,7 +404,7 @@ Source: evidence § "DO ops". All 26 are frozen verbatim:
 |---|---|---|---|
 | 1 | Re-run the extractor on kahwa-worker `785a5895` with the same sections | Evidence appendix B | OPEN-00 closed or split into new OPENs |
 | 2 | Fix the extractor's "evKey" section (it captured `bumpOkDay`) and add `goalEvKey`, `evClaimTtl`, `claimMinKeys` and `koDropMark` bodies verbatim | Evidence appendix A | OPEN-09, 10, 11, 13 closed |
-| 3 | Extract the KO seal function(s) around L844 verbatim | Section 5.2 rewritten as clauses | OPEN-14 closed |
+| 3 | ~~Extract the KO seal function(s) around L844 verbatim~~ DONE 11 Dec 2026 (items 3+6(b)): §5.2 = C-KO-08/09, appendix A §A.11 | Section 5.2 rewritten as clauses | OPEN-14 closed ✓ |
 | 4 | Extract every `return "<outcome>"` site for the 10 outcomes, plus the bufferPost leg order | Section 6.3 rewritten as clauses | OPEN-15, 16, 17 closed |
 | 5 | Dump `sqlite_master` from live D1 (read-only) | Section 2 schema table | OPEN-01, 02 closed |
 | 6 | Agents write the C- tests (named per clause), with one `contract/` folder and the clause ID in each test header | Suite + C-META-01 coverage test | `run_suite.sh` green at 8588ac77 with every non-OPEN clause covered |

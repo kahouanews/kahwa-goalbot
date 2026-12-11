@@ -777,3 +777,83 @@ async function kickoffTick(env, dry = false, token = null) { // poll today's pop
 }
 ```
 
+
+## A.11 KO seal-source order — OPEN-14 CLOSED (supersedes A.10's premise)
+
+worker.js at `54277a8c2c06017224ed7e49ba34ea01cc8d7f5f`, extracted 11 Dec 2026
+(items 3+6(b)). A.10 was extracted from an older head and missed the Auxerre
+KO-order choke point (2026-11-29): `koSealSource` IS the KO seal-source order.
+Call sites: feed gate L7049, mustCover gate L12775, mcPublish layer L13284.
+Clauses: CONTRACT.md C-KO-08 (order) + C-KO-09 (absence/fail-closed).
+
+### koSealedFor — L10057–L10069
+
+```js
+async function koSealedFor(env, o) { // 2026-11-29 (Auxerre KO-order fix, trio 3/3): the ordering invariant — true when this fixture's KO card is already posted/sealed. Checks the canonical fm key AND the team-pair shared key (both are claimed by the detector KO and the feed KO), on the event day AND the previous day (a 23:xx KO posted after midnight seals under yesterday's day). claimHeld is fail-closed: an unreadable store reads as "unknown", never "not sealed" — callers hold on unknown, never post blind. Never throws. Returns true | false | "unknown".
+  try {
+    const { fmId, day, home, away } = o || {};
+    const days = [];
+    if (day && /^\d{8}$/.test(day)) { days.push(day); days.push(ymdShift(day, -1)); }
+    else days.push(ymd(new Date()));
+    for (const d of days) {
+      if (fmId) { const p = await claimHeld(env, koFmKey(d, fmId)); if (p && p.held) return true; if (p && p.unknown) return "unknown"; }
+      if (home && away) { const p = await claimHeld(env, koSharedKey(home, away, d)); if (p && p.held) return true; if (p && p.unknown) return "unknown"; }
+    }
+    return false;
+  } catch { return "unknown"; }
+}
+```
+
+### hasInMatchPost — L10070–L10088
+
+```js
+async function hasInMatchPost(env, fmId, hs, as) { // 2026-11-29 (Auxerre KO-order fix, trio Q6: Fable's index_prior_post, Opus's order): did this fixture already have an in-match post? Three probes, any one seals — (1) the posted-goals index (d1PostedTriplesAll: D1 posted_goals UNION the KV mcgoalidx) — the OLD minute-format triples a pre-deploy post holds ([min, teamKey, pk]); (2) the score-key grid (goalEvKey fm<id>:<h>-<a> for h<=H, a<=A, the htGoalGate pattern) — the NEW s<h>-<a> keys a post-deploy goal claims; (3) the ev:ht / ev:ft claim probes — an HT or FT already posted claims those keys but never touches the goal index. A fixture with no fmId never seals here. Never throws: any store error reads as "no prior post" — the caller holds (fail-closed on ordering, same as koSealedFor's "unknown").
+  try {
+    if (!fmId) return false;
+    if (!fmId) return false;
+    const H = parseInt(hs, 10), A = parseInt(as, 10);
+    const scoreGrid = [];
+    if (!Number.isNaN(H) && !Number.isNaN(A) && H + A > 0) {
+      for (let h = 0; h <= H; h++) for (let a = 0; a <= A; a++) {
+        if (h === 0 && a === 0) continue;
+        scoreGrid.push(goalEvKey(fmId, h + "-" + a));
+      }
+    }
+    if (env.STATE && typeof env.STATE.prefetch === "function") { try { await env.STATE.prefetch(["mcgoalidx:" + fmId]); } catch {} } // 2026-12-03 (Wave 6 G3-F6): one kc_mget for the mcgoalidx the triples probe reads below. The score grid + ev:ht/ev:ft keys are prefetched inside claimHeldMany (one kc_mget for its own set) — warming them here as well would be a second fill of the same keys.
+    try { const triples = await d1PostedTriplesAll(env, String(fmId)); if (triples && triples.length) return true; } catch { return false; }
+    const probed = await claimHeldMany(env, [...scoreGrid, "ev:ht:fm" + fmId, "ev:ft:fm" + fmId]); // W7-G3-NEW-02 (Q-005): ONE batched D1 read for the whole probe set (was one d1ClaimGet SELECT per grid cell + 2 more for ev:ht/ev:ft); the D1 rows htGoalGate already probed this tick are reused from the per-tick memo, so a second probe of the same grid costs no extra D1 SELECT. Any held key seals — same verdicts as the per-cell probes; any store error still reads as "no prior post" (unknown is not held, the caller holds).
+    for (const p of probed.values()) if (p && p.held) return true;
+    return false;
+  } catch { return false; }
+}
+```
+
+### koSealSource — L10089–L10112
+
+```js
+async function koSealSource(env, fx, truth, ctx) { // 2026-11-29 (Auxerre KO-order fix, trio Q6: Fable's list, Opus's order — ONE choke point replacing every inline seal check): the seal SOURCE for this fixture, "released", or null (hold). Order: (0) ko_posted — the KO card actually posted (koSealedFor claim seal, the Auxerre invariant itself, kept first — Opus: "already in the design"); (1) manual_ft — a manual FT record exists (ctx.manualFt, set by manualFtTick — Fable's ctx.manualFt, live as env.__manualFt since mcPublish takes no ctx); (2) espn_in — the caller's truth was ALREADY established as ESPN-live (truth.source "espn-live" via fixtureTruth, or truth.why "ko_truth_override" via mustCover STEP 6): fresh ESPN "in" + running clock, proven this invocation; (3) espn_final — the caller's truth was established as ESPN-final (truth.why "C3-espn-final", mustCover STEP 6: ESPN "post" + score match). A bare ESPN "post" without the score confirmation is NOT a reason here: the live codebase has no bare-post signal (espnFinalCheck is post + score), and the score check is the FT branch's own safety rule — a post with mismatched scores holds fail-closed at the branch, so sealing the gate on it would only move the hold. (4) live_fotmob — the caller's truth was established by the Deportivo liveTruthFor rescue (truth.source "live": the durable lookup missed and the live bundle proved the fixture in play) or by the T6 live-beats-postponed override. A rescue IS live evidence, so it seals — the trio's Deportivo design ("KO seal from the same live evidence"). (5) index_prior_post — hasInMatchPost (a prior in-match post for this fixture). This function NEVER fetches ESPN itself: a fresh fetch here would seal a FotMob-live fixture whose KO the detector has not posted yet, re-opening the Auxerre overtake (test 5 pins that — ESPN "in" + FotMob live + KO unsealed still holds). FotMob-only and stale records NEVER seal: no FotMob field is consulted here at all — the ONLY FotMob-derived seal is (4), and it fires solely on a truth the caller already established via the liveTruthFor rescue, never on an ordinary FotMob-live decide (which carries no source). Positive seals memoise on env.__koSealMemo (fmId:day -> source | "released"; nulls are never memoised, so a seal appearing mid-batch is honoured). Never throws: any store error reads as "no seal" — the caller holds.
+  try {
+    const o = fx || {};
+    const memoK = (o.fmId ? String(o.fmId) : ((o.home || "") + "|" + (o.away || ""))) + ":" + (o.day || "");
+    if (!env.__koSealMemo) env.__koSealMemo = new Map();
+    if (env.__koSealMemo.has(memoK)) return env.__koSealMemo.get(memoK);
+    let src = null;
+    try {
+      const s = await koSealedFor(env, { fmId: o.fmId ? String(o.fmId) : null, day: o.day || "", home: o.home || "", away: o.away || "" });
+      if (s === true) src = "ko_posted";
+      else if (s === "unknown") return null; // unreadable store: hold, never post blind (koSealedFor's contract)
+    } catch { return null; }
+    if (!src && ctx && ctx.manualFt) src = "manual_ft";
+    if (!src) {
+      const t = truth || {};
+      if (t.source === "espn-live" || t.why === "ko_truth_override") src = "espn_in";
+      else if (t.why === "C3-espn-final") src = "espn_final";
+      else if (t.source === "live") src = "live_fotmob";
+    } // 2026-12-03 (Wave 6 G3-F2): the old `ctx.espnPost -> "espn_post"` branch was dead — zero setters of ctx.espnPost exist anywhere in the file, so it could never fire, and its own trio-agreed header comment (Q6) never listed it. Deleted; a bare ESPN post is NOT a seal (see (3) above).
+    if (!src && await hasInMatchPost(env, o.fmId ? String(o.fmId) : null, o.hs, o.as)) src = "index_prior_post";
+    if (src) env.__koSealMemo.set(memoK, src);
+    return src;
+  } catch { return null; }
+}
+```
+
