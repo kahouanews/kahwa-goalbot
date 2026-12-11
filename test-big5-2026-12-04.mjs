@@ -32,7 +32,7 @@ ok('bigTeam("Villarreal CF") is true via the collapsed key', bigTeam("Villarreal
 // in the repo's evidence uses "ACF Fiorentina". Pinned here so the gap is
 // visible if a feed ever spells it that way.
 ok('teamKey("ACF Fiorentina") stays "acf fiorentina" ("acf" not dropped)', teamKey("ACF Fiorentina").k === "acf fiorentina", JSON.stringify(teamKey("ACF Fiorentina")));
-ok('bigTeam("ACF Fiorentina") is false (no feed spells it that way)', bigTeam("ACF Fiorentina") === false);
+ok('bigTeam("ACF Fiorentina") is true via BL-04D teamSame gate membership (E7 PR-1 closes the pinned gap)', bigTeam("ACF Fiorentina") === true);
 
 console.log("== 3. koGatePass: the five weekend ties pass (old code: \"small\") ==");
 const gate = (home, away, lg) => koGatePass({ home, away, lgName: lg }, lg);
