@@ -132,7 +132,7 @@ globalThis.fetch = realFetch;
   check("(G) dry var: returns the var URL", dryVar === uVar, String(dryVar).slice(0, 150));
   const envLegacy = { CARD_TEMPLATE: "legacy" };
   const penOut = await cardImageFor(fakeEnv, "pen", card, "test", true, null, "caption");
-  check("(G) pen kind (no emerald template): text-only '' returned, unchanged", penOut === "", JSON.stringify(penOut));
+  check("(G) pen kind (BL-04E Q6 pen slot): dry returns the kahwa_emerald_pen URL", typeof penOut === "string" && penOut.includes("kahwa_emerald_pen"), JSON.stringify(penOut));
   const legacyGoal = await cardImageFor(envLegacy, "goal", card, "test", true, null, "");
   check("(G) legacy goal dry: URL equals cardUrl output", legacyGoal === cardUrl("goal", card), String(legacyGoal).slice(0, 120));
 }
