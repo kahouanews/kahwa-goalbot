@@ -35,10 +35,10 @@ const FMUA = { headers: { "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x6
 // --- Synthetic fixtures (generated hex; never live FotMob values) ---
 const SYN_FOO = "production:" + "11".repeat(20);
 const SYN_SALT = "22".repeat(32);
-const SYN_BT = String(Date.now() - 3600000); // 1 h ago: inside the ±90d/+7d shape bounds
+const SYN_BT = String(Math.max(Date.now() - 3600000, Number(fmXmasConsts.buildTime) + 3600000)); // newer than the baked floor (monotonicity gate) and inside the ±90d/+7d shape bounds — a fresh baked rotation must not break this fixture (11 Dec 2026)
 const NEW_FOO = "production:" + "33".repeat(20);
 const NEW_SALT = "44".repeat(32);
-const NEW_BT = String(Date.now() - 600000); // 10 min ago: newer than SYN_BT
+const NEW_BT = String(Number(SYN_BT) + 3000000); // newer than SYN_BT
 const SYN_BUILD = "synBuildAAA111";
 const NEW_BUILD = "synBuildBBB222";
 const OLD_BUILD = "synBuildCCC333";
