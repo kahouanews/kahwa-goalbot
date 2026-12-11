@@ -21,9 +21,11 @@ const NEW = { home: "Newcastle United", away: "Brighton", league: "Premier Leagu
 
 {
   // Brief probe: short-name header ("Newcastle"), 44' goal still unlisted, claim HT 1-0.
+  // BL-04D E7: teamSame orients the short-name header, so the header score
+  // is usable and confirms directly (never contradict a true HT).
   const d = det(HT, [{ name: "Newcastle", score: 1 }, { name: "Brighton", score: 0 }], []);
   const v = verifyHtDecide(d, NEW);
-  check("HT + short-name header + lagging goal -> hold, never contradict", v.v === "unknown" && v.why === "U5-ht-unconfirmed", JSON.stringify(v));
+  check("HT + short-name header + lagging goal -> confirmed C5-ht-score (teamSame), never contradict", v.v === "confirmed" && v.why === "C5-ht-score", JSON.stringify(v));
 }
 {
   // Control: full names — the header score confirms as before.
@@ -35,7 +37,7 @@ const NEW = { home: "Newcastle United", away: "Brighton", league: "Premier Leagu
   // Control: short-name header, but the goal IS listed -> reconstruction confirms.
   const d = det(HT, [{ name: "Newcastle", score: 1 }, { name: "Brighton", score: 0 }], [goalEv(44, true)]);
   const v = verifyHtDecide(d, NEW);
-  check("control: HT + short-name header + listed 44' goal -> confirmed via events", v.v === "confirmed" && v.why === "C5-ht-score-events", JSON.stringify(v));
+  check("control: HT + short-name header + listed 44' goal -> confirmed C5-ht-score (teamSame header path)", v.v === "confirmed" && v.why === "C5-ht-score", JSON.stringify(v));
 }
 {
   // Control: finished match with a complete list that disagrees -> still contradicts.
