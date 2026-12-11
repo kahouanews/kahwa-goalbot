@@ -1,0 +1,54 @@
+# Q-071 G5: wire every node test suite (root test-*.mjs + tests/ + contract/).
+# Dispatch-only for now: PR/push triggers are phase 2, after one green dispatch
+# and an explicit decision on the planned flip back to private (each PR push
+# would then consume private hosted minutes).
+# Plain `node <file>` from repo root: exit code is the verdict. No package.json,
+# no `node --test` collection. Source-override env vars stay unset.
+name: tests
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Run all test files (P4, 240s per file)
+        shell: bash
+        run: |
+          set -u
+          mapfile -t files < <(printf '%s\n' test-*.mjs tests/test-*.mjs contract/test-*.mjs | sort)
+          echo "test files: ${#files[@]}"
+          if [ "${#files[@]}" -lt 400 ]; then
+            echo "::error::only ${#files[@]} test files found (floor 400) — glob broken, refusing vacuous pass"
+            exit 1
+          fi
+          run_one() {
+            f="$1"
+            log="$(mktemp)"
+            if timeout 240 node "$f" >"$log" 2>&1; then
+              echo "PASS $f"
+            else
+              rc=$?
+              echo "FAIL $f (exit $rc)"
+              echo "----- $f output (tail) -----"
+              tail -n 60 "$log"
+              echo "----- end $f -----"
+            fi
+            rm -f "$log"
+          }
+          export -f run_one
+          results="$(printf '%s\n' "${files[@]}" | xargs -P4 -I{} bash -c 'run_one "$@"' _ {})"
+          echo "$results"
+          pass=$(printf '%s\n' "$results" | grep -cE '^PASS (test-|tests/|contract/)' || true)
+          fail=$(printf '%s\n' "$results" | grep -cE '^FAIL (test-|tests/|contract/)' || true)
+          echo "TOTAL: $pass passed, $fail failed, ${#files[@]} files"
+          if [ "$fail" -ne 0 ]; then
+            printf '%s\n' "$results" | grep -E '^FAIL (test-|tests/|contract/)' || true
+            exit 1
+          fi

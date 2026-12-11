@@ -57,7 +57,7 @@ const uVar = varCardUrl(card);
   check("(A) VAR + null card: does NOT throw", threw === null, threw ? String(threw && threw.message || threw) : "");
   check("(A) VAR + null card: degrades to text-only ''", result === "", JSON.stringify(result));
   const whats = await guardWhats();
-  check("(A) VAR + null card: outer catch logs emerald_card_fail", whats.includes("emerald_card_fail"), JSON.stringify(whats));
+  check("(A) VAR + null card: outer catch logs var_card_missing (BL-06 rename)", whats.includes("var_card_missing"), JSON.stringify(whats));
 }
 
 // ---- (B) Parity control: generic branch degrades the SAME null card ----
