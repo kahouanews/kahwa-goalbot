@@ -196,8 +196,13 @@ const makeBinding = (behavior) => {
 {
   const src = readFileSync(new URL("./worker.js", import.meta.url), "utf-8");
   const bskyLines = src.split("\n").filter((l) => l.includes("public.api.bsky.app"));
-  check("T3 both Bluesky fetch lines exist (2)", bskyLines.length === 2, "got " + bskyLines.length);
-  check("T3 both Bluesky fetches carry AbortSignal.timeout(FEED_ACTOR_TIMEOUT_MS)", bskyLines.length === 2 && bskyLines.every((l) => l.includes("AbortSignal.timeout(FEED_ACTOR_TIMEOUT_MS)")));
+  // BL-04D E10 PR-A: the actor fetch moved into feedFetchActor (pageUrl
+  // builder + first-page and paging fetches); the scorer-history fetch is
+  // the other Bluesky line. Pin: 2 domain lines, and ALL THREE fetch sites
+  // (first page, paging, scorer history) carry the actor timeout.
+  check("T3 Bluesky domain lines exist (2: pageUrl builder + scorer history)", bskyLines.length === 2, "got " + bskyLines.length);
+  const actorFetchLines = src.split("\n").filter((l) => l.includes("fetch(pageUrl("));
+  check("T3 all Bluesky fetches carry AbortSignal.timeout(FEED_ACTOR_TIMEOUT_MS)", actorFetchLines.length === 2 && actorFetchLines.every((l) => l.includes("AbortSignal.timeout(FEED_ACTOR_TIMEOUT_MS)")) && bskyLines.some((l) => l.includes("AbortSignal.timeout(FEED_ACTOR_TIMEOUT_MS)")));
   check("T3 timeout constant exists (let, 10000 ms)", src.includes("let FEED_ACTOR_TIMEOUT_MS = 10000;"));
   check("T3 test hook __feedTest exists", src.includes("export const __feedTest = { setActorTimeoutMs"));
   check("T3 split retry passes the alternate via (preferVia)", src.includes("feedCallSelf(env, \"/?job=feed\", FEED_SPLIT_TIMEOUT_MS, retryVia)"));
