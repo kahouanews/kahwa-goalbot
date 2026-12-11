@@ -9,9 +9,9 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { fmMd5Hex, fmXmasFor, fmFetch, fmXmasConsts, fmXmasResetForTest, fmDayBundle } from "./worker.js";
 
-const FOO = "production:9a47a1b4825bceab94bd49a27e2d4cefcdd4ed57";
-const BT = "1796729323500";
-const SALT = "16b0c28d93610bf2773000d1131f82c662910894dc9296732ad906e8648a9b86";
+const FOO = "production:12e0674bca18c962a5de820f7cd742ffe27ff975";
+const BT = "1796979466816";
+const SALT = "9a1cd6f1cb9a4f0e15dcec60c1e9276173bf331d861587e46a83b300940618b5";
 const FMUA = { headers: { "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36", "accept": "application/json" } };
 const EH = { headers: { "user-agent": "Mozilla/5.0" } };
 
@@ -38,9 +38,9 @@ eq("md5 1000xa", fmMd5Hex("a".repeat(1000)), "cabe45dcc9ae5b66ba86600cca6b8ba8")
 for (const s of ["✓", "café ☕", "مرحبا"]) eq(`md5 utf8 ${JSON.stringify(s)} vs crypto`, fmMd5Hex(s), createHash("md5").update(s, "utf8").digest("hex"));
 
 // --- B. golden x-mas vectors (Python reproduction, proven live) — MUST match exactly ---
-eq("xmas golden v1 (matches, code 1796283937039)", fmXmasFor("/api/data/matches?date=20261203", 1796283937039), "eyJib2R5Ijp7InVybCI6Ii9hcGkvZGF0YS9tYXRjaGVzP2RhdGU9MjAyNjEyMDMiLCJjb2RlIjoxNzk2MjgzOTM3MDM5LCJmb28iOiJwcm9kdWN0aW9uOjlhNDdhMWI0ODI1YmNlYWI5NGJkNDlhMjdlMmQ0Y2VmY2RkNGVkNTciLCJidWlsZFRpbWUiOiIxNzk2NzI5MzIzNTAwIn0sInNpZ25hdHVyZSI6IkM2RDk1RTBGMUU0RTM5MkJBRTMwM0JCN0JFODlDRTZBIn0=");
-eq("xmas golden v2 (matches, code 1700000000000)", fmXmasFor("/api/data/matches?date=20261203", 1700000000000), "eyJib2R5Ijp7InVybCI6Ii9hcGkvZGF0YS9tYXRjaGVzP2RhdGU9MjAyNjEyMDMiLCJjb2RlIjoxNzAwMDAwMDAwMDAwLCJmb28iOiJwcm9kdWN0aW9uOjlhNDdhMWI0ODI1YmNlYWI5NGJkNDlhMjdlMmQ0Y2VmY2RkNGVkNTciLCJidWlsZFRpbWUiOiIxNzk2NzI5MzIzNTAwIn0sInNpZ25hdHVyZSI6IjZFOTNGODk5NTczRkFERDZDMUYxNzFENDREQkQ5NjNEIn0=");
-eq("xmas golden v3 (matchDetails 5795528)", fmXmasFor("/api/data/matchDetails?matchId=5795528", 1796283937039), "eyJib2R5Ijp7InVybCI6Ii9hcGkvZGF0YS9tYXRjaERldGFpbHM/bWF0Y2hJZD01Nzk1NTI4IiwiY29kZSI6MTc5NjI4MzkzNzAzOSwiZm9vIjoicHJvZHVjdGlvbjo5YTQ3YTFiNDgyNWJjZWFiOTRiZDQ5YTI3ZTJkNGNlZmNkZDRlZDU3IiwiYnVpbGRUaW1lIjoiMTc5NjcyOTMyMzUwMCJ9LCJzaWduYXR1cmUiOiIxQUQwMjQxMTg0MEQwQjZGQzY5QTk3NDRDN0U3NkFBOSJ9");
+eq("xmas golden v1 (matches, code 1796283937039)", fmXmasFor("/api/data/matches?date=20261203", 1796283937039), "eyJib2R5Ijp7InVybCI6Ii9hcGkvZGF0YS9tYXRjaGVzP2RhdGU9MjAyNjEyMDMiLCJjb2RlIjoxNzk2MjgzOTM3MDM5LCJmb28iOiJwcm9kdWN0aW9uOjEyZTA2NzRiY2ExOGM5NjJhNWRlODIwZjdjZDc0MmZmZTI3ZmY5NzUiLCJidWlsZFRpbWUiOiIxNzk2OTc5NDY2ODE2In0sInNpZ25hdHVyZSI6IjRFMjgxMjMzMzNERDI2QzkyREM4REMxOTg2MjA4MEY5In0=");
+eq("xmas golden v2 (matches, code 1700000000000)", fmXmasFor("/api/data/matches?date=20261203", 1700000000000), "eyJib2R5Ijp7InVybCI6Ii9hcGkvZGF0YS9tYXRjaGVzP2RhdGU9MjAyNjEyMDMiLCJjb2RlIjoxNzAwMDAwMDAwMDAwLCJmb28iOiJwcm9kdWN0aW9uOjEyZTA2NzRiY2ExOGM5NjJhNWRlODIwZjdjZDc0MmZmZTI3ZmY5NzUiLCJidWlsZFRpbWUiOiIxNzk2OTc5NDY2ODE2In0sInNpZ25hdHVyZSI6IjVGOENBOUZFRkFDNDNBODREQzdFQjMyMDBCNDk3MjUyIn0=");
+eq("xmas golden v3 (matchDetails 5795528)", fmXmasFor("/api/data/matchDetails?matchId=5795528", 1796283937039), "eyJib2R5Ijp7InVybCI6Ii9hcGkvZGF0YS9tYXRjaERldGFpbHM/bWF0Y2hJZD01Nzk1NTI4IiwiY29kZSI6MTc5NjI4MzkzNzAzOSwiZm9vIjoicHJvZHVjdGlvbjoxMmUwNjc0YmNhMThjOTYyYTVkZTgyMGY3Y2Q3NDJmZmUyN2ZmOTc1IiwiYnVpbGRUaW1lIjoiMTc5Njk3OTQ2NjgxNiJ9LCJzaWduYXR1cmUiOiI0NkNFNjFCQTVDQTlFOEQ0NzY2QjQxRjg1OEU3Nzc1NiJ9");
 
 // --- C. header shape ---
 {
