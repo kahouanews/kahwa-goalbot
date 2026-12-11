@@ -4628,9 +4628,9 @@ function statsCardUrl(type, c) {
 // text-only + emerald_endround_blocked.
 const EM_TPL_LOGGED = new Set(); // BL-06: unknown CARD_TEMPLATE values log once per isolate
 const EMERALD_ON = (env) => { if (!env) return true; const v = String(env.CARD_TEMPLATE ?? "").trim().toLowerCase(); if (v !== "" && v !== "emerald" && v !== "legacy" && !EM_TPL_LOGGED.has(v)) { EM_TPL_LOGGED.add(v); try { guardLog(env, "card_template_unknown", "CARD_TEMPLATE=" + JSON.stringify(String(env.CARD_TEMPLATE).slice(0, 40)) + " — not emerald/legacy; emerald stays ON (fail-open is the documented default, a typo must not silently flip the card identity)", ["card"]); } catch {} } return v !== "legacy"; }; // BL-06 (2026-12-11): trim+lowercase — " Legacy " used to fail OPEN to emerald with no trace; unset/"emerald" behaviour unchanged
-const EM_BASE = { goal: "kahwa_emerald_goal", ht: "kahwa_emerald_halftime", red: "kahwa_emerald_redcard", ko: "kahwa_emerald_kickoff", fixture: "kahwa_emerald_fixture", statistics: "kahwa_emerald_statistics", ft: "kahwa_emerald_fulltime", lineups: "kahwa_emerald_lineups", var: "kahwa_emerald_var", pen: "" }; // MISSING in chosen 30Nov bundle (Momo 11Dec rejected Dec11 bases) -> text-only until chosen-style base delivered
+const EM_BASE = { goal: "kahwa_emerald_goal", ht: "kahwa_emerald_halftime", red: "kahwa_emerald_redcard", ko: "kahwa_emerald_kickoff", fixture: "kahwa_emerald_fixture", statistics: "kahwa_emerald_statistics", ft: "kahwa_emerald_fulltime", lineups: "kahwa_emerald_lineups", var: "kahwa_emerald_var", pen: "kahwa_emerald_pen_v2" }; // chosen-style base delivered+uploaded 11Dec (inspect3 PASS)
 // Chosen set = 30Nov 63-card bundle (adopted 3Dec). Missing in chosen: pen, NBA night/match empty bases, scorers empty base, album. Dec11 flat bases REJECTED by Momo 11Dec — never wire them.
-const CHOSEN_BASE = { potw: "kahwa_emerald_potw", totw: "kahwa_emerald_totw" }; // uploaded 11Dec from chosen transparent bases, live 200
+const CHOSEN_BASE = { potw: "kahwa_emerald_potw", totw: "kahwa_emerald_totw", nbaNight: "kahwa_emerald_nba_night", nbaMatch: "kahwa_emerald_nba_match", scorers: "kahwa_emerald_scorers", album: "kahwa_emerald_round_album" }; // uploaded 11Dec chosen-style, live 200
 const VAR_CARD = "kahwa_emerald_var"; // 2026-11-26 (VAR card slot, Momo order): the exact Cloudinary public_id the other AI must deliver the VAR-cancellation template as — kind "var" renders over this base; a missing template -> text-only + guardLog "var_card_missing", never a goal/legacy card.
 const EM_ACCENT = "kahwa_emerald_accent"; // 8x8 solid #35E5A0 — statistics fill bar
 const EM_PAL = { AC: "35E5A0", SUB: "AED0C1", WH: "F2FBF7", RED: "F23D53" };
@@ -4753,7 +4753,14 @@ function emeraldCardUrl(kind, card, opts = {}) { // sync; throws on unknown kind
     }
     emScorestrip(L, c, 843);
   } else if (kind === "pen") {
-    throw new Error("emerald: pen base missing in chosen set"); // text-only, never Dec11/bad pen
+    emComp(L, c.lg);
+    const p = emPenOf(c);
+    if (!p || !/^\d+(\+\d+)?$/.test(p.min)) throw new Error("emerald: pen card without minute");
+    sc(p.min, 150, EM_PAL.AC, 270, 430, 320, EM_LAT_F); // covers baked الدقيقة label zone
+    emCrest(L, p.side === "right" ? c.acr : c.hcr, 880, 330, 110, 1080, p.side === "right" ? c.awayEn : c.homeEn);
+    if (p.player) emTR(L, p.player, 64, EM_PAL.WH, 980, 470, 1080, 500);
+    if (p.team) emTR(L, p.team, 40, EM_PAL.AC, 980, 550, 1080, 500);
+    emScorestrip(L, c, 860);
   } else if (kind === "ht") {
     emComp(L, c.lg);
     emCrest(L, c.hcr, 243, 562, 130, 1080, c.homeEn); emCrest(L, c.acr, 837, 562, 130, 1080, c.awayEn);
@@ -4805,9 +4812,48 @@ const chosenStar = (L, star) => { // أفضل مسجل block: name (440,903,540,
   if (star.team) emTR(L, star.team, 26, EM_PAL.SUB, 980, 977, 1080, 540);
   emT(L, String(star.pts), 48, EM_PAL.AC, 229, 945, 1080, 282, EM_LAT_F);
 };
-function nbaNightCardUrl(card) { return ""; } // missing empty base in chosen set -> text-only
-function nbaMatchCardUrl(card) { return ""; } // missing empty base in chosen set -> text-only
-function emeraldScorersCardUrl(card) { return ""; } // missing empty base in chosen set -> text-only
+function nbaNightCardUrl(card) { // card {games:[{home,away,hs,as,ot}], day, star}
+  const games = (card && card.games) || [];
+  if (!games.length || games.length > 10) return "";
+  const L = []; 
+  for (let i = 0; i < games.length; i++) {
+    const g = games[i], h = NBA_AR[g.home], a = NBA_AR[g.away];
+    if (!h || !a || emNum(g.hs) === null || emNum(g.as) === null || g.hs === g.as) return "";
+    const y = 275 + i * 56;
+    emCrest(L, null, 965, y, 44, 1080, g.home); emCrest(L, null, 115, y, 44, 1080, g.away);
+    emTR(L, h, 30, EM_PAL.WH, 930, y, 1080, 300);
+    emT(L, a, 30, EM_PAL.WH, 300, y, 1080, 300);
+    emT(L, String(g.hs) + " - " + String(g.as) + (g.ot ? " OT" : ""), 34, EM_PAL.AC, 540, y, 1080, 220, EM_LAT_F);
+  }
+  if (card.star && card.star.name && emNum(card.star.pts) !== null) { emTR(L, card.star.name, 36, EM_PAL.WH, 980, 875, 1080, 540); if (card.star.team) emTR(L, card.star.team, 25, EM_PAL.SUB, 980, 918, 1080, 540); emT(L, String(card.star.pts), 48, EM_PAL.AC, 220, 895, 1080, 260, EM_LAT_F); }
+  return chosenUrl(L, CHOSEN_BASE.nbaNight);
+}
+function nbaMatchCardUrl(card) { // card {lg,home,away,hs,as,ot,series,top}
+  const c = card || {}, h = NBA_AR[c.home], a = NBA_AR[c.away];
+  if (!h || !a || emNum(c.hs) === null || emNum(c.as) === null || c.hs === c.as) return "";
+  const L = []; 
+  emCrest(L, null, 800, 360, 130, 1080, c.home); emCrest(L, null, 280, 360, 130, 1080, c.away);
+  emT(L, h, 42, EM_PAL.WH, 800, 500, 1080, 380); emT(L, a, 42, EM_PAL.WH, 280, 500, 1080, 380);
+  emT(L, String(c.hs) + " - " + String(c.as) + (c.ot ? " OT" : ""), 96, EM_PAL.AC, 540, 610, 1080, 500, EM_LAT_F);
+  if (c.top && c.top.name && emNum(c.top.pts) !== null) { emTR(L, c.top.name, 36, EM_PAL.WH, 980, 760, 1080, 540); emTR(L, NBA_AR[c.top.team] || "", 25, EM_PAL.SUB, 980, 805, 1080, 540); emT(L, String(c.top.pts), 48, EM_PAL.AC, 220, 780, 1080, 260, EM_LAT_F); }
+  return chosenUrl(L, CHOSEN_BASE.nbaMatch);
+}
+function emeraldScorersCardUrl(card) { // card {comp,date,rows:[{rank,name,team,goals,crestUrl,teamEn}]}
+  const rows = (card && card.rows) || [];
+  if (!rows.length || rows.length > 8) return "";
+  const L = []; 
+  for (let i = 0; i < rows.length; i++) {
+    const r = rows[i];
+    if (!r.name || !r.team || emNum(r.goals) === null || emNum(r.rank) === null) return "";
+    const y = 365 + i * 72;
+    emT(L, String(r.rank), 36, EM_PAL.AC, 985, y, 1080, 70, EM_LAT_F);
+    emCrest(L, r.crestUrl ? { u: r.crestUrl } : null, 890, y, 56, 1080, r.teamEn || r.team);
+    emTR(L, r.name, 36, EM_PAL.WH, 845, y - 16, 1080, 420);
+    emTR(L, r.team, 26, EM_PAL.SUB, 845, y + 24, 1080, 420);
+    emT(L, String(r.goals), 48, EM_PAL.AC, 170, y, 1080, 140, EM_LAT_F);
+  }
+  return chosenUrl(L, CHOSEN_BASE.scorers);
+}
 function potwChosenCardUrl(card) { // card: {name, club, round, rating?} (English names, Arabic via aw*Ar; unresolved -> "")
   const c = card || {}, name = awPlayerAr(c.name || ""), club = awClubAr(c.club || "");
   if (!name || !club) return "";
@@ -4841,8 +4887,28 @@ function totwChosenCardUrl(card) { // card: {xi:[{name,team,slot,rating}], round
   if (!cell(gk[0], 540, 877)) return "";
   return chosenUrl(L, CHOSEN_BASE.totw);
 }
-function albumCoverCardUrl(card) { return ""; } // missing empty base in chosen set -> text-only
-function albumSlideCardUrl(card) { return ""; } // missing empty base in chosen set -> text-only
+function albumCoverCardUrl(card) { // card {comp, round, date} — cover over round-album base (no live caller yet)
+  const c = card || {}; if (!c.comp && !c.round) return "";
+  const L = []; 
+  if (c.round) emT(L, "الجولة " + c.round, 90, EM_PAL.AC, 540, 540, 1080, 700);
+  return chosenUrl(L, CHOSEN_BASE.album);
+}
+function albumSlideCardUrl(card) { // card {comp,round,matches:[{home,away,hs,as,hcr,acr,homeEn,awayEn}]} <=10, 2x5 cells
+  const ms = (card && card.matches) || [];
+  if (!ms.length || ms.length > 10) return "";
+  const L = []; 
+  for (let i = 0; i < ms.length; i++) {
+    const m = ms[i];
+    if (!m.home || !m.away || emNum(m.hs) === null || emNum(m.as) === null) return "";
+    const cx = i % 2 === 0 ? 785 : 295, y = 330 + Math.floor(i / 2) * 140; // RTL first cell right; covers X placeholders
+    emCrest(L, m.hcr, cx + 150, y, 62, 1080, m.homeEn || m.home);
+    emCrest(L, m.acr, cx - 150, y, 62, 1080, m.awayEn || m.away);
+    emT(L, m.home, 28, EM_PAL.WH, cx + 80, y - 28, 1080, 190);
+    emT(L, m.away, 28, EM_PAL.WH, cx - 80, y - 28, 1080, 190);
+    emT(L, String(m.hs) + " - " + String(m.as), 40, EM_PAL.AC, cx, y + 32, 1080, 220, EM_LAT_F);
+  }
+  return chosenUrl(L, CHOSEN_BASE.album);
+}
 function penCardUrl(card) { // BL-04E Q6: missed-pen slot, mirror of varCardUrl — "" on build failure, caller logs pen_card_missing
   try { return emeraldCardUrl("pen", card || {}); } catch { return ""; }
 }

@@ -1,0 +1,17 @@
+import * as W from "./worker.js";
+let pass=0,fail=0; const ok=(n,c)=>{c?pass++:fail++; console.log((c?"PASS ":"FAIL ")+n)};
+const pen=W.penCardUrl({lg:"الدوري الإنجليزي",home:"أرسنال",away:"تشيلسي",homeEn:"Arsenal",awayEn:"Chelsea",hs:1,as:0,pen:{min:"67",player:"ساكا",team:"أرسنال",side:"left"}});
+ok("pen base",pen.includes("kahwa_emerald_pen_v2.jpg"));
+const night=W.nbaNightCardUrl({day:"2026-12-11",games:[{home:"Los Angeles Lakers",away:"Boston Celtics",hs:110,as:105}],star:{name:"ليبرون",team:"ليكرز",pts:32}});
+ok("nba night",night.includes("kahwa_emerald_nba_night.jpg"));
+ok("nba night >10 empty",W.nbaNightCardUrl({games:Array(11).fill({home:"Los Angeles Lakers",away:"Boston Celtics",hs:1,as:0})})==="");
+const match=W.nbaMatchCardUrl({lg:"الموسم",home:"Los Angeles Lakers",away:"Boston Celtics",hs:110,as:105,top:{name:"ليبرون",pts:32,team:"Los Angeles Lakers"}});
+ok("nba match",match.includes("kahwa_emerald_nba_match.jpg"));
+ok("nba tie empty",W.nbaMatchCardUrl({home:"Los Angeles Lakers",away:"Boston Celtics",hs:100,as:100})==="");
+const sc=W.emeraldScorersCardUrl({comp:"الدوري الإنجليزي",date:"11 ديسمبر",rows:[{rank:1,name:"هالاند",team:"مانشستر سيتي",goals:15,teamEn:"Man City"}]});
+ok("scorers",sc.includes("kahwa_emerald_scorers.jpg"));
+const alb=W.albumSlideCardUrl({comp:"الدوري الإنجليزي",round:15,matches:Array.from({length:10},(_,i)=>({home:"فريق "+i,away:"خصم "+i,hs:2,as:1,homeEn:"Team"+i,awayEn:"Opp"+i}))});
+ok("album 10",alb.includes("kahwa_emerald_round_album.jpg"));
+ok("album >10 empty",W.albumSlideCardUrl({matches:Array(11).fill({home:"a",away:"b",hs:1,as:0})})==="");
+ok("album cover",W.albumCoverCardUrl({comp:"الدوري",round:15}).includes("kahwa_emerald_round_album.jpg"));
+console.log(pass+"/"+(pass+fail)); if(fail)process.exit(1);
