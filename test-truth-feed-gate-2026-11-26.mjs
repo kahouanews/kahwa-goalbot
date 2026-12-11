@@ -250,8 +250,9 @@ const postKoFirst = async (store, koText, mode) => {
   feedPosts = [{ uri: "f4", at: iso(5), text: FT_JSK }];
   const env = makeEnv(BASE_ENV, store);
   const mark0 = posted.length;
-  await runFeed(env, false);
-  checkBool("F4 real FT (finished, C3-confirmed): posted", posted.length - mark0 === 1, JSON.stringify(posted.slice(mark0).map((t) => t.slice(0, 60))));
+  await runFeed(env, false); // BL-04D E10 Q3: scorer_defer first tick (no scorers in det)
+  await runFeed(env, false); // next tick posts
+  checkBool("F4 real FT (finished, C3-confirmed): posted (after one scorer_defer tick)", posted.length - mark0 === 1, JSON.stringify(posted.slice(mark0).map((t) => t.slice(0, 60))));
   checkBool("F4b real FT text is the FT (🏁)", (posted[mark0] || "").startsWith("🏁"), (posted[mark0] || "").slice(0, 60));
 }
 {
