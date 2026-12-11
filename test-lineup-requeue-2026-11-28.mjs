@@ -124,15 +124,17 @@ async function runCase(koMinAhead, mode) {
   const rec = mcRec(env);
   check("window-end: mcday luPosted true + luFailWhy chain_fail", !!rec && rec.luPosted === true && rec.luFailWhy === "chain_fail", JSON.stringify(rec));
 }
-// 3. DETERMINISTIC (validate_empty) + mins 30 -> DEGRADE immediately, no hold
+// 3. validate_empty + mins 30 -> HOLD (BL-04E Q1, 2026-12-11: validate_empty
+// joined the transient hold list — posting text-only here sealed lu: and lost
+// the card forever; degrade now only at mins<5 or the attempt cap)
 {
   const { env, out } = await runCase(30, "badimage");
-  const post = out.find((x) => x.kind === "lineup");
-  check("deterministic: text-only lineup posted (no hold)", !!post && post.image === "", JSON.stringify(post && { image: post.image }));
-  check("deterministic: lu: sealed", (await env.STATE.get("lu:fm" + FM_ID)) === "1", String(await env.STATE.get("lu:fm" + FM_ID)));
-  check("deterministic: no card_retry skip", !out.some((x) => x.kind === "lineup_skip" && x.skip === "card_retry"), JSON.stringify(out.map((x) => x.kind + ":" + (x.skip || ""))));
+  check("validate_empty: no lineup post sent (held)", !out.some((x) => x.kind === "lineup"), JSON.stringify(out.map((x) => x.kind + ":" + (x.skip || ""))));
+  check("validate_empty: lu: NOT sealed", (await env.STATE.get("lu:fm" + FM_ID)) === null, String(await env.STATE.get("lu:fm" + FM_ID)));
+  const skip = out.find((x) => x.kind === "lineup_skip" && x.skip === "card_retry");
+  check("validate_empty: card_retry skip with luFailWhy validate_empty", !!skip && skip.luFailWhy === "validate_empty", JSON.stringify(skip));
   const rec = mcRec(env);
-  check("deterministic: mcday luPosted true + luFailWhy validate_empty", !!rec && rec.luPosted === true && rec.luFailWhy === "validate_empty", JSON.stringify(rec));
+  check("validate_empty: mcday luPosted false + luFailWhy validate_empty", !!rec && rec.luPosted === false && rec.luFailWhy === "validate_empty", JSON.stringify(rec));
 }
 // 4. CONTROL (card OK) + mins 30 -> normal card post, sealed
 {
