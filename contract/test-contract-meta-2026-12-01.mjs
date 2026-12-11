@@ -26,7 +26,7 @@ const contract = readFileSync(join(ROOT, "CONTRACT.md"), "utf8");
 // + 8 from items 3+6(b) (11 Dec 2026, owner order, agents without the trio):
 // the 6 formerly banked clauses (C-D1-06, C-INV-07, C-KO-05, C-DO-04,
 // C-GATE-04, C-GATE-08) adjudicated + C-KO-08/C-KO-09 (OPEN-14 closed)
-// = 103/103 non-meta. Coverage is complete.
+// + C-KO-10/C-KO-11 follow-up = 105/105 non-meta. Coverage is complete.
 const COVERED = [
   "C-D1-01", "C-D1-02", "C-D1-03", "C-D1-04", "C-D1-05",
   "C-KEY-01", "C-KEY-02", "C-KEY-03", "C-KEY-04",
@@ -62,7 +62,7 @@ const COVERED = [
   "C-D1-07", "C-D1-08", "C-D1-09",
   // Items 3+6(b), 11 Dec 2026:
   "C-D1-06", "C-INV-07", "C-KO-05", "C-DO-04", "C-GATE-04", "C-GATE-08",
-  "C-KO-08", "C-KO-09",
+  "C-KO-08", "C-KO-09", "C-KO-10", "C-KO-11",
 ];
 
 let pass = 0, fail = 0;
