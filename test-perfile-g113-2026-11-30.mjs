@@ -210,11 +210,11 @@ console.log("== B3. control: retry validates empty ==");
 {
   const { env, out } = await runCaseB(30, "badimage");
   const post = out.find((x) => x.kind === "lineup");
-  check("control: text-only lineup posted (no hold)", !!post && post.image === "", JSON.stringify(post && { image: post.image }));
-  check("control: lu: sealed", (await env.STATE.get("lu:fm" + FM_ID)) === "1", String(await env.STATE.get("lu:fm" + FM_ID)));
-  check("control: no card_retry skip", !out.some((x) => x.kind === "lineup_skip" && x.skip === "card_retry"), JSON.stringify(out.map((x) => x.kind + ":" + (x.skip || ""))));
+  check("control: validate_empty held (BL-04E Q1, no text-only post)", !post, JSON.stringify(out.map((x) => x.kind + ":" + (x.skip || ""))));
+  check("control: lu: NOT sealed (BL-04E Q1 hold)", (await env.STATE.get("lu:fm" + FM_ID)) === null, String(await env.STATE.get("lu:fm" + FM_ID)));
+  check("control: card_retry skip validate_empty (BL-04E Q1)", out.some((x) => x.kind === "lineup_skip" && x.skip === "card_retry" && x.luFailWhy === "validate_empty"), JSON.stringify(out.map((x) => x.kind + ":" + (x.skip || ""))));
   const rec = mcRecB(env);
-  check("control: mcday luPosted true + luFailWhy validate_empty", !!rec && rec.luPosted === true && rec.luFailWhy === "validate_empty", JSON.stringify(rec));
+  check("control: mcday luPosted false + luFailWhy validate_empty (BL-04E Q1)", !!rec && rec.luPosted === false && rec.luFailWhy === "validate_empty", JSON.stringify(rec));
 }
 
 globalThis.fetch = realFetch;

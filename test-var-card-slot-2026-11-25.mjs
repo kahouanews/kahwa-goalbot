@@ -112,7 +112,7 @@ for (const kind of ["goal", "ht", "red", "ko", "ft"]) {
   check(`(d) legacy ${kind}: URL equals cardUrl output`, got === cardUrl(kind, noStats), String(got).slice(0, 120));
 }
 const penOut = await cardImageFor(fakeEnv, "pen", noStats, "test", true, null, "caption");
-check("(d) pen kind (no emerald template): text-only '' returned, unchanged", penOut === "", JSON.stringify(penOut));
+check("(d) pen kind (BL-04E Q6 pen slot): dry returns kahwa_emerald_pen URL", typeof penOut === "string" && penOut.includes("kahwa_emerald_pen"), JSON.stringify(penOut));
 
 console.log(`\nVAR-CARD-SLOT: ${pass} passed, ${fail} failed`);
 if (fail) process.exit(1);
