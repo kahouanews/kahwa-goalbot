@@ -74,7 +74,7 @@ console.log("== 4. crest arm: regression pins (ESPN 617.png resolves by teamKey)
   ok('crestMatch finds "Omonia Nicosia" by exact key (ESPN 617.png)', crestMatch(L, "Omonia Nicosia") === "https://a.espncdn.com/i/teamlogos/soccer/500/617.png", JSON.stringify(crestMatch(L, "Omonia Nicosia")));
   ok('crestMatch finds "Omonia" via the list short name (same entry)', crestMatch(L, "Omonia") === "https://a.espncdn.com/i/teamlogos/soccer/500/617.png", JSON.stringify(crestMatch(L, "Omonia")));
   const fotmobOnly = [{ n: ["AC Omonia"], u: "https://images.fotmob.com/image_resources/logo/teamlogo/617.png" }];
-  ok('crestMatch("AC Omonia") is still null (FotMob spelling: no dict entry, out of scope)', crestMatch(fotmobOnly, "Omonia Nicosia") === null, JSON.stringify(crestMatch(fotmobOnly, "Omonia Nicosia")));
+  ok('crestMatch("AC Omonia") resolves via BL-04D teamSame (FotMob spelling, E7 PR-1)', crestMatch(fotmobOnly, "Omonia Nicosia") === "https://images.fotmob.com/image_resources/logo/teamlogo/617.png", JSON.stringify(crestMatch(fotmobOnly, "Omonia Nicosia")));
 }
 
 console.log("== 5. end-round row for id 617 (REGRESSION pin — spec premise corrected) ==");
