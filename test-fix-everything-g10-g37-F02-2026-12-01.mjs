@@ -21,7 +21,7 @@ check("single letters pass through POSRANK unchanged", POSRANK.G === 0 && POSRAN
 // (b) the ESPN builder in lineupRun normalizes through ESPN_POS (source pin — the
 // builder runs inside the full lineup pipeline, not directly callable here).
 const src = readFileSync(new URL("./worker.js", import.meta.url), "utf8");
-check("lineupRun builder uses ESPN_POS", src.includes("pos: ESPN_POS[(p.athlete?.position || {}).abbreviation]"), "builder line not normalized");
+check("lineupRun builder uses ESPN_POS", src.includes("const pos = ESPN_POS[ab]") && src.includes('pos: pos || "M"'), "builder line not normalized");
 
 // (c) a normalized ESPN-shaped XI groups into 4 groups per side in the emerald card.
 const espnXI = ["GK", "DF", "DF", "DF", "DF", "MF", "MF", "MF", "FW", "FW", "FW"]
@@ -43,10 +43,11 @@ const grouped = groupedLines(lines, espnXI);
 check("groupedLines emits all 4 group headers", ["حراسة", "دفاع", "وسط", "هجوم"].every((g) => grouped.includes(`— ${g} —`)), grouped.slice(0, 200));
 check("goalkeeper is NOT under هجوم", !grouped.startsWith("— هجوم —"), grouped.slice(0, 120));
 
-// (e) un-normalized two-letter codes still group as forwards (documents why the builder must normalize).
+// (e) un-normalized two-letter codes group as midfield since BL-06 (2026-12-11:
+// unknown position defaults to وسط, never هجوم).
 const rawXI = ["GK", "DF", "DF", "DF", "DF", "MF", "MF", "MF", "FW", "FW", "FW"].map((pos, i) => ({ n: `لاعب ${i + 1}`, j: i + 1, pos }));
 const rawGrouped = groupedLines(lines, rawXI);
-check("raw two-letter codes collapse to a single هجوم header (pre-fix symptom)", (rawGrouped.match(/— هجوم —/g) || []).length === 1 && !rawGrouped.includes("— حراسة —"), rawGrouped.slice(0, 200));
+check("raw two-letter codes collapse to a single وسط header (BL-06 midfield default)", (rawGrouped.match(/— وسط —/g) || []).length === 1 && !rawGrouped.includes("— هجوم —"), rawGrouped.slice(0, 200));
 
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

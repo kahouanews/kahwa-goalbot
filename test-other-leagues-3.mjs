@@ -17,7 +17,7 @@
 // d4964458fca5e4d27ae86325bfbda95f69a94d4b8b2536d78d0c433ca59ab2e7 (6015 lines,
 // live-sync worker.js copied 20:00 CET 20 Nov 2026 — ALREADY contains the
 // duplicate-goal fix edits; see READY-TO-APPLY.md).
-import { toArabic, koGatePass } from "/home/hatch/workspace/kahwa-project/live-sync/kahwa-goalbot/worker.js";
+import { toArabic, koGatePass } from "./worker.js";
 
 let pass = 0, fail = 0;
 const check = (name, cond, extra = "") => {

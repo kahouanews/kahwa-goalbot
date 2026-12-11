@@ -18,8 +18,8 @@ const textOf = (layer) => { const m = /l_text:[^:]+:([^,]+)/.exec(layer); return
 // Goal branch: player emTR at y=570 -> y_30; team emTR at y=680 -> y_140 (H=1080).
 const atY = (ls, y) => ls.filter((l) => new RegExp(`,y_${y}(?![0-9])`).test(l)).map(textOf); // (?![0-9]): y_30 must not match y_303 (scorestrip)
 
-const goalCard = (sub) => emeraldCardUrl("goal", {
-  home: "تركيا", away: "غانا", homeEn: "Turkey", awayEn: "Ghana",
+const goalCard = (sub, home = "تركيا", away = "غانا") => emeraldCardUrl("goal", {
+  home, away, homeEn: "Turkey", awayEn: "Ghana",
   hcr: null, acr: null, hs: 1, as: 0, lg: "كأس العالم", sub,
 });
 
@@ -30,16 +30,16 @@ check("dash-less OG: player layer is the 'هدف عكسي' label", JSON.stringif
 check("dash-less OG: no layer carries the swallowed prefix", !dashless.some((l) => textOf(l).includes("هدف عكسي لصالح تركيا")), JSON.stringify(dashless.map(textOf)));
 
 // (b) dash form still parses (named own goal)
-const dash = layers(goalCard("هدف عكسي — كايكي لصالح ريال مدريد في الدقيقة 83"));
+const dash = layers(goalCard("هدف عكسي — كايكي لصالح ريال مدريد في الدقيقة 83", "ريال مدريد", "برشلونة"));
 check("dash OG: team layer is 'ريال مدريد'", JSON.stringify(atY(dash, 140)) === JSON.stringify(["ريال مدريد"]), JSON.stringify(atY(dash, 140)));
 check("dash OG: player layer is the scorer", JSON.stringify(atY(dash, 30)) === JSON.stringify(["كايكي"]), JSON.stringify(atY(dash, 30)));
 
 // (c) hyphen-minus separator also parses now
-const hyph = layers(goalCard("هدف عكسي - كايكي لصالح ريال مدريد في الدقيقة 83"));
+const hyph = layers(goalCard("هدف عكسي - كايكي لصالح ريال مدريد في الدقيقة 83", "ريال مدريد", "برشلونة"));
 check("hyphen OG: team layer is 'ريال مدريد'", JSON.stringify(atY(hyph, 140)) === JSON.stringify(["ريال مدريد"]), JSON.stringify(atY(hyph, 140)));
 
 // (d) regular goal fallback still parses
-const reg = layers(goalCard("جود بيلينغهام (ريال مدريد) في الدقيقة 23"));
+const reg = layers(goalCard("جود بيلينغهام (ريال مدريد) في الدقيقة 23", "ريال مدريد", "برشلونة"));
 check("regular goal: team + player parse", JSON.stringify(atY(reg, 140)) === JSON.stringify(["ريال مدريد"]) && JSON.stringify(atY(reg, 30)) === JSON.stringify(["جود بيلينغهام"]), JSON.stringify({ t: atY(reg, 140), p: atY(reg, 30) }));
 
 console.log(`\n${pass} passed, ${fail} failed`);
