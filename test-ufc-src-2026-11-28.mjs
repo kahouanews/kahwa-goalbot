@@ -10,7 +10,7 @@
 // Run: node test-ufc-src-2026-11-28.mjs (exit 1 on any FAIL)
 import {
   srcUfcEvent, srcUfcParseFightcenter, srcUfcParseSherdog, srcUfcParseTsdb,
-  SRC_UFC_ON, SRC_UFC_NEXT_EVENT_ID, ufcTick, guardFlush, subReset, subCount,
+  SRC_UFC_ON, srcUfcDeriveNext, ufcTick, guardFlush, subReset, subCount,
 } from "./worker.js";
 import { readFileSync } from "node:fs";
 
@@ -86,6 +86,7 @@ globalThis.fetch = async (url) => {
     if (espnMode === "403") return J({}, 403);
     if (espnMode === "500") return J({}, 500);
     if (espnMode === "404") return J({}, 404);
+    if (u.includes("mma/ufc/scoreboard")) return J({ events: [{ id: "600062700", date: new Date(Date.now() + 86400000).toISOString(), name: "UFC Fight Night: Adesanya vs Magomedov" }] }); // 2026-12-11: next event DERIVED from scoreboard, never hardcoded
     if (u.includes("/600062700")) return J(FC_SCHEDULED);
     if (u.includes("/600061665")) return J(FC_FINISHED);
     return J({}, 404); // unknown event id
@@ -288,9 +289,10 @@ const guardWhats = async (env) => { await guardFlush(env); return JSON.parse((aw
 {
   resetModes();
   const env = fakeEnv(); delete env.SRC_UFC; // default ON, no flag set
-  ok("A0 next-event constant is 600062700 (Adesanya vs Magomedov, 5 Dec Riyadh)", SRC_UFC_NEXT_EVENT_ID === "600062700", String(SRC_UFC_NEXT_EVENT_ID));
+  const derived = await srcUfcDeriveNext(env);
+  ok("A0 next event DERIVED from ESPN scoreboard (600062700), no hardcoded constant", !!derived && derived.id === "600062700", JSON.stringify(derived));
   const out = await ufcTick(env);
-  ok("A1 ufcTick default-ON -> summary ok/espn + event (mock fixture: 1 bout)", out.ok === true && out.via === "espn" && !!out.event && out.event.id === "600062700" && out.event.bouts.length === 1 && calls.espn === 1, JSON.stringify({ ok: out.ok, via: out.via, bouts: out.event && out.event.bouts.length, calls }));
+  ok("A1 ufcTick default-ON -> summary ok/espn + event (mock fixture: 1 bout)", out.ok === true && out.via === "espn" && !!out.event && out.event.id === "600062700" && out.event.bouts.length === 1 && calls.espn === 2, JSON.stringify({ ok: out.ok, via: out.via, bouts: out.event && out.event.bouts.length, calls }));
   const lines = await guardWhats(env);
   const tick = lines.find((l) => l.what === "src_ufc_tick");
   ok("A2 ufcTick guard-logs src_ufc_tick (via/bouts/finished)", !!tick && /via=espn/.test(tick.text) && /bouts=1/.test(tick.text) && /finished=0/.test(tick.text), JSON.stringify(tick));

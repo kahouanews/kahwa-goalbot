@@ -16738,11 +16738,14 @@ async function feedJob(env, opts = {}) { // the /?job=feed endpoint body. dry: r
 // read with the guard token and a settings PATCH risks dropping bindings).
 // Only an explicit "0" or "false" turns the leg OFF.
 const SRC_UFC_ON = (env) => { const v = env ? env.SRC_UFC : undefined; if (v === undefined || v === null || String(v).trim() === "") return true; const s = String(v).toLowerCase().trim(); return s !== "0" && s !== "false"; };
-// Next UFC event, tracked by ufcTick below: UFC Fight Night: Adesanya vs
-// Magomedov, 5 Dec 2026, ANB Arena Riyadh (ESPN event id 600062700, live-
-// verified 28 Nov 2026: 14 bouts, all scheduled). Event discovery via
-// ESPN/TheSportsDB is a follow-up, not this PR.
-const SRC_UFC_NEXT_EVENT_ID = "600062700";
+// Next UFC event is DERIVED, never hardcoded (2026-12-11 tennis/UFC fix:
+// the hardcoded 600062700 went stale on 5 Dec and the leg probed a past
+// event). Derivation: ESPN MMA scoreboard (site.api host, EH) -> earliest
+// event dated within [now-24h, future]; cached in KV (src:ufc:nextid, 6h)
+// so the scoreboard is fetched at most ~4x/day. Derivation failure with no
+// still-valid cache = NO probe + loud log (fail-safe, never a stale guess).
+const SRC_UFC_SCOREBOARD_URL = "https://site.api.espn.com/apis/site/v2/sports/mma/ufc/scoreboard";
+const SRC_UFC_NEXTID_KEY = "src:ufc:nextid";
 const SRC_UFC_FC_URL = (id) => "https://site.api.espn.com/apis/common/v3/sports/mma/ufc/fightcenter/" + encodeURIComponent(String(id));
 const SRC_UFC_SHERDOG_URL = "https://www.sherdog.com/events";
 const SRC_UFC_TSDB_URL = "https://www.thesportsdb.com/api/v1/json/123/eventsnextleague.php?id=4443";
@@ -16881,49 +16884,144 @@ async function srcUfcEvent(env, eventId) {
     return { ok: false, via: "none", event: null };
   } catch (e) { try { await guardLog(env, "src_ufc_fail", "srcUfcEvent err " + String(e && e.message || e).slice(0, 100), ["src", "ufc"]); } catch {} return { ok: false, via: "none", event: null }; }
 }
-// Tick: fetch the next UFC event via srcUfcEvent and guard-log a one-line
-// summary. Never throws; posts nothing, claims nothing, writes no KV beyond
-// the leg's own caches. NOT wired into scheduled() or the per-minute chain
-// here — the coordinator wires the chain in a separate final PR.
-async function ufcTick(env) {
+// Pure scoreboard parser: earliest event dated within [now-24h, future]
+// (a just-finished card stays probeable for a day; anything older is stale
+// and must not be probed as "next"). Never throws, never guesses.
+function srcUfcParseScoreboard(json, nowMs) {
   try {
-    const res = await srcUfcEvent(env, SRC_UFC_NEXT_EVENT_ID);
+    if (!json || typeof json !== "object") return null;
+    const evs = Array.isArray(json.events) ? json.events : [];
+    const now = Number.isFinite(nowMs) ? nowMs : Date.now();
+    let best = null;
+    for (const e of evs) {
+      if (!e || typeof e !== "object") continue;
+      const id = srcUfcStr(e.id);
+      const date = srcUfcStr(e.date);
+      const t = date ? Date.parse(date) : NaN;
+      if (!id || !Number.isFinite(t)) continue;
+      if (t < now - 24 * 3600000) continue; // stale past event: never "next"
+      if (!best || t < best.t) best = { id, name: srcUfcStr(e.name) || "", date, t };
+    }
+    return best ? { id: best.id, name: best.name, date: best.date } : null;
+  } catch { return null; }
+}
+// Derive the next UFC event id: KV cache (6h) first, ESPN scoreboard on
+// miss/stale. Returns {id,name,date} or null (fail-safe: caller no-probes).
+async function srcUfcDeriveNext(env, o = {}) {
+  const now = (o && Number.isFinite(o.now)) ? o.now : Date.now();
+  let cached = null;
+  try { cached = await srcUfcKvGet(env, SRC_UFC_NEXTID_KEY); } catch {}
+  const cacheValid = cached && cached.id && Number.isFinite(Date.parse(cached.date || "")) && Date.parse(cached.date) >= now - 24 * 3600000;
+  if (cacheValid && Number.isFinite(cached.at) && now - cached.at < 6 * 3600000) return { id: String(cached.id), name: cached.name || "", date: cached.date };
+  try {
+    if (!srcUfcBudgetOk(env)) throw new Error("budget");
+    runCtx(env).subN++;
+    const r = await fetch(SRC_UFC_SCOREBOARD_URL, { ...EH, signal: AbortSignal.timeout(10000) });
+    if (!r || !r.ok) throw new Error("scoreboard HTTP " + (r ? r.status : "?"));
+    const parsed = srcUfcParseScoreboard(await r.json().catch(() => null), now);
+    if (!parsed) throw new Error("scoreboard: no current/next event");
+    try { if (env && env.STATE && typeof env.STATE.put === "function") await env.STATE.put(SRC_UFC_NEXTID_KEY, JSON.stringify({ ...parsed, at: now }), { expirationTtl: 21600 }); } catch {}
+    return parsed;
+  } catch (e) {
+    if (cacheValid) return { id: String(cached.id), name: cached.name || "", date: cached.date }; // stale cache beats no probe while still current
+    try { await guardLog(env, "src_ufc_fail", "next-event derivation failed, no probe: " + String(e && e.message || e).slice(0, 100), ["src", "ufc"]); } catch {}
+    return null;
+  }
+}
+// Tick: derive the next UFC event, fetch it via srcUfcEvent, guard-log a
+// one-line summary. Never throws; posts nothing, claims nothing, writes no
+// KV beyond the leg's own caches. Wired via srcSportsTick (dedicated
+// 5th-minute dispatch since 2026-12-11).
+async function ufcTick(env, o = {}) {
+  try {
+    if (!SRC_UFC_ON(env)) { try { await guardLog(env, "src_ufc_tick", "via=off bouts=0 finished=0 event=none", ["src", "ufc"]); } catch {} return { ok: false, via: "off", event: null }; }
+    const next = await srcUfcDeriveNext(env, o);
+    if (!next) { try { await guardLog(env, "src_ufc_tick", "via=none bouts=0 finished=0 event=none derivation-failed", ["src", "ufc"]); } catch {} return { ok: false, via: "none", event: null }; }
+    const res = await srcUfcEvent(env, next.id);
     const bouts = (res && res.event && Array.isArray(res.event.bouts)) ? res.event.bouts : [];
     const finished = bouts.filter((b) => b && (b.state === "post" || b.winner)).length;
-    try { await guardLog(env, "src_ufc_tick", "via=" + (res ? res.via : "none") + " bouts=" + bouts.length + " finished=" + finished + " event=" + SRC_UFC_NEXT_EVENT_ID, ["src", "ufc"]); } catch {}
+    try { await guardLog(env, "src_ufc_tick", "via=" + (res ? res.via : "none") + " bouts=" + bouts.length + " finished=" + finished + " event=" + next.id, ["src", "ufc"]); } catch {}
     return { ok: !!(res && res.ok), via: (res && res.via) || "none", event: (res && res.event) || null };
   } catch (e) { try { await guardLog(env, "src_ufc_fail", "ufcTick err " + String(e && e.message || e).slice(0, 100), ["src", "ufc"]); } catch {} return { ok: false, via: "none", event: null }; }
 }
-export { srcUfcEvent, srcUfcParseFightcenter, srcUfcParseSherdog, srcUfcParseTsdb, SRC_UFC_ON, SRC_UFC_NEXT_EVENT_ID, ufcTick };
+export { srcUfcEvent, srcUfcParseFightcenter, srcUfcParseSherdog, srcUfcParseTsdb, srcUfcParseScoreboard, srcUfcDeriveNext, SRC_UFC_ON, ufcTick };
 
-// --- new-sports dispatcher (activation chain PR, 2026-11-28) -----------------
-// srcSportsTick(env, o) runs the five new-sport fetch-only ticks (handball,
-// tennis, boxing, UFC, F1) and returns their summaries. Each tick already
-// never throws and only fetches + guard-logs; this wrapper adds a 5-minute
-// gate (UTC minute % 5 === 0, overridable with o.force for tests) so the
-// per-minute chain spends ~5 KV reads + cached fetches per 5 min instead of
-// per minute, and a per-tick try/catch so one sport can never block the
-// others. NO posts, no claims, no KV writes beyond the legs' own caches.
-// Wired into the per-minute chain after nbaGameTick (before feedSplitTick).
+// --- new-sports dispatcher (activation chain PR, 2026-11-28; dedicated
+// 5th-minute dispatch 2026-12-11 tennis/UFC silence fix) -------------------
+// ROOT CAUSE of the ~50h silence (proven 11 Dec): the per-minute chain
+// never STARTS on a 5th minute (0/551 starts), so the chain-internal
+// minute%5 gate was only ever evaluated on non-5th minutes, and the rare
+// boundary-crossing that passed it died on the budget reserve (32/32).
+// Fix: scheduled() dispatches srcSportsTick on a scheduled 5th minute via
+// FEED_SELF into its own invocation (fresh subrequest budget, no tick
+// lock) through the QUOTA_KEY-gated ?job=sports route; the chain call is
+// deleted. Keying is on event.scheduledTime, never execution time.
+// Dedicated path: bypasses SUB_NONCRITICAL_STOP (the legs ARE the work),
+// hard guard at SUB_LIM, __tickAdmitMs explicitly skipped, 240s
+// between-legs deadline, 60s per-leg race, per-leg isolation, positive
+// heartbeat every firing, off-minute logged 100% (misrouting only).
+// NO posts, no claims, no KV writes beyond the legs' own caches.
 async function srcSportsTick(env, o = {}) {
-  const now = (o && o.now) || Date.now();
-  const m = new Date(now).getUTCMinutes();
-  if (!o.force && m % 5 !== 0) return { skipped: true, reason: "off_minute", minute: m };
-  // 2026-11-29 (Auxerre KO-order fix, trio 3/3): srcSportsTick is fetch-heavy
-  // and non-critical — it runs only while the budget reserve (SUB_NONCRITICAL_STOP)
-  // and the tick admit cutoff (80% of the 42 s deadline) allow it. Live-match
-  // core (kickoffTick/mustCoverTick/manualFtTick/nbaGameTick) is never gated.
-  if (!subBudgetOk(false, env)) { try { await guardLog(env, "tick_budget_reserve", "srcSportsTick skipped, subrequest budget reserved for match-critical work (" + subCount(env) + "/" + SUB_LIM + ")", ["tick"]); } catch {} return { skipped: true, reason: "budget_reserve", minute: m }; } // (rebase 2026-12-02: env passed — the counter is per-env runCtx, not the module global the PR used)
-  if (env.__tickAdmitMs && now > env.__tickAdmitMs) { try { await guardLog(env, "tick_deadline", "srcSportsTick skipped, past the admit cutoff", ["tick"]); } catch {} return { skipped: true, reason: "deadline", minute: m }; }
-  const out = { skipped: false, minute: m };
-  const steps = [["handball", handballTick], ["tennis", tennisTick], ["boxing", boxingTick], ["ufc", ufcTick], ["f1", f1Tick]];
-  for (const [name, fn] of steps) {
-    try { out[name] = await fn(env); }
-    catch (e) { out[name] = { ok: false, via: "error" }; try { await guardLog(env, "src_sports_tick", name + " throw " + String((e && e.message) || e).slice(0, 80), ["src", name]); } catch {} }
+  const schedMs = (o && Number.isFinite(o.scheduledTime)) ? o.scheduledTime : ((o && o.now) || Date.now());
+  const m = new Date(schedMs).getUTCMinutes();
+  const dedicated = !!(o && o.dedicated);
+  if (!o.force && m % 5 !== 0) {
+    try { await guardLog(env, "src_sports_off_minute", `cron=${(o && o.cron) || "-"} schedMin=${m} execMin=${new Date().getUTCMinutes()} dedicated=${dedicated}`, ["src", "sports"]); } catch {}
+    return { skipped: true, reason: "off_minute", minute: m };
   }
+  if (dedicated) {
+    if (subCount(env) >= SUB_LIM) { try { await guardLog(env, "tick_budget_hard", "srcSportsTick dedicated skipped, hard budget (" + subCount(env) + "/" + SUB_LIM + ")", ["tick"]); } catch {} return { skipped: true, reason: "budget_hard", minute: m }; }
+  } else {
+    // Legacy in-chain callers keep the reserve + admit gates (Auxerre fix).
+    if (!subBudgetOk(false, env)) { try { await guardLog(env, "tick_budget_reserve", "srcSportsTick skipped, subrequest budget reserved for match-critical work (" + subCount(env) + "/" + SUB_LIM + ")", ["tick"]); } catch {} return { skipped: true, reason: "budget_reserve", minute: m }; }
+    if (env.__tickAdmitMs && Date.now() > env.__tickAdmitMs) { try { await guardLog(env, "tick_deadline", "srcSportsTick skipped, past the admit cutoff", ["tick"]); } catch {} return { skipped: true, reason: "deadline", minute: m }; }
+  }
+  const t0 = Date.now();
+  const subStart = subCount(env);
+  const out = { skipped: false, minute: m, schedMin: m };
+  const steps = (o && Array.isArray(o.steps) && o.steps.length) ? o.steps : [["handball", handballTick], ["tennis", tennisTick], ["boxing", boxingTick], ["ufc", ufcTick], ["f1", f1Tick]];
+  const legTimeoutMs = (o && Number.isFinite(o.legTimeoutMs)) ? o.legTimeoutMs : 60000;
+  const deadlineMs = (o && Number.isFinite(o.deadlineMs)) ? o.deadlineMs : 240000;
+  const failed = [];
+  for (let i = 0; i < steps.length; i++) {
+    const [name, fn] = steps[i];
+    if (dedicated && Date.now() - t0 > deadlineMs) {
+      try { await guardLog(env, "tick_deadline", `srcSportsTick dedicated deadline ${deadlineMs}ms, stopping before ${name}`, ["tick"]); } catch {}
+      for (let j = i; j < steps.length; j++) { out[steps[j][0]] = { ok: false, via: "deadline" }; failed.push(steps[j][0]); }
+      break;
+    }
+    try {
+      out[name] = await Promise.race([
+        Promise.resolve().then(() => fn(env)),
+        new Promise((_, rej) => setTimeout(() => rej(new Error("leg timeout " + legTimeoutMs + "ms")), legTimeoutMs)),
+      ]);
+      if (!out[name] || out[name].ok !== true) failed.push(name);
+    } catch (e) {
+      const timedOut = /leg timeout/.test(String((e && e.message) || e));
+      out[name] = { ok: false, via: timedOut ? "timeout" : "error" };
+      failed.push(name);
+      try { await guardLog(env, "src_sports_tick", name + (timedOut ? " timeout" : " throw") + " " + String((e && e.message) || e).slice(0, 80), ["src", name]); } catch {}
+    }
+  }
+  out.legsOk = steps.length - failed.length;
+  out.legsFail = failed;
+  try { await guardLog(env, "src_sports_tick", `schedMin=${m} legs=${out.legsOk}/${steps.length} fail=${failed.join(",") || "-"} subStart=${subStart} subEnd=${subCount(env)} durationMs=${Date.now() - t0} dedicated=${dedicated}`, ["src", "sports"]); } catch {}
   return out;
 }
-export { srcSportsTick };
+// Dispatch the dedicated sports invocation via FEED_SELF. Fail LOUD, never
+// inline (inline reintroduces the budget contention that caused the
+// silence; probes are non-critical, unlike feed). Next 5th minute retries.
+async function srcSportsDispatch(env, scheduledTime, cron) {
+  try {
+    const { res, via } = await feedCallSelf(env, "/?job=sports&sched=" + encodeURIComponent(String(scheduledTime)), 300000);
+    if (!res || !res.ok) throw new Error("job=sports HTTP " + (res ? res.status : "?"));
+    return { ok: true, via };
+  } catch (e) {
+    try { await guardLog(env, "src_sports_dispatch_fail", `sched=${scheduledTime} cron=${cron || "-"} err=${String((e && e.message) || e).slice(0, 120)}`, ["src", "sports"]); } catch {}
+    return { ok: false, err: String((e && e.message) || e).slice(0, 120) };
+  }
+}
+export { srcSportsTick, srcSportsDispatch };
 
 async function feedSplitStart(env) { // 2026-11-28 (cards radical fix #6): the SPLIT half of feedSplitTick — the feed self-call is ISSUED here, FIRST (while the subrequest budget is still empty), and awaited by feedSplitFinish at the chain end. The 16:15:42Z feed_split_fail fired 347 ms after feedSplitTick started because the parent invocation had already burned its budget on kickoff/mustCover — the feedCallSelf subrequest itself threw. Issuing it first guarantees the feed invocation starts (it runs in its own invocation with a fresh budget). The no-transport inline path is NOT run here — it stays deferred to feedSplitFinish, at the old position. Returns { mode: "split", call, t0 } | { mode: "inline-nouserlf" }. Never throws (a failed issue surfaces as a rejected call promise, read by feedSplitFinish).
   const t0 = Date.now();
@@ -16986,6 +17084,7 @@ const GOALBOT = {
     const tU = new Date(event.scheduledTime), mU = tU.getUTCMinutes(), hU = tU.getUTCHours();
     const m5 = mU % 5 === 0; // 2026-11-10: single "* * * * *" trigger (goalbot consolidated move, Option A) — route by wall-clock time, not by cron string; old cron-string checks kept as OR-fallbacks only
     const daily = c === "0 6,8,9,10 * * *" || (mU === 0 && (hU === 6 || hU === 8 || hU === 9 || hU === 10)); // daily first: 06:00 fixtures, 08:00 NBA summary, 09:00 standings+bracket, 10:00 on-this-day+cxPrep
+    if (m5) ctx.waitUntil(srcSportsDispatch(env, event.scheduledTime, c)); // 2026-12-11 (tennis/UFC silence fix): centralized 5th-minute dispatch into its own invocation — issued BEFORE daily/slot/lock routing so daily minutes (06:00/08:00/09:00/10:00) and slot minutes fire too (288/day), then existing routing proceeds unchanged. Keyed on scheduledTime, never execution time.
     ctx.waitUntil(foEvaluate(env).catch(() => null)); // failover liveness check on every tick (tffh copy only; shadow mode logs WOULD POST, armed mode posts via foPost)
     if (c === "0 6 * * *" || (daily && hU === 6)) { ctx.waitUntil((async () => { // 2026-11-27 (P2-3): each step is guarded on its own — one throw (e.g. fixturesRun on a dead ESPN) used to abort the mapping-health check and the phantom audit for the whole day, silently. Every step's outcome is guard-logged.
       const res = {};
@@ -17027,7 +17126,7 @@ const GOALBOT = {
       } catch {}
       await kvFlush(env).catch(() => null);
     } // GUARD-LOG RESTORE (2026-11-24): the overlap line has no chain to ride on — flush it inline now (handler is still running).
-    else { const feedStarted = await feedSplitStart(env).catch(() => null); const tickStartMs = Date.now(); env.__tickDeadlineMs = tickStartMs + 42000; env.__tickAdmitMs = tickStartMs + 33600; /* 2026-11-29 (Auxerre fix, trio D2): wall-clock deadline — 70% of the 60 s interval; non-critical work stops admitting at 80% of the deadline (33.6 s). srcSportsTick/storyDrain + the mustCover 45 s sleeps read these. */ const tickDay = new Date().toISOString().slice(0, 10); kcIncr(env, "tick:cnt:" + tickDay + ":start").catch(() => null); const chain = kickoffTick(env, false, tickToken).catch(() => null).then(async (ko) => { await logTickSkips(env, "ko", ko); await renewLeaseOrThrow(env, "tick:lock", tickToken); await lineupKoWatch(env).catch(() => null); return mustCoverTick(env, false, tickToken).catch(() => null); }).then(async (mc) => { await logTickSkips(env, "mc", mc); await renewLeaseOrThrow(env, "tick:lock", tickToken); return manualFtTick(env).catch(() => null); }).then(() => nbaGameTick(env).catch(() => null)).then(() => srcSportsTick(env).catch(() => null)).then(() => renewLeaseOrThrow(env, "tick:lock", tickToken, 120)).then(() => feedSplitFinish(env, feedStarted).catch(() => null)).then(() => storyDrain(env)).catch(() => null).then(async () => { if (tickToken) { try { const cur = await tickLockRead(env); if (cur !== null && String(cur) !== String(tickToken)) { try { await guardLog(env, "lease_lost", "tick:lock :: token check after storyDrain — stored token no longer matches (lease lost)", []); } catch {} } } catch {} } }).finally(async () => { if (!tickToken) return; let released = false; try { released = await unclaimIf(env, "tick:lock", tickToken); } catch {} try { await guardLog(env, "tick_release", `token=${tickToken} released=${released}`, []); } catch {} }); ctx.waitUntil(chain); await chain.catch(() => null); await guardLog(env, "tick_summary", "subreq_used=" + subCount(env) + "/45 ms=" + (Date.now() - tickStartMs), ["tick"]).catch(() => null); try { await guardLog(env, "tick_ok", `token=${tickToken} durationMs=${Date.now() - tickStartMs} subreqUsed=${subCount(env)}`, []); } catch {} kcIncr(env, "tick:cnt:" + tickDay + ":done").catch(() => null); await kvFlush(env).catch(() => null); } // 2026-11-24 (rebase onto main 0e960f51, PR #19 NBA): nbaGameTick step kept in the chain (after manualFtTick, before feedSplitFinish). 2026-11-28 (tick TTL renewal-gap fix, branch (b)): renewal points — (2) after kickoffTick before lineupKoWatch, (4) after mustCoverTick before manualFtTick, (5) before feedSplitFinish with a 120 s lease — all via renewLeaseOrThrow (abort on confirmed loss only; store down fails open). The old renewal (b) is replaced by a token check after storyDrain (tickLockRead vs the token, log lease_lost on mismatch, no renewal). Release stays in .finally() alongside unclaimIf. Max renewals/tick: 4 chain-level points ((a) in kickoffTick + (2) + (4) + (5)) + one per 45 s sleep inside mustCoverTick. 2026-11-28 (cards radical fix #6): the feed split call is issued FIRST (feedSplitStart, before kickoffTick) while the subrequest budget is empty, and awaited at the chain end (feedSplitFinish) — the 16:15:42Z feed_split_fail fired because the call was issued last, after the chain had burned the budget. 2026-11-28 (PR 4 tick watchdog): the .finally() now records tick_release (unclaimIf's boolean — the msg-1 separating evidence) and the tick records tick_ok {token, durationMs, subreqUsed} — today no success record exists, so there is no denominator for the skip rate; tick:cnt:<date>:start/:done (kcIncr, 2-day TTL) make the rate measurable — skip rate = skip / start, a dead tick leaves start with no matching done. The finally still never throws, and its guardLog is flushed by the outer kvFlush below. GUARD-LOG RESTORE (2026-11-24): await the chain inline (cron limit is 15 min; the chain already runs within it) and flush inline after it, so the parent's lines (feed_split_ok, late_goal_recovery, goal_retracted, tick skips) are durable before the tick ends. ctx.waitUntil(chain) is kept so the runtime still tracks the work if the handler is somehow cut short. 2026-11-17 v78: reliable paths FIRST (ESPN kickoff detector + must-cover safety net) — the Bluesky feed is the flaky one; if it stalls, the KOs/FTs must still post. Dedupe is order-independent (shared keys), so reordering cannot duplicate; 2026-11-22 Stage 2 (structural fix): the feed step is feedSplitTick — the feed loop runs in its own invocation via the FEED_SELF binding (fresh 50-fetch budget). 2026-11-25 (subrequest-budget fix): a split failure SKIPS the feed this tick — no inline fallback (the inline run inside the loaded scheduled invocation is the proven budget bomb); the HWM does not advance, so the next tick retries inside the 30-min window and mustCover still posts goals/FTs meanwhile. 2026-11-24 (Botafogo radical fix): the tick return values are NO LONGER discarded — their skip reasons are guard-logged (logTickSkips), and the lineup-without-KO detector (lineupKoWatch) runs right after kickoffTick.
+    else { const feedStarted = await feedSplitStart(env).catch(() => null); const tickStartMs = Date.now(); env.__tickDeadlineMs = tickStartMs + 42000; env.__tickAdmitMs = tickStartMs + 33600; /* 2026-11-29 (Auxerre fix, trio D2): wall-clock deadline — 70% of the 60 s interval; non-critical work stops admitting at 80% of the deadline (33.6 s). srcSportsTick/storyDrain + the mustCover 45 s sleeps read these. */ const tickDay = new Date().toISOString().slice(0, 10); kcIncr(env, "tick:cnt:" + tickDay + ":start").catch(() => null); const chain = kickoffTick(env, false, tickToken).catch(() => null).then(async (ko) => { await logTickSkips(env, "ko", ko); await renewLeaseOrThrow(env, "tick:lock", tickToken); await lineupKoWatch(env).catch(() => null); return mustCoverTick(env, false, tickToken).catch(() => null); }).then(async (mc) => { await logTickSkips(env, "mc", mc); await renewLeaseOrThrow(env, "tick:lock", tickToken); return manualFtTick(env).catch(() => null); }).then(() => nbaGameTick(env).catch(() => null)) /* 2026-12-11: srcSportsTick chain call deleted — dedicated 5th-minute dispatch above owns it; keeping it reintroduces boundary double-fires + tick_budget_reserve noise */.then(() => renewLeaseOrThrow(env, "tick:lock", tickToken, 120)).then(() => feedSplitFinish(env, feedStarted).catch(() => null)).then(() => storyDrain(env)).catch(() => null).then(async () => { if (tickToken) { try { const cur = await tickLockRead(env); if (cur !== null && String(cur) !== String(tickToken)) { try { await guardLog(env, "lease_lost", "tick:lock :: token check after storyDrain — stored token no longer matches (lease lost)", []); } catch {} } } catch {} } }).finally(async () => { if (!tickToken) return; let released = false; try { released = await unclaimIf(env, "tick:lock", tickToken); } catch {} try { await guardLog(env, "tick_release", `token=${tickToken} released=${released}`, []); } catch {} }); ctx.waitUntil(chain); await chain.catch(() => null); await guardLog(env, "tick_summary", "subreq_used=" + subCount(env) + "/45 ms=" + (Date.now() - tickStartMs), ["tick"]).catch(() => null); try { await guardLog(env, "tick_ok", `token=${tickToken} durationMs=${Date.now() - tickStartMs} subreqUsed=${subCount(env)}`, []); } catch {} kcIncr(env, "tick:cnt:" + tickDay + ":done").catch(() => null); await kvFlush(env).catch(() => null); } // 2026-11-24 (rebase onto main 0e960f51, PR #19 NBA): nbaGameTick step kept in the chain (after manualFtTick, before feedSplitFinish). 2026-11-28 (tick TTL renewal-gap fix, branch (b)): renewal points — (2) after kickoffTick before lineupKoWatch, (4) after mustCoverTick before manualFtTick, (5) before feedSplitFinish with a 120 s lease — all via renewLeaseOrThrow (abort on confirmed loss only; store down fails open). The old renewal (b) is replaced by a token check after storyDrain (tickLockRead vs the token, log lease_lost on mismatch, no renewal). Release stays in .finally() alongside unclaimIf. Max renewals/tick: 4 chain-level points ((a) in kickoffTick + (2) + (4) + (5)) + one per 45 s sleep inside mustCoverTick. 2026-11-28 (cards radical fix #6): the feed split call is issued FIRST (feedSplitStart, before kickoffTick) while the subrequest budget is empty, and awaited at the chain end (feedSplitFinish) — the 16:15:42Z feed_split_fail fired because the call was issued last, after the chain had burned the budget. 2026-11-28 (PR 4 tick watchdog): the .finally() now records tick_release (unclaimIf's boolean — the msg-1 separating evidence) and the tick records tick_ok {token, durationMs, subreqUsed} — today no success record exists, so there is no denominator for the skip rate; tick:cnt:<date>:start/:done (kcIncr, 2-day TTL) make the rate measurable — skip rate = skip / start, a dead tick leaves start with no matching done. The finally still never throws, and its guardLog is flushed by the outer kvFlush below. GUARD-LOG RESTORE (2026-11-24): await the chain inline (cron limit is 15 min; the chain already runs within it) and flush inline after it, so the parent's lines (feed_split_ok, late_goal_recovery, goal_retracted, tick skips) are durable before the tick ends. ctx.waitUntil(chain) is kept so the runtime still tracks the work if the handler is somehow cut short. 2026-11-17 v78: reliable paths FIRST (ESPN kickoff detector + must-cover safety net) — the Bluesky feed is the flaky one; if it stalls, the KOs/FTs must still post. Dedupe is order-independent (shared keys), so reordering cannot duplicate; 2026-11-22 Stage 2 (structural fix): the feed step is feedSplitTick — the feed loop runs in its own invocation via the FEED_SELF binding (fresh 50-fetch budget). 2026-11-25 (subrequest-budget fix): a split failure SKIPS the feed this tick — no inline fallback (the inline run inside the loaded scheduled invocation is the proven budget bomb); the HWM does not advance, so the next tick retries inside the 30-min window and mustCover still posts goals/FTs meanwhile. 2026-11-24 (Botafogo radical fix): the tick return values are NO LONGER discarded — their skip reasons are guard-logged (logTickSkips), and the lineup-without-KO detector (lineupKoWatch) runs right after kickoffTick.
   },
   async _fetchMain(req, env0) { // GET /?dry=1 to preview without posting
     const env = wrapState(env0); if (env !== env0) env0.STATE = env.STATE; // KV BURN FIX (2026-11-23): share the ONE wrapper with GOALBOT.fetch's finally, so kvFlush flushes THIS invocation's putBatch (guard log + state claims) — never a fresh empty wrapper, and never the raw env (which cost 1 raw KV put per split feed invocation = 48/hour, 1,084/day).
@@ -17347,6 +17446,12 @@ const GOALBOT = {
       if (!feedAuthOk(req, env)) return new Response("no", { status: 403 });
       const q = new URL(req.url).searchParams;
       return Response.json(await feedJob(env, { dry: q.get("dry") === "1", probe: q.get("probe") || null }));
+    }
+    if (job === "sports") { // 2026-12-11 (tennis/UFC silence fix): dedicated 5th-minute sports invocation — QUOTA_KEY-gated exactly like ?job=feed; sched= carries event.scheduledTime (keying), absent sched = now (manual gated call; off-minute logs + no fire)
+      if (!feedAuthOk(req, env)) return new Response("no", { status: 403 });
+      const q = new URL(req.url).searchParams;
+      const sched = Number(q.get("sched"));
+      return Response.json(await srcSportsTick(env, { dedicated: true, scheduledTime: Number.isFinite(sched) && sched > 0 ? sched : Date.now(), cron: q.get("cron") || "job=sports" }));
     }
     if (job) { // 2026-11-28 (Fable N1, P0 — secret leak): the generic ?job= map was UNGATED and a plain object literal, so ?job=constructor resolved to Object and the handler returned Response.json(env) — the whole worker env (QUOTA_KEY, ZERNIO_KEY, WOOP_KEY, ...) to anyone. Fixed: (1) the whole branch is feedAuthOk-gated (QUOTA_KEY, like ?job=feed); (2) the map is a null-prototype object so Object.prototype members (constructor/__proto__/toString) are unreachable; (3) only own function-valued entries are called — unknown jobs fall through to the read-only status below.
       if (!feedAuthOk(req, env)) return new Response("no", { status: 403 });

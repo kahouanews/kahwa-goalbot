@@ -41,6 +41,7 @@ globalThis.fetch = async (url) => {
   }
   if (u.includes("site.api.espn.com")) {
     if (modes.espn === "throw") throw new Error("network down");
+    if (u.includes("mma/ufc/scoreboard")) return J({ events: [{ id: "600062700", date: new Date(Date.now() + 86400000).toISOString(), name: "UFC Fight Night" }] }); // 2026-12-11 derivation
     if (u.includes("fightcenter")) return J(FC_SCHEDULED);
     return J({ events: [] }); // tennis + F1 ESPN scoreboards: empty
   }
