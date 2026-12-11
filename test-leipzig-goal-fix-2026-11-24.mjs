@@ -385,11 +385,12 @@ console.log("== C. FT scorers ==");
   await env.STATE.put("last:" + UCL, iso(60));
   await seedKo(env, "Galatasaray", "Aston Villa", 6106339);
   const m0 = guardWhats.length;
-  const out = await runFeed(env, false);
+  await runFeed(env, false); // BL-04D E10 Q3: unchecked feed blk -> scorer_defer first tick
+  const out = await runFeed(env, false); // next tick: structured still missing, feed blk kept (fail open)
   await drainGuard();
   const fresh = guardWhats.slice(m0);
   const msg = (out[0] && out[0].message) || "";
-  check("C3 incomplete structured list -> feed blk kept (88' present)", msg.includes("88'"), msg.slice(0, 300));
+  check("C3 incomplete structured list -> feed blk kept after one scorer_defer tick (88' present)", msg.includes("88'"), msg.slice(0, 300));
   check("C3 NO ft_scorers_feed_mismatch when structured is missing", !fresh.includes("ft_scorers_feed_mismatch"), JSON.stringify(fresh));
 }
 {
@@ -416,7 +417,9 @@ console.log("== C. FT scorers ==");
 // ================= D. Verify cap =================
 console.log("== D. verify cap ==");
 {
-  // D1: one tick with 9 verifiable goal items -> 9th held (blockedAny, verify_cap_hold, NOT posted)
+  // D1 (BL-04D E10 1c): VERIFY_CAP raised 8 -> 12, so 9 verifiable goals in
+  // one tick ALL verify+post now (the 9th was verify_cap_hold under cap 8;
+  // the cap-12 boundary itself is pinned in test-bl04d-e10-q3-1c)
   resetRouter();
   const teams9 = [
     ["Real Madrid", "PSV Eindhoven", "Kylian Mbappé", 7100001],
@@ -441,13 +444,13 @@ console.log("== D. verify cap ==");
   const out = await runFeed(env, false);
   await drainGuard();
   const fresh = guardWhats.slice(m0);
-  check("D1 9 verifiable goals in one tick -> only 8 post", out.length === 8 && out.every((o) => (o.message || "").startsWith("⚽")), JSON.stringify(out.map((o) => (o.message || "").slice(0, 40))));
-  check("D1 9th goal (Vlahović, newest) NOT posted", !out.some((o) => (o.message || "").includes("فلاهوفيتش") || (o.message || "").includes("Vlahović")), JSON.stringify(out.map((o) => (o.message || "").slice(0, 40))));
-  check("D1 verify_cap_hold logged", fresh.includes("verify_cap_hold"), JSON.stringify(fresh));
-  check("D1 HWM held (9th item retried next tick)", (await env.STATE.get("last:" + UCL)) === lastVal, JSON.stringify(await env.STATE.get("last:" + UCL)));
+  check("D1 9 verifiable goals in one tick -> all 9 post (VERIFY_CAP=12)", out.length === 9 && out.every((o) => (o.message || "").startsWith("⚽")), JSON.stringify(out.map((o) => (o.message || "").slice(0, 40))));
+  check("D1 9th goal (Vlahović, newest) POSTED under the raised cap", out.some((o) => (o.message || "").includes("فلاهوفيتش") || (o.message || "").includes("Vlahović")), JSON.stringify(out.map((o) => (o.message || "").slice(0, 40))));
+  check("D1 NO verify_cap_hold under cap 12", !fresh.includes("verify_cap_hold"), JSON.stringify(fresh));
 }
 {
-  // D2: same for an FT item when the counter is exhausted (8 goals + 1 FT)
+  // D2 (BL-04D E10 1c): FT is non-priority — VERIFY_RESERVE=6 holds it once
+  // verified >= 6, so 8 goals + 1 FT still holds the FT (reserve for goal/KO)
   resetRouter();
   const teams8 = [
     ["Inter", "Barcelona", "Lautaro Martínez", 7100016],
