@@ -686,7 +686,7 @@ console.log("== P2-35 feed: actor guard + proactive budget stop ==");
     subReset(env, 0);
   }
 }
-check("P2-35 source: all six verify gates carry the budget condition", (SRC.match(/runCtx\(env\)\.subN < SUB_LIM/g) || []).length >= 6, "matches=" + (SRC.match(/runCtx\(env\)\.subN < SUB_LIM/g) || []).length);
+check("P2-35 source: all six verify gates carry the budget condition (BL-04D E10 PR-A: feedBudgetOk() = processing spend net of parallel fetch < SUB_LIM)", (SRC.match(/feedBudgetOk\(\)/g) || []).length >= 6 && SRC.includes("runCtx(env).subN - feedFetchSpend < SUB_LIM"), "matches=" + (SRC.match(/feedBudgetOk\(\)/g) || []).length);
 check("P2-35 source: SUB_LIM is 45", SRC.includes("const SUB_LIM = 45"), "SUB_LIM line not found");
 check("P2-35 source: SUB_NONCRITICAL_STOP is 35 (Auxerre fix)", SRC.includes("const SUB_NONCRITICAL_STOP = 35"), "SUB_NONCRITICAL_STOP line not found");
 
