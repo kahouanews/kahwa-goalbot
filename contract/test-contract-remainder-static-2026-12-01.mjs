@@ -55,14 +55,11 @@ console.log("== C-GATE-04 / C-GATE-05 / C-GATE-06 / C-GATE-08 ==");
   check("C-GATE-04 POP_TEAMS parses", Array.isArray(pop) && pop.length > 0, String(pop && pop.length));
   const all = [...(top || []), ...(pop || [])];
   const bad = all.filter((n) => !bigTeam(n));
-  // C-GATE-04 [BANKED-TRIO-OWNED]: the clause's property is FALSE at live main.
-  // Four POP_TEAMS members are not bigTeam-true: "MC Algiers" and "USM Algiers"
-  // (keys "mc algiers"/"usm algiers" — BIG holds only "mc alger"/"usm alger")
-  // and "Czech Republic"/"Czechia" (national-team names absent from BIG).
-  // This test pins the live fact; the trio/owner must decide whether to add
-  // the names to BIG or narrow the clause. The clause stays out of COVERED.
-  check("C-GATE-04 [BANKED] the non-big POP_TEAMS members are exactly the four known ones",
-    JSON.stringify([...bad].sort()) === JSON.stringify(["Czech Republic", "Czechia", "MC Algiers", "USM Algiers"]), "not big: " + bad.join(", "));
+  // C-GATE-04 (closed 11 Dec 2026, items 3+6(b)): the four formerly non-big
+  // POP_TEAMS members ("MC Algiers", "USM Algiers", "Czech Republic",
+  // "Czechia") were added to BIG; POP subset-of-BIG now holds in full.
+  check("C-GATE-04 every TOP_TEAMS/POP_TEAMS member is bigTeam-true",
+    bad.length === 0, "not big: " + bad.join(", "));
   const bra = arrayOf("BRA_BIG8");
   const sau = arrayOf("SAU_BIG4");
   check("C-GATE-05 BRA_BIG8 parses", Array.isArray(bra) && bra.length > 0, String(bra && bra.length));
@@ -74,15 +71,10 @@ console.log("== C-GATE-04 / C-GATE-05 / C-GATE-06 / C-GATE-08 ==");
     check(`C-GATE-06 bigTeam("${n}") true (control)`, bigTeam(n) === true);
     check(`C-GATE-06 bigTeam("${n} W") false`, bigTeam(n + " W") === false, String(bigTeam(n + " W")));
   }
-  // C-GATE-08 [BANKED-TRIO-OWNED]: the clause's test is FALSE at live main.
-  // SAU_BIG4 holds six CLUBS (Hilal, Nassr, Ittihad, Ahli, Qadsiah, Neom) —
-  // that fact is true — but its 18 spelling variants normalise to NINE
-  // distinct teamKey keys, not six (variants do not collapse: "al hilal saudi"
-  // vs "al hilal", "al ahli jeddah" vs "al ahli", "al qadsiah" vs
-  // "al qadisiyah"). The clause's specified test (distinct keys == 6) fails;
-  // the trio/owner must add canonicalisation or restate the test.
+  // C-GATE-08 (amended 11 Dec 2026, items 3+6(b)): six clubs, 18 spellings,
+  // nine distinct normalised keys — the feed spellings isSauBig must match.
   const keys = new Set((sau || []).map((x) => teamKey(x).k));
-  check("C-GATE-08 [BANKED] distinct normalised keys in SAU_BIG4_K is 9, not the clause's 6", keys.size === 9, "got " + keys.size + ": " + [...keys].join(", "));
+  check("C-GATE-08 distinct normalised keys in SAU_BIG4_K is exactly 9 (6 clubs)", keys.size === 9, "got " + keys.size + ": " + [...keys].join(", "));
 }
 
 // ---------- C-KO-01: tick:lock and ko: state live in the DO ----------
