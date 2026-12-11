@@ -369,12 +369,14 @@ const seedEspnSummary = () => {
   const t3b2 = await fixtureTruth(env3b2, { home: "Deportivo La Coruña", away: "Barcelona", league: "LaLiga", actor: "laliga" });
   ok("3b2 T6 negative: det-goal + bundle NOT live -> postponed (suppression stands)", !!t3b2 && t3b2.state === "postponed", JSON.stringify(t3b2));
 
-  // 3c. No-source hold: "La Coruña" matches NEITHER matcher (exact,
-  // prefix, or loose) -> absent + exactly ONE truth_miss row per slot.
+  // 3c. No-source hold: "Pontevedra" matches NEITHER matcher (exact,
+  // prefix, loose, or BL-04D teamSame — "La Coruña" now DOES match
+  // Deportivo La Coruña via the teamSame choke point, E7 PR-1)
+  // -> absent + exactly ONE truth_miss row per slot.
   resetCats(); subReset(0); await drainGuard(); resetFixtures();
   setFixture(DEP, { koMinAgo: 10, started: true, bundleStarted: true, goals: [YAMAL], hs: 0, as: 1, liveShort: "10'" });
   const env3c = fakeEnv();
-  const sc3c = { home: "La Coruña", away: "Barcelona", league: "LaLiga", actor: "laliga" };
+  const sc3c = { home: "Pontevedra", away: "Barcelona", league: "LaLiga", actor: "laliga" };
   const t3c1 = await fixtureTruth(env3c, sc3c);
   const t3c2 = await fixtureTruth(env3c, sc3c);
   ok("3c no-source shape -> absent (held, never guessed)", !!t3c1 && t3c1.state === "absent" && !!t3c2 && t3c2.state === "absent", JSON.stringify([t3c1, t3c2]));
@@ -436,10 +438,12 @@ const seedEspnSummary = () => {
   const v4a = await verifyFeedGoal(env4a, { home: "Depor", away: "Barcelona", league: "LaLiga", hs: 0, as: 1 }, "2", "Barcelona", "laliga", "Lamine Yamal");
   ok("4a verifyFeedGoal rescues the map-missing goal (confirmed, mid fm5868143)", !!v4a && v4a.v === "confirmed" && String(v4a.mid) === "5868143", JSON.stringify(v4a));
   // 4b. The no-source shape still holds (never a guessed confirmation).
+  // BL-04D E7: "La Coruña" now matches Deportivo La Coruña via teamSame,
+  // so the no-source shape is Pontevedra (no fixture in the bundle).
   resetCats(); subReset(0); await drainGuard(); resetFixtures();
   setFixture(DEP, { koMinAgo: 5, started: true, bundleStarted: true, goals: [YAMAL], hs: 0, as: 1, liveShort: "5'" });
   const env4b = fakeEnv();
-  const v4b = await verifyFeedGoal(env4b, { home: "La Coruña", away: "Barcelona", league: "LaLiga", hs: 0, as: 1 }, "2", "Barcelona", "laliga", "Lamine Yamal");
+  const v4b = await verifyFeedGoal(env4b, { home: "Pontevedra", away: "Barcelona", league: "LaLiga", hs: 0, as: 1 }, "2", "Barcelona", "laliga", "Lamine Yamal");
   ok("4b verifyFeedGoal with no matching fixture holds U1-no-match", !!v4b && v4b.v === "unknown" && v4b.why === "U1-no-match", JSON.stringify(v4b));
 }
 
