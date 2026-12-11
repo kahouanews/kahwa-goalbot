@@ -393,8 +393,9 @@ chk("I2b the log fires only when htMid/ftMid is null", SRC.includes("!htMid") &&
   await env.STATE.put("last:algeria.goalbot.dev", iso2(10));
   await env.STATE.put(koFmKey(ymd2(new Date()), 5989900), "1"); // MC Alger–JS Kabylie KO sealed (Q-071)
   const mark0 = posted2.length;
-  await runFeed(env, false);
-  chk("I3a confirmed FT (finished, fmId known): posts", posted2.length - mark0 === 1, JSON.stringify(posted2.slice(mark0).map((t) => t.slice(0, 60))));
+  await runFeed(env, false); // BL-04D E10 Q3: scorer_defer first tick
+  await runFeed(env, false); // next tick posts
+  chk("I3a confirmed FT (finished, fmId known): posts (after one scorer_defer tick)", posted2.length - mark0 === 1, JSON.stringify(posted2.slice(mark0).map((t) => t.slice(0, 60))));
   const g3 = await readGuardLog2();
   chk("I3b guard log has NO ft_text_key_only for the confirmed FT", !g3.some((x) => x.what === "ft_text_key_only"), JSON.stringify(g3.map((x) => x.what).slice(-6)));
 }
