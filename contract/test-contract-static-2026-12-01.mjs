@@ -99,16 +99,21 @@ ok("C-CLM-01 routing regex literal present (9 prefixes to pushClaim)", src.inclu
   ok("C-CLM-02 mc*/ko:shared: claim prefixes present", missing.length === 0, missing.join(","));
 }
 
-// ---- C-PUB-01: all 10 publish-leg outcome strings exist ----
+// ---- C-PUB-01 (AMENDED 10 Dec 2026, S14 item 4): 9 returned outcomes; "guard" never returned ----
+// The old presence-only assertion is replaced: presence proves nothing about
+// returns ("guard" is present as a guard-log word but is never an outcome).
+// The full return/via/why check lives in test-contract-pub-outcomes-2026-12-10.mjs;
+// this block keeps the cheap static pin that "guard" is never returned.
 {
-  const outcomes = ["ap_failed", "budget", "disabled", "dup", "dup_block", "guard", "guard_block", "make_cap", "plan_block", "quota_skip"];
-  const missing = outcomes.filter((s) => !src.includes(`"${s}"`));
-  ok("C-PUB-01 all 10 publish-leg outcome strings present", missing.length === 0, missing.join(","));
+  const returned = ["ap_failed", "budget", "disabled", "dup", "dup_block", "guard_block", "make_cap", "plan_block", "quota_skip"];
+  const notReturned = returned.filter((s) => !new RegExp(`return\\s+["']${s}["']`).test(src) && !src.includes(`via: "${s}"`) && !src.includes(`why: "${s}"`));
+  ok("C-PUB-01 all 9 outcomes are returned (return/via/why)", notReturned.length === 0, notReturned.join(","));
+  ok("C-PUB-01 guard is never a returned outcome", !/return\s+["']guard["']/.test(src) && !src.includes('via: "guard"') && !src.includes('why: "guard"'));
 }
 
 // ---- C-DO-01 (static): exactly the 26 op values ----
 // 2026-12-08 (Q-071 fix round): 26th op "kc_del_if" (token-checked conditional
-// delete, g06/g10-F03) — live worker.js:916 (d1FbUnlock) and :7680 (kcHandle).
+// delete, g06/g10-F03) — live worker.js:916 (d1FbUnlock) and :7811 (kcHandle dispatch).
 {
   const ops = new Set([...src.matchAll(/(?:^|[{,]\s*)op:\s*"([a-z_]+)"/gm)].map((m) => m[1]));
   const want = new Set(["kc_claim", "kc_claims", "kc_del", "kc_del_if", "kc_idxappend", "kc_incr", "kc_list", "kc_mget", "kc_mput", "kc_put", "kc_renew", "kc_stats", "sp_big", "sp_check", "sp_next", "sp_release", "sp_status", "clear", "published", "rejected", "release", "reserve", "rollback", "seed", "status", "wc"]);

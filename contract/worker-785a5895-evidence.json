@@ -1,0 +1,116 @@
+{
+  "repo": "kahouanews/kahwa-worker",
+  "sha": "785a589518ac8a8ec3839480f5e060153f5e8633",
+  "commit_date": "2026-11-29T21:24:51Z",
+  "commit_message": "fix(mancity-gate-v2): retry-with-facts for the result-claims gate (trio design) (#93)",
+  "worker_js": {
+    "bytes": 882171,
+    "sha256": "32bd9b34085f3c167793a7ec4d8d8e978d10201186971d5c8e6f10b430b76961",
+    "lines": 12558
+  },
+  "wrangler_toml": {
+    "has_d1_databases": false,
+    "has_durable_objects": false,
+    "kv_ids": [
+      "a9a763a617024e37816560b52c31e12a"
+    ]
+  },
+  "d1": {
+    "env_DB_refs": 0,
+    "d1_helper_calls": 0,
+    "create_table": 0,
+    "insert_into": 0,
+    "d1_no_binding_occurrences": 0,
+    "from_tables_note": "regex probe for FROM <table> returns one false positive, the English word THE in a prose comment (L2745); no real table reference"
+  },
+  "do": {
+    "op_literals": 0,
+    "kc_names": 0,
+    "sp_names": 0
+  },
+  "claims": {
+    "budgetRead": 6822,
+    "budgetClaim": 6829,
+    "budgetRefund": 6835,
+    "claimBreakingEvent": 9254,
+    "claimStoryEvent": 9724,
+    "claimOnce_defs": 0,
+    "claimHeld_defs": 0,
+    "op_claim_refund_strings_note": "appendix B's op: \"claim\" / op: \"refund\" log-detail strings (d33a1874 L7453/L7459) are NOT present at 785a5895; added between 29 Nov and 1 Dec"
+  },
+  "key_prefixes_one_level": [
+    "bodypart:",
+    "burst:",
+    "data:",
+    "dup:",
+    "fixture:",
+    "form:",
+    "goalless:",
+    "goals:",
+    "ht:",
+    "manager:",
+    "minute:",
+    "month:",
+    "score:",
+    "shootout:",
+    "typo:",
+    "unfinished:",
+    "unparsed:",
+    "verb:",
+    "winner:",
+    "word:"
+  ],
+  "key_prefixes_two_level": [
+    "name:spelling:"
+  ],
+  "probe_markers": {
+    "HERMOSO_PROBE_MARKER": "kahwa:hermoso_probe_done",
+    "SHAPELESS_PROBE_MARKER": "kahwa:shapeless_probe_done",
+    "lines": [
+      7043,
+      7044
+    ]
+  },
+  "kv_templates_sample": [
+    "slot:${page}:${date}:${slot}",
+    "kahwa:seen:${date}",
+    "kahwa:matches:${page}",
+    "kahwa:count:${page}:${date}",
+    "burst:${page}:${date}:${n}",
+    "kahwa:desk-count:${page}:${date}",
+    "brk:count:sports:${date}:b${block}",
+    "brk:flex:sports:${date}",
+    "brk:major:sports:${date}",
+    "brk:sports:${date}:${hash}",
+    "brk:events:sports:${date}",
+    "story:events:${page}:${date}"
+  ],
+  "evKey": {
+    "definitions": 0,
+    "mentions": 0
+  },
+  "outcomes_zero_each": [
+    "ap_failed",
+    "budget",
+    "disabled",
+    "dup",
+    "dup_block",
+    "guard",
+    "guard_block",
+    "make_cap",
+    "plan_block",
+    "quota_skip"
+  ],
+  "stores_disjoint": {
+    "goalbot_state_kv": "1862b6ee99234e2b961bf6090677069c",
+    "worker_kahwa_state_kv": "a9a763a617024e37816560b52c31e12a",
+    "goalbot_d1": "ea31a991-fb9f-4f88-bb3f-829b8488d0fe",
+    "goalbot_do": "QuotaDO"
+  },
+  "appendix_b": {
+    "repo": "kahouanews/kahwa-worker",
+    "commit": "c53819f2",
+    "extracted_from": "d33a1874",
+    "agreement": "same findings in substance; line numbers shifted (275 commits between 785a5895 and d33a1874); probe-marker constants present at both SHAs"
+  }
+}
