@@ -116,7 +116,7 @@ const flushed = [];
 const fakeEnv = { CARD_TEMPLATE: "emerald", STATE: { get: async () => "[]", putBatched: async (k, v) => { flushed.push([k, v]); } } };
 await guardFlush(fakeEnv); flushed.length = 0; // clear any buffer from earlier checks
 const penOut = await cardImageFor(fakeEnv, "pen", noStats, "test", true, null, "caption");
-check("(c) pen kind (no emerald template): text-only '' returned", penOut === "", JSON.stringify(penOut));
+check("(c) pen kind (BL-04E Q6 pen slot): dry returns kahwa_emerald_pen URL", typeof penOut === "string" && penOut.includes("kahwa_emerald_pen"), JSON.stringify(penOut));
 const noScorer = { home: "سانتوس", away: "غريميو", hs: "0", as: "1", lg: "الدوري البرازيلي", sub: "الدوري البرازيلي" };
 const goalFail = await cardImageFor(fakeEnv, "goal", noScorer, "test", true, null, "caption");
 check("(c) goal without scorer/minute: text-only '' returned, no legacy URL", goalFail === "", JSON.stringify(goalFail));
