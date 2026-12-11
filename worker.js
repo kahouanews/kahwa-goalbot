@@ -120,6 +120,74 @@ function teamKey(s) { // -> {k, women, youth}
   const core = w.filter((x) => !NM_DROP.has(x));
   return { k: (core.length ? core : w).join(" "), women, youth };
 }
+// BL-04D E7 PR-1 (2026-12-11): teamSame — THE team-identity choke point.
+// Root: identity matching was exact-key or whole-word PREFIX only, so a club
+// whose distinguishing name is the SUFFIX was invisible to every verifier:
+// feed "Alaves" (k "alaves") never matched FotMob/ESPN "Deportivo Alavés"
+// (k "deportivo alaves") — fmFindMatch/liveTruthFor found no fixture, the HT
+// header pair never oriented, the HT held (verify_hold_ht) until the 30-min
+// stale_drop killed it and the held item froze the feed HWM. Same class:
+// Betis/Real Betis, Verona/Hellas Verona, Alkmaar/AZ Alkmaar,
+// Osasuna/CA Osasuna, Espanyol/RCD Espanyol, Dortmund/Borussia Dortmund.
+// teamSame(a, b, loose): a/b are raw names OR teamKey keys (keys are
+// idempotent through the fast path). Normalisation is teamKey's (diacritics,
+// case, NM_DROP legal forms, St/Saint); women/youth flags must agree.
+// Strict rules, in order: identical non-empty strings; equal keys; else the
+// shorter key's tokens must appear CONTIGUOUSLY in the longer key and either
+// (i) the shorter is a prefix with <=2 extra tokens (Brighton/Brighton Hove
+// Albion, Zenit/Zenit Saint Petersburg), or (ii) every extra token is a
+// generic head/legal/suffix token (Alaves/Deportivo Alavés, Betis/Real
+// Betis), or (iii) the shorter is a distinctive multi-token name with <=2
+// extra tokens (Saint Germain/Paris Saint Germain). Guards: a shorter name
+// made only of generic heads never subset-matches (Deportivo is La Coruña,
+// never Alavés; Real/Sporting/Union/Borussia/Inter likewise), ambiguous
+// bare-city/national short forms never subset-match (Paris/Madrid/Berlin/
+// Manchester/Korea/Congo...), and reserve/directional qualifiers in the
+// extra tokens veto (Real Madrid Castilla, Barcelona B, Jong Ajax,
+// Northern Ireland, DR Congo, Remo Stars, Newcastle Jets, Al Hilal
+// Omdurman). Exact-key equality is unaffected by every guard.
+// loose=true adds the legacy space-stripped prefix rule (Depor/Deportivo
+// La Coruña, Newcastle/Newcastle United, Sporting/Sporting Gijón) and is
+// used ONLY where the call site already guards ambiguity (unique candidate
+// across both teams/days, or both-sides-match = skip). Stored keys
+// (teamKey/teamCanon output, dedupe/claim/cache keys, dictionary lookups)
+// are deliberately NOT changed in PR-1 — only comparisons route here.
+const TEAM_GENERIC = new Set(["deportivo", "real", "athletic", "atletico", "athletico", "sporting", "sport", "union", "borussia", "eintracht", "olympique", "stade", "racing", "inter", "dynamo", "dinamo", "lokomotiv", "spartak", "cska", "nacional", "independiente", "libertad", "general", "sportivo", "universidad", "liga", "sol", "vitoria", "santa", "san", "santo", "sao", "young", "red", "west", "east", "north", "south", "new", "al", "el", "la", "le", "da", "do", "das", "dos", "de", "del", "di", "y", "e", "i", "of", "the", "van", "von", "der", "den", "ca", "rc", "rcd", "sd", "sl", "rb", "ss", "us", "js", "es", "mc", "cs", "nc", "mb", "aso", "usm", "aj", "sm", "ea", "ogc", "losc", "mhsc", "acf", "jk", "uanl", "unam", "ittihad", "ham", "city", "united", "town", "rovers", "wanderers", "county", "albion", "hotspur", "argyle", "orient", "vale", "stanley", "alexandra", "wednesday", "juniors", "plate", "central", "sounders", "timbers", "galaxy", "crew", "fire", "rapids", "earthquakes", "whitecaps", "revolution", "hove", "forest", "villa", "palace", "az", "hellas", "rayo", "celta", "bayer", "werder", "holstein", "mamelodi", "orlando", "kaizer", "alianza", "istanbul", "casablanca", "tunis", "rabat", "cairo", "estudiantes", "olimpia", "cerro", "universitario", "aston", "crystal", "plymouth", "leyton", "port", "accrington", "crewe", "sheffield", "seattle", "portland", "columbus", "chicago", "colorado", "vancouver", "england", "jose"]);
+const TEAM_HEAD = new Set(["deportivo", "real", "athletic", "atletico", "athletico", "sporting", "sport", "union", "borussia", "eintracht", "olympique", "stade", "racing", "inter", "dynamo", "dinamo", "lokomotiv", "spartak", "cska", "nacional", "independiente", "libertad", "general", "sportivo", "universidad", "liga", "sol", "vitoria", "santa", "san", "santo", "sao", "young", "red", "west", "east", "north", "south", "new", "al", "el", "la", "le", "da", "do", "das", "dos", "de", "del", "di", "y", "e", "i", "of", "the", "van", "von", "der", "den", "ca", "rc", "rcd", "sd", "sl", "rb", "ss", "us", "js", "es", "mc", "cs", "nc", "mb", "aso", "usm", "aj", "sm", "ea", "ogc", "losc", "mhsc", "acf", "jk", "uanl", "unam", "ittihad", "ham", "estudiantes", "olimpia", "cerro", "universitario", "alianza", "hove", "forest", "city", "united", "town", "rovers", "wanderers", "county", "albion", "juniors", "plate", "central"]); // heads that head many clubs: a shorter name made only of these never subset-matches (AZ/Villa/Palace/Hellas are distinctive short forms, extra-ok above but not heads)
+const TEAM_AMBIG = new Set(["manchester", "sheffield", "bristol", "dundee", "paris", "madrid", "berlin", "milan", "alger", "algiers", "cordoba", "york", "korea", "ireland", "sudan", "congo", "guinea", "macedonia", "istanbul", "casablanca", "cairo", "tunis", "santiago", "africa", "america", "england", "zealand", "caledonia", "bucharest", "sofia", "moscow", "cali", "quito", "chile", "mexico", "la plata", "new york", "santa fe"]);
+const TEAM_VETO = new Set(["ii", "iii", "b", "c", "jong", "castilla", "atletic", "reserve", "reserves", "academy", "primavera", "next", "youth", "dr", "equatorial", "northern", "southern", "eastern", "western", "colon", "stars", "jets", "omdurman", "tripoli", "alexandria", "rc", "rio", "cuarto", "merida", "caseros", "montevideo", "unidos", "buceo"]);
+function teamSame(a, b, loose = false) {
+  const sa = String(a ?? ""), sb = String(b ?? "");
+  if (!sa.trim() || !sb.trim()) return false;
+  if (sa === sb) return true;
+  const norm = (x) => {
+    if (/^[a-z0-9]+( [a-z0-9]+)*$/.test(x)) { const t = x.split(" "); if (!/^\d$/.test(t[0]) && t.every((w) => !NM_DROP.has(w) && !NM_W.has(w) && w !== "st" && w !== "ste" && !/^u(1[5-9]|2[0-3])$/.test(w))) return { k: x, women: false, youth: "" }; }
+    return teamKey(x);
+  };
+  const ta = norm(sa), tb = norm(sb);
+  if (!ta.k || !tb.k || ta.women !== tb.women || ta.youth !== tb.youth) return false;
+  if (ta.k === tb.k) return true;
+  const A = ta.k.split(" "), B = tb.k.split(" ");
+  const [S, L] = A.length <= B.length ? [A, B] : [B, A];
+  const sKey = S.join(" ");
+  let strict = false;
+  if (!TEAM_AMBIG.has(sKey) && S.some((w) => !TEAM_HEAD.has(w) && !/^\d+$/.test(w) && w.length >= 2)) {
+    for (let i = 0; i + S.length <= L.length && !strict; i++) {
+      if (!S.every((w, j) => w === L[i + j])) continue;
+      const extra = [...L.slice(0, i), ...L.slice(i + S.length)];
+      if (extra.some((w) => TEAM_VETO.has(w))) continue;
+      if (i === 0 && extra.length <= 2) strict = true; // prefix club, short suffix
+      else if (extra.every((w) => TEAM_GENERIC.has(w))) strict = true; // generic head/legal/suffix tokens only
+      else if (S.length >= 2 && extra.length <= 2) strict = true; // distinctive multi-token name
+    }
+  }
+  if (strict) return true;
+  if (!loose) return false;
+  const xa = ta.k.replace(/ /g, ""), xb = tb.k.replace(/ /g, "");
+  return xa.startsWith(xb) || xb.startsWith(xa); // legacy loose prefix (unique/ambiguity-guarded call sites only)
+}
+const teamKeyIn = (k, K) => !!k && (K.has(k) || [...K].some((x) => teamSame(x, k))); // gate-list membership via the choke point (Betis is in BIG as "Real Betis")
+const teamPairIn = (set, home, away) => { if (!set) return false; for (const p of set) { const i = String(p).indexOf("|"); if (i < 0) continue; const h = String(p).slice(0, i), a = String(p).slice(i + 1); if ((teamSame(h, home) && teamSame(a, away)) || (teamSame(h, away) && teamSame(a, home))) return true; } return false; }; // "homeKey|awayKey" pair sets (fmStarted/t2EspnDone) via the choke point, either orientation
 const playerKey = (s) => nmBase(s).replace(/\((?:footballer|soccer)\)/g, " ").replace(/[^a-z0-9]+/g, " ").trim().split(" ").filter(Boolean).map((x) => (x === "jr" ? "junior" : x)).join(" ");
 // 2026-11-30 (B3-Q3): audit-approved name spellings (trio 3/3, with G-B3-2/G-B3-3).
 // Abdelli is fixed in place in PLAYERS_AR above. This block MUST stay before the
@@ -134,7 +202,7 @@ for (const a of ["paris saint germain", "paris sg", "paris s g", "psg", "p s g",
 const BIG_N = new Set([...BIG].map((x) => teamKey(x).k));
 const isWomenTeam = (s) => teamKey(s).women;
 let BIG_AR = null;
-const bigTeam = (s) => { if (!s) return false; if (BIG.has(s)) return true; const t = teamKey(s); if (t.women || t.youth) return false; if (BIG_N.has(t.k)) return true;
+const bigTeam = (s) => { if (!s) return false; if (BIG.has(s)) return true; const t = teamKey(s); if (t.women || t.youth) return false; if (teamKeyIn(t.k, BIG_N)) return true;
   BIG_AR = BIG_AR || new Set([...BIG].map((x) => TEAMS[x]).filter(Boolean)); const a = teamLookup(s); return !!a && BIG_AR.has(a); };
 let TEAMS_N_SIZE = 0;
 function teamLookup(s) {
@@ -1282,7 +1350,7 @@ function scorersBlock(texts, sc, posted) {
   const byGoal = new Map(); // latest post per GOAL IDENTITY (minute + credited team + scorer) — 2026-11-24 (sports audit, JSK–MCA FT): keying by scoreline dropped a goal whenever the source feed itself carried a WRONG scoreline on the goal post — the Mahious 85' post already read 1–1 (true score then 1–0), so it collided with the Benkhemassa 87' post in the byScore map and only the later one survived, leaving the FT with no scorers from the feed. A goal's identity is its minute + team + scorer; a corrected re-post of the same goal (same identity) still collapses to the latest. A VAR-cancelled goal still fails the count check below and falls back to FotMob/ESPN.
   for (const t of texts.slice().reverse()) { // oldest -> newest
     const line = t.split("\n")[0], g = goalInfo(line); if (!g) continue;
-    const s2 = parseScore(line.replace(/\s\((?!agg)[^)]*\)/g, "")); if (!s2 || teamKey(s2.home).k !== teamKey(sc.home).k || teamKey(s2.away).k !== teamKey(sc.away).k) continue; // 2026-11-15: teamKey compare — "Bosnia-Herzegovina" vs "Bosnia and Herzegovina" are the same team
+    const s2 = parseScore(line.replace(/\s\((?!agg)[^)]*\)/g, "")); if (!s2 || !teamSame(s2.home, sc.home) || !teamSame(s2.away, sc.away)) continue; // 2026-11-15: teamKey compare — "Bosnia-Herzegovina" vs "Bosnia and Herzegovina" are the same team
     byGoal.set(`${g.min}|${teamKey(g.team).k}|${playerKey(g.p || "")}`, g);
   }
   const goals = [...byGoal.values()].filter((g) => g).sort((a, b) => goalMin(a.min) - goalMin(b.min)); // 2026-11-27 (F-wave P2-O): eval("+") / eval("90+") threw SyntaxError inside the comparator and took the FT post with it — goalMin() is what every other site uses
@@ -1290,7 +1358,7 @@ function scorersBlock(texts, sc, posted) {
   applyPostedMinutes(goals, posted); // 2026-11-23 (item 1): posted minutes beat feed minutes
   const per = {};
   const lines = [sc.home, sc.away].map((team) => {
-    const gs = goals.filter((g) => teamKey(g.team).k === teamKey(team).k); // 2026-11-15: teamKey compare, same reason
+    const gs = goals.filter((g) => teamSame(g.team, team)); // 2026-11-15: teamKey compare, same reason — BL-04D E7: teamSame choke point
     if (!gs.length) return null;
     const by = new Map();
     for (const g of gs) { const k = g.p; if (!by.has(k)) by.set(k, []); by.get(k).push(`${g.min}'${g.pen ? " (ركلة جزاء)" : g.og ? " (ضد مرماه)" : ""}`); }
@@ -1355,7 +1423,7 @@ async function fmFindByTeams(env, home, away, dateYmd, wantKey = "") { // -> { m
         if (wrongLg && otherLg.size >= 2) continue; // two examples are enough to diagnose; stop paying for the scan
         for (const m of (lg.matches || [])) {
           const mh = teamKey(m.home?.name || "").k, ma = teamKey(m.away?.name || "").k;
-          if (!((mh === hk && ma === ak) || (mh === ak && ma === hk))) continue;
+          if (!((teamSame(mh, hk) && teamSame(ma, ak)) || (teamSame(mh, ak) && teamSame(ma, hk)))) continue;
           if (wrongLg) { otherLg.add(lk || (lg.name || "?")); continue; }
           const id = String(m.id || ""); if (id && !cands.has(id)) cands.set(id, { ko: Date.parse(m.status?.utcTime || "") || 0 });
         }
@@ -1397,7 +1465,7 @@ function fmUnavailableHit(un, ro) { // pure (2026-11-27, Luna N-P2-2): does any 
   const toks = (k) => k.split(" ").filter(Boolean);
   const compat = (a, b) => { const ta = toks(a), tb = toks(b); return ta.length > 0 && tb.length > 0 && (ta.every((t) => tb.includes(t)) || tb.every((t) => ta.includes(t))); };
   for (const r of ro) {
-    const ent = un.byTeam.get(teamKey(r.team || "").k); if (!ent) continue;
+    const ent = un.byTeam.get(teamKey(r.team || "").k) || [...un.byTeam].find(([tk]) => teamSame(tk, r.team || ""))?.[1]; if (!ent) continue; // BL-04D E7: suffix-club roster team finds its FotMob unavailable list
     for (const p of (r.xi || [])) {
       const k = playerKey(p.n || ""); if (!k) continue;
       if (ent.full.has(k)) return true;
@@ -1509,15 +1577,15 @@ function sameXi(a, b) { // pure (BL-07, supersedes N-P1-8 Part F names-only): tr
   try {
     const ma = xiEntries(a), mb = xiEntries(b);
     if (!ma.size || ma.size !== mb.size) return false;
-    for (const [tk, A] of ma) { const B = mb.get(tk); if (!B || B.length !== A.length) return false; if (xiPair(A, B).matched !== A.length) return false; }
+    for (const [tk, A] of ma) { const B = mb.get(tk) || [...mb].find(([k2]) => teamSame(k2, tk))?.[1]; if (!B || B.length !== A.length) return false; if (xiPair(A, B).matched !== A.length) return false; } // BL-04D E7: Alaves XI == Deportivo Alavés XI
     return true;
   } catch { return true; } // a comparison failure must never fabricate a divergence entry
 }
 function xiDelta(a, b) { // pure (BL-07): short per-team summary for the guard log; only called when sameXi is false. Counts UNPAIRED players under the same tiered match, so the log no longer cries wolf on spelling variants.
   try {
     const ma = xiEntries(a), mb = xiEntries(b), parts = [];
-    for (const [tk, A] of ma) { const B = mb.get(tk); if (!B) { parts.push(`${tk}:unmatched`); continue; } const total = Math.max(A.length, B.length), miss = total - xiPair(A, B).matched; if (miss) parts.push(`${tk}:${miss}/${total} differ`); }
-    for (const tk of mb.keys()) if (!ma.has(tk)) parts.push(`${tk}:fm-only`);
+    for (const [tk, A] of ma) { const B = mb.get(tk) || [...mb].find(([k2]) => teamSame(k2, tk))?.[1]; if (!B) { parts.push(`${tk}:unmatched`); continue; } const total = Math.max(A.length, B.length), miss = total - xiPair(A, B).matched; if (miss) parts.push(`${tk}:${miss}/${total} differ`); }
+    for (const tk of mb.keys()) if (!ma.has(tk) && ![...ma.keys()].some((k2) => teamSame(k2, tk))) parts.push(`${tk}:fm-only`);
     return parts.join(", ") || "team keys differ";
   } catch { return "delta failed"; }
 }
@@ -1533,12 +1601,12 @@ function fmScorersFrom(det, sc, posted) { // same shape as espnScorersFallback {
   const homeK = teamKey(sc.home).k, awayK = teamKey(sc.away).k;
   let detHomeIsScHome = null;
   if (!h0 && !h1) detHomeIsScHome = true;
-  else if (h0 === homeK && h1 === awayK) detHomeIsScHome = true;
-  else if (h0 === awayK && h1 === homeK) detHomeIsScHome = false;
-  else if (h0 === homeK && !h1) detHomeIsScHome = true;
-  else if (h0 === awayK && !h1) detHomeIsScHome = false;
-  else if (!h0 && h1 === homeK) detHomeIsScHome = false; // 2026-12-01 (g16 F02): only the SECOND team is named and it is sc.home — det home is sc.away, so the orientation IS determinable from h1 alone (was: every branch missed, block omitted).
-  else if (!h0 && h1 === awayK) detHomeIsScHome = true; // 2026-12-01 (g16 F02): only the SECOND team is named and it is sc.away — det home is sc.home.
+  else if (teamSame(h0, homeK) && teamSame(h1, awayK)) detHomeIsScHome = true;
+  else if (teamSame(h0, awayK) && teamSame(h1, homeK)) detHomeIsScHome = false;
+  else if (teamSame(h0, homeK) && !h1) detHomeIsScHome = true;
+  else if (teamSame(h0, awayK) && !h1) detHomeIsScHome = false;
+  else if (!h0 && teamSame(h1, homeK)) detHomeIsScHome = false; // 2026-12-01 (g16 F02): only the SECOND team is named and it is sc.home — det home is sc.away, so the orientation IS determinable from h1 alone (was: every branch missed, block omitted).
+  else if (!h0 && teamSame(h1, awayK)) detHomeIsScHome = true; // 2026-12-01 (g16 F02): only the SECOND team is named and it is sc.away — det home is sc.home.
   if (detHomeIsScHome === null) return null; // header teams contradict the feed pair — the match is not this fixture, or the orientation is unknowable
   const goals = evs.map((x) => {
     const min = fmMinStr(x); // "90 + 4" -> "90+4"
@@ -1550,7 +1618,7 @@ function fmScorersFrom(det, sc, posted) { // same shape as espnScorersFallback {
   applyPostedMinutes(goals, posted); // 2026-11-23 (item 1): posted minutes beat feed minutes
   const per = {};
   const lines = [sc.home, sc.away].map((team) => {
-    const gs = goals.filter((g) => teamKey(g.team).k === teamKey(team).k);
+    const gs = goals.filter((g) => teamSame(g.team, team));
     if (!gs.length) return null;
     const by = new Map();
     for (const g of gs) { if (!by.has(g.p)) by.set(g.p, []); by.get(g.p).push(`${g.min}'${g.pen ? " (ركلة جزاء)" : g.og ? " (ضد مرماه)" : ""}`); }
@@ -1599,7 +1667,7 @@ function fmStatsFrom(det, kind, sc) { // same shape as espnStatsFor {home, away}
   // which can disagree with sc (swapped fixture) — orient to sc when the
   // header teams are matchable, else keep the header order (today's behaviour).
   if (sc) { const h0 = teamKey(det?.header?.teams?.[0]?.name || "").k, a1 = teamKey(det?.header?.teams?.[1]?.name || "").k;
-    if (h0 === teamKey(sc.away).k && a1 === teamKey(sc.home).k) { const t = res.home; res.home = res.away; res.away = t; } }
+    if (teamSame(h0, sc.away) && teamSame(a1, sc.home)) { const t = res.home; res.home = res.away; res.away = t; } }
   // 2026-11-29 (audit Pass C E11): verification metadata as NON-ENUMERABLE
   // props — direct access only (st._all etc.); spread/Object.keys/JSON see
   // exactly {home, away, _period} as before, so the (g) call-site-strip check
@@ -1627,7 +1695,7 @@ async function fotmobScorersByTeams(env, sc) { // FotMob scorers for ANY match (
       // The league key may be wrong (bare "Ligue 1" maps to fra.1, but the fixture is ALG; a cup fmLgKey does not know) — a mapping gap must never lose scorers, so fall back to the legacy team-only scan below. Ambiguous stays fail-closed: two same-teams fixtures in the mapped league never guess.
       for (const d of [today, ymdShift(today, -1)]) { // today, then yesterday (a late kickoff can sit on the previous UTC date)
         const j = await fmBundleCached(env, d); if (!j) continue;
-        for (const lg of (j.leagues || [])) { for (const m of (lg.matches || [])) { const mh = teamKey(m.home?.name || "").k, ma = teamKey(m.away?.name || "").k; if ((mh === hk && ma === ak) || (mh === ak && ma === hk)) { mid = m.id; break; } } if (mid) break; } // either orientation — same pattern as fotmobReferee
+        for (const lg of (j.leagues || [])) { for (const m of (lg.matches || [])) { const mh = teamKey(m.home?.name || "").k, ma = teamKey(m.away?.name || "").k; if ((teamSame(mh, hk) && teamSame(ma, ak)) || (teamSame(mh, ak) && teamSame(ma, hk))) { mid = m.id; break; } } if (mid) break; } // either orientation — same pattern as fotmobReferee
         if (mid) break;
       }
     }
@@ -1728,7 +1796,7 @@ async function fmFindMatch(env, sc, wantKey = "") { // FotMob match id for a par
     const hk = teamKey(sc.home).k, ak = teamKey(sc.away).k;
     if (!hk || !ak) return null;
     const today = ymd(new Date());
-    const pref = (a, b) => a && b && (a === b || a.startsWith(b + " ") || b.startsWith(a + " ")); // 2026-11-22: short-name fallback — the actor writes "Newcastle", FotMob writes "Newcastle United" (NM_DROP cannot drop "united": Manchester City vs Manchester United would collide). A whole-word prefix on BOTH teams, returned only when the candidate is UNIQUE, so a Manchester-style ambiguity still returns null instead of a wrong match.
+    const pref = (a, b) => teamSame(a, b) || (!!a && !!b && (a.startsWith(b + " ") || b.startsWith(a + " "))); // BL-04D E7: strict teamSame (suffix clubs) OR legacy whole-word prefix — Depor abbreviation still does NOT match here (pinned gap, liveTruthFor loose rescue owns it) — 2026-11-22: short-name fallback — the actor writes "Newcastle", FotMob writes "Newcastle United" (NM_DROP cannot drop "united": Manchester City vs Manchester United would collide). A whole-word prefix on BOTH teams, returned only when the candidate is UNIQUE, so a Manchester-style ambiguity still returns null instead of a wrong match.
     const cands = [];
     for (const d of [today, ymdShift(today, -1)]) { // today, then yesterday (a late kickoff can sit on the previous UTC date)
       const j = await fmBundleCached(env, d); if (!j) continue;
@@ -1736,7 +1804,7 @@ async function fmFindMatch(env, sc, wantKey = "") { // FotMob match id for a par
         if (wantKey && fmLgKey(lg.name || "", lg.ccode) !== wantKey) continue; // league filter: wrong-league twins (league + cup same weekend, Arsenal W) never verify a goal/FT
         for (const m of (lg.matches || [])) {
           const mh = teamKey(m.home?.name || "").k, ma = teamKey(m.away?.name || "").k;
-          if ((mh === hk && ma === ak) || (mh === ak && ma === hk)) return m.id;
+          if ((teamSame(mh, hk) && teamSame(ma, ak)) || (teamSame(mh, ak) && teamSame(ma, hk))) return m.id;
         }
       }
       for (const lg of (j.leagues || [])) { // second pass, same league filter: short-name prefix matches, collected and returned only when unique
@@ -1858,15 +1926,15 @@ function verifyGoalDecide(det, sc, min, team, scorer) { // PURE decision on fetc
   if (detHomeIsScHome === null) return { v: "unknown", why: "U6-orientation-unknown" };
   const sideK = (g) => { const fmHome = !!g.isHome; return (detHomeIsScHome ? fmHome : !fmHome) ? homeK : awayK; }; // isHome is the CREDITED side for every goal incl. OGs
   const pre = (g) => { const h = +(g.homeScore ?? 0), a = +(g.awayScore ?? 0); return detHomeIsScHome ? [h, a] : [a, h]; }; // pre-goal scores, in sc orientation
-  const hasMatch = goals.some((g) => Math.abs(fmMin(g) - min) <= 1 && sideK(g) === teamKk); // C1 condition (a goal at min ±1 for the claimed team, any scorer name)
+  const hasMatch = goals.some((g) => Math.abs(fmMin(g) - min) <= 1 && teamSame(sideK(g), teamKk)); // C1 condition (a goal at min ±1 for the claimed team, any scorer name)
   // P2: finished match whose final score cannot contain the claimed goal
   if (finished) {
     const ht = det?.header?.teams || [];
     let fh = null, fa = null;
     if (ht.length === 2) {
       const h0 = teamKey(ht[0]?.name || "").k, a0 = teamKey(ht[1]?.name || "").k;
-      if (h0 === homeK && a0 === awayK) { if (ht[0].score != null && ht[1].score != null) { fh = +ht[0].score; fa = +ht[1].score; } } // 2026-12-01 g18-F03: a missing header score is "unknown", not 0 — leave fh/fa null so the goal-count fallback below runs
-      else if (h0 === awayK && a0 === homeK) { if (ht[0].score != null && ht[1].score != null) { fh = +ht[1].score; fa = +ht[0].score; } }
+      if (teamSame(h0, homeK) && teamSame(a0, awayK)) { if (ht[0].score != null && ht[1].score != null) { fh = +ht[0].score; fa = +ht[1].score; } } // 2026-12-01 g18-F03: a missing header score is "unknown", not 0 — leave fh/fa null so the goal-count fallback below runs
+      else if (teamSame(h0, awayK) && teamSame(a0, homeK)) { if (ht[0].score != null && ht[1].score != null) { fh = +ht[1].score; fa = +ht[0].score; } }
     }
     if (fh === null) { fh = goals.filter((g) => sideK(g) === homeK).length; fa = goals.filter((g) => sideK(g) === awayK).length; }
     if (fh < hs || fa < as) return { v: "contradicted", why: "P2-finished" };
@@ -1885,8 +1953,8 @@ function verifyGoalDecide(det, sc, min, team, scorer) { // PURE decision on fetc
     // defaulted 0s would misfire on the claim's own event and drop a real
     // stoppage goal.
     const aliasPost = (g) => { const p = pre(g); return [p[0] + (sideK(g) === homeK ? 1 : 0), p[1] + (sideK(g) === awayK ? 1 : 0)]; }; // FotMob-derived post-goal score for the alias event
-    const aliasShaped = goals.filter((g) => (+g.time || 0) === min && (+g.overloadTime || 0) > 0 && sideK(g) === teamKk);
-    const alias = goals.find((g) => (+g.time || 0) === min && (+g.overloadTime || 0) > 0 && sideK(g) === teamKk && g.homeScore != null && g.awayScore != null && (() => { const ps = aliasPost(g); return ps[0] === hs && ps[1] === as; })());
+    const aliasShaped = goals.filter((g) => (+g.time || 0) === min && (+g.overloadTime || 0) > 0 && teamSame(sideK(g), teamKk));
+    const alias = goals.find((g) => (+g.time || 0) === min && (+g.overloadTime || 0) > 0 && teamSame(sideK(g), teamKk) && g.homeScore != null && g.awayScore != null && (() => { const ps = aliasPost(g); return ps[0] === hs && ps[1] === as; })());
     // 2026-11-27 (audit E2, Olympiacos–Milan Pirola/Maignan): the matched FotMob goal's scorer rides along (mscorer + og) so run__0 can correct the caption name — the EVENT was verified, never the name, and the feed's wrong scorer was posted. Correction only, never a drop. 2026-11-27 (sports audit E1, Kabongo brace): + the FotMob-verified post-goal scoreline "H-A" (alias verified ph===hs && pa===as), for the score-aware scorer keys in claimMinKeys.
     if (alias) {
       if (scorer && !fmPlayerMatch(alias.player?.name || "", scorer)) { aliasScorerMismatch = alias; }
@@ -1925,16 +1993,16 @@ function verifyGoalDecide(det, sc, min, team, scorer) { // PURE decision on fetc
       let hh = null, ha = null;
       if (ht2.length === 2) {
         const h0 = teamKey(ht2[0]?.name || "").k, a0 = teamKey(ht2[1]?.name || "").k;
-        if (h0 === homeK && a0 === awayK) { hh = +ht2[0].score || 0; ha = +ht2[1].score || 0; }
-        else if (h0 === awayK && a0 === homeK) { hh = +ht2[1].score || 0; ha = +ht2[0].score || 0; }
+        if (teamSame(h0, homeK) && teamSame(a0, awayK)) { hh = +ht2[0].score || 0; ha = +ht2[1].score || 0; }
+        else if (teamSame(h0, awayK) && teamSame(a0, homeK)) { hh = +ht2[1].score || 0; ha = +ht2[0].score || 0; }
       }
       if (hh !== null && hh === hs && ha === as) {
         // 2026-12-03 (wave6 G1-F2): header-only confirm used to publish a wrong scorer AND a wrong minute untouched — every other confirm path enforces the scorer and returns the verified minute + scorer so run__0 can rewrite the caption. When FotMob lists first-half goals for the claimed team, the matched event must name the claimed scorer (when one is claimed) and its verified minute + scorer ride along, like C1. When FotMob lists NO first-half goal for the team at all the events are still lagging, so the header-only confirm stands (the Sucic 45+3' case this rule was built for).
-        const fhGoals = goals.filter((g) => (+g.time || 0) <= 45 && sideK(g) === teamKk);
+        const fhGoals = goals.filter((g) => (+g.time || 0) <= 45 && teamSame(sideK(g), teamKk));
         if (fhGoals.length) {
           const hasScores = (g) => g.homeScore != null && g.awayScore != null;
           const postCount = (g) => { const p = pre(g); return sideK(g) === homeK ? p[0] + 1 : p[1] + 1; };
-          const claimedCount = teamKk === homeK ? hs : as;
+          const claimedCount = teamSame(teamKk, homeK) ? hs : as;
           const arithOk = (g) => hasScores(g) && postCount(g) === claimedCount;
           const nameOk = (g) => !scorer || fmPlayerMatch(g.player?.name || "", scorer);
           const hit = fhGoals.find((g) => arithOk(g) && nameOk(g)) || fhGoals.find((g) => arithOk(g)) || (scorer ? fhGoals.find((g) => hasScores(g) && nameOk(g)) : undefined);
@@ -1983,10 +2051,10 @@ function verifyGoalDecide(det, sc, min, team, scorer) { // PURE decision on fetc
     }
     // 2026-11-26 (sports audit, Kaiky OG 83' vs 82'): C1 confirmed but returned no minute, so the actor's 83' stood though FotMob had the goal at 82' — only the stoppage alias returned mmin. Return FotMob's minute when it differs, so the caption + card render the verified minute. When several FotMob goals are within ±1, prefer the one whose scoring-team post-goal count matches the claimed count (and, when a scorer was passed, the one naming the claimed scorer); no count match -> hold (U6), never the first event blind.
     // 2026-11-27 (audit E2): also return the matched goal's scorer (mscorer + og) — run__0 rewrites the caption name from it. A name mismatch never changes the verdict (transliteration variants): this is a correction, never a drop.
-    const cands = goals.filter((g) => Math.abs(fmMin(g) - min) <= 1 && sideK(g) === teamKk);
+    const cands = goals.filter((g) => Math.abs(fmMin(g) - min) <= 1 && teamSame(sideK(g), teamKk));
     const hasScores = (g) => g.homeScore != null && g.awayScore != null;
     const postCount = (g) => { const p = pre(g); return sideK(g) === homeK ? p[0] + 1 : p[1] + 1; }; // post-goal count for the scoring (credited) team
-    const claimedCount = teamKk === homeK ? hs : as;
+    const claimedCount = teamSame(teamKk, homeK) ? hs : as;
     const arithOk = (g) => hasScores(g) && postCount(g) === claimedCount;
     const nameOk = (g) => !scorer || fmPlayerMatch(g.player?.name || "", scorer);
     const hit = cands.find((g) => arithOk(g) && nameOk(g)) || cands.find((g) => arithOk(g)) || (scorer ? cands.find((g) => hasScores(g) && nameOk(g)) : undefined); // 2026-12-01 g19-F01: third tier — a minute+team+name match whose FotMob post-goal count differs from the actor's STALE scoreline still confirms (FotMob score/mmin rewrite the caption below); hasScores keeps the U6-score-unavailable path for score-less candidates
@@ -2016,8 +2084,8 @@ async function espnSbEvents(env, lg, d) { // 2026-12-01 g20-F04: one cached ESPN
   return env.__espnGoal.get(sbK);
 }
 async function espnSbFindEvent(env, lg, sc) { // 2026-12-01 g20-F04: find the fixture on today's ESPN scoreboard, then yesterday's — a match kicking off late in the UTC evening is still live after 00:00 UTC and has left "today's" board (same two-date pattern as espnFinalCheck / fotmobScorersByTeams). Yesterday's board is fetched only when today's misses. Returns the {id, home, away} entry or null.
-  const findEv = (evs) => (evs || []).find((x) => teamKey(x.home || "").k === teamKey(sc.home).k && teamKey(x.away || "").k === teamKey(sc.away).k)
-    || (evs || []).find((x) => teamKey(x.home || "").k === teamKey(sc.away).k && teamKey(x.away || "").k === teamKey(sc.home).k);
+  const findEv = (evs) => (evs || []).find((x) => teamSame(x.home || "", sc.home) && teamSame(x.away || "", sc.away))
+    || (evs || []).find((x) => teamSame(x.home || "", sc.away) && teamSame(x.away || "", sc.home));
   const today = ymd(new Date());
   return findEv(await espnSbEvents(env, lg, today)) || findEv(await espnSbEvents(env, lg, ymdShift(today, -1)));
 }
@@ -2034,7 +2102,7 @@ async function verifyEspnGoal(env, sc, min, team, scorer) { // SECOND SOURCE (20
     const teamKk = teamKey(team).k;
     const hasMatch = det.some((d) => d && d.scoringPlay === true && d.clock && d.clock.displayValue && d.team && d.team.displayName
       && Math.abs(goalMin(String(d.clock.displayValue).replace(/'/g, "")) - goalMin(min)) <= 1
-      && teamKey(d.team.displayName).k === teamKk); // 2026-11-27 (F-wave P0-D): scoringPlay === true — a missing field is NOT a goal
+      && teamSame(d.team.displayName, teamKk)); // 2026-11-27 (F-wave P0-D): scoringPlay === true — a missing field is NOT a goal
     // 2026-11-25 DEVIATION from IMPLEMENTATION-SPEC.md E3 (see IMPLEMENTATION.md): the alias MUST be checked BEFORE the hasMatch early-return, not after it. As specified, the alias was dead code: hasMatch computed goalMin("90'+4'") = 90 (goalMin truncates the "4'" part to 0 via +"4'" || 0), so a claim at the base minute 90 already confirmed C4-espn-minute-team and the alias after it could never fire — and B4 (ESPN "90'+4'" vs claim 90 -> C4-espn-stoppage-alias, mmin "90+4") could never pass. 2026-11-25 COORDINATOR FIX (E3b): hasMatch now strips ALL apostrophes (.replace(/'/g, "")) so it compares TRUE minutes — goalMin("90+4") = 94 — which also fixes the mirror case (claim at the true minute 94 vs ESPN "90'+4'" -> C4, B4b). With true-minute comparison the alias-first order is still required, now for the opposite reason: without it a claim at the base minute 90 would FAIL hasMatch (|94-90| = 4) and fall to U4 before ever reaching the alias. A plain "90'" event has over=0, so no alias; hasMatch still confirms C4 as before.
     const espnMinParts = (dv) => { const s = String(dv || "").replace(/'/g, ""); const m = s.match(/^(\d+)\+(\d+)$/); return m ? { base: +m[1], over: +m[2], str: s } : { base: goalMin(s), over: 0, str: s }; };
     // 2026-11-27 (audit E2): same as C1 — the matched ESPN goal's scorer rides along (mscorer + og) for the run__0 caption rewrite. Correction only, never a drop.
@@ -2047,7 +2115,7 @@ async function verifyEspnGoal(env, sc, min, team, scorer) { // SECOND SOURCE (20
     const espnNameOk = (d) => !scorer || fmPlayerMatch(espnScorer(d), scorer);
     // 2026-12-01 g19-F03: the alias pick is two-pass (name-preferring, like C1 and the plain path below) — with two same-team stoppage goals sharing a base minute, the FIRST event must not mask the claimed scorer's later one.
     const aliasPred = (d) => d && d.scoringPlay === true && d.clock && d.clock.displayValue && d.team && d.team.displayName
-      && teamKey(d.team.displayName).k === teamKk && (() => { const p = espnMinParts(d.clock.displayValue); return p.over > 0 && p.base === goalMin(min); })();
+      && teamSame(d.team.displayName, teamKk) && (() => { const p = espnMinParts(d.clock.displayValue); return p.over > 0 && p.base === goalMin(min); })();
     const aliasEv = det.find((d) => aliasPred(d) && espnNameOk(d)) || det.find(aliasPred);
     let aliasScorerMismatch = null;
     if (aliasEv) {
@@ -2058,10 +2126,10 @@ async function verifyEspnGoal(env, sc, min, team, scorer) { // SECOND SOURCE (20
       // 2026-11-26 (sports audit, Kaiky OG 83' vs 82'): same as C1 — a plain minute confirm returned no minute, so the actor's minute stood. Return ESPN's minute when it differs, so the caption + card render the verified minute.
       const hit = det.find((d) => d && d.scoringPlay === true && d.clock && d.clock.displayValue && d.team && d.team.displayName
         && Math.abs(goalMin(String(d.clock.displayValue).replace(/'/g, "")) - goalMin(min)) <= 1
-        && teamKey(d.team.displayName).k === teamKk && espnNameOk(d))
+        && teamSame(d.team.displayName, teamKk) && espnNameOk(d))
         || det.find((d) => d && d.scoringPlay === true && d.clock && d.clock.displayValue && d.team && d.team.displayName
         && Math.abs(goalMin(String(d.clock.displayValue).replace(/'/g, "")) - goalMin(min)) <= 1
-        && teamKey(d.team.displayName).k === teamKk);
+        && teamSame(d.team.displayName, teamKk));
       if (hit) {
         if (!espnNameOk(hit)) { const out = { v: "unknown", why: "U6-scorer-mismatch" }; const ms = espnScorer(hit); if (ms) out.mscorer = ms; return out; }
         const out = { v: "confirmed", why: "C4-espn-minute-team" }; const ms = espnScorer(hit); if (ms) out.mscorer = ms; if (hit.ownGoal === true) out.og = true; const s = espnMinParts(hit.clock.displayValue).str; if (s !== String(goalMin(min))) out.mmin = s; return out;
@@ -2083,7 +2151,7 @@ async function espnPressMinuteX(env, sc, fotmobMin, team) { // 2026-11-29 (audit
     const det = await env.__espnGoal.get(ck);
     if (!det) return { min: null, why: "fetch_fail" };
     const teamKk = teamKey(team).k;
-    const claimed = teamKk === teamKey(sc.home).k ? (+sc.hs || 0) : teamKk === teamKey(sc.away).k ? (+sc.as || 0) : null;
+    const claimed = teamSame(teamKk, sc.home) ? (+sc.hs || 0) : teamSame(teamKk, sc.away) ? (+sc.as || 0) : null;
     if (claimed === null) return { min: null, why: "fetch_fail" };
     const fmMin = goalMin(fm);
     // 2026-12-01 g20-F05: count the post-goal ordinal in CHRONOLOGICAL order — the loop assumes ESPN details[] is oldest-first, but no sort enforced it (goalMinRecheck / espnScorersFallback sort explicitly). Sorting a copy is a no-op when ESPN is already chronological.
@@ -2091,7 +2159,7 @@ async function espnPressMinuteX(env, sc, fotmobMin, team) { // 2026-11-29 (audit
     let ord = 0; const applied = []; let agree = false, nearAny = false;
     for (const d of detOrd) {
       if (!d || d.scoringPlay !== true || !d.clock || !d.clock.displayValue || !d.team || !d.team.displayName) continue; // 2026-11-27 (F-wave P0-D): scoringPlay === true — a missing field must not inflate the ordinal
-      if (teamKey(d.team.displayName).k !== teamKk) continue; // (F-wave P1-J DROPPED: d.team already IS the credited team for OGs — see note above; no flip)
+      if (!teamSame(d.team.displayName, teamKk)) continue; // (F-wave P1-J DROPPED: d.team already IS the credited team for OGs — see note above; no flip)
       ord++;
       const dv = String(d.clock.displayValue);
       if (dv.includes("+")) continue; // stoppage entries never arbitrate
@@ -2161,8 +2229,8 @@ function verifyFtDecide(det, sc) { // PURE decision on fetched details (null = F
   if (ht.length === 2) {
     const h0 = teamKey(ht[0]?.name || "").k, a0 = teamKey(ht[1]?.name || "").k;
     let fh = null, fa = null;
-    if (h0 === homeK && a0 === awayK) { if (ht[0].score != null && ht[1].score != null) { fh = +ht[0].score; fa = +ht[1].score; } } // 2026-12-03 (Wave 6 G1-F3): a missing header score is "unknown", not 0 — mirror verifyGoalDecide g18-F03: leave fh/fa null so the goal-count fallback below runs
-    else if (h0 === awayK && a0 === homeK) { if (ht[0].score != null && ht[1].score != null) { fh = +ht[1].score; fa = +ht[0].score; } }
+    if (teamSame(h0, homeK) && teamSame(a0, awayK)) { if (ht[0].score != null && ht[1].score != null) { fh = +ht[0].score; fa = +ht[1].score; } } // 2026-12-03 (Wave 6 G1-F3): a missing header score is "unknown", not 0 — mirror verifyGoalDecide g18-F03: leave fh/fa null so the goal-count fallback below runs
+    else if (teamSame(h0, awayK) && teamSame(a0, homeK)) { if (ht[0].score != null && ht[1].score != null) { fh = +ht[1].score; fa = +ht[0].score; } }
     if (fh !== null) {
       if (fh === hs && fa === as) return { v: "confirmed", why: "C3-final-score" };
       return { v: "contradicted", why: "P4-score-mismatch" };
@@ -2281,12 +2349,12 @@ async function espnProofStats(env, sc, day) { // ESPN summary numbers for one fi
       if ([shots, onT, corners].some((v) => v === null)) return null;
       return { poss: Math.round(poss), shots, onT, corners };
     };
-    const h = teams.find((t) => t.homeAway === "home") || teams.find((t) => (t.team || {}).displayName && teamKey(t.team.displayName).k === teamKey(sc.home).k);
-    const a = teams.find((t) => t.homeAway === "away") || teams.find((t) => (t.team || {}).displayName && teamKey(t.team.displayName).k === teamKey(sc.away).k);
+    const h = teams.find((t) => t.homeAway === "home") || teams.find((t) => (t.team || {}).displayName && teamSame(t.team.displayName, sc.home));
+    const a = teams.find((t) => t.homeAway === "away") || teams.find((t) => (t.team || {}).displayName && teamSame(t.team.displayName, sc.away));
     if (!h || !a) return null;
     const hs = one(h), as = one(a); if (!hs || !as) return null;
     const hk = teamKey(h?.team?.displayName || "").k, ak = teamKey(a?.team?.displayName || "").k;
-    if (hk === teamKey(sc.away).k && ak === teamKey(sc.home).k) return { home: as, away: hs };
+    if (teamSame(hk, sc.away) && teamSame(ak, sc.home)) return { home: as, away: hs };
     return { home: hs, away: as };
   } catch { return null; }
 }
@@ -2423,8 +2491,8 @@ function verifyHtDecide(det, sc) { // PURE: FotMob's header score AT HT must equ
   if (ht.length === 2) {
     const h0 = teamKey(ht[0]?.name || "").k, a0 = teamKey(ht[1]?.name || "").k;
     const hdrScore = (v) => (v === null || v === undefined || v === "") ? null : (Number.isFinite(+v) ? +v : null); // 2026-12-01 (fix-everything g23-F04): a missing/non-numeric header score is ABSENT, not 0 (+undefined is NaN, and NaN || 0 silently invented a 0 that could confirm 0-0 or contradict any other claim)
-    if (h0 === homeK && a0 === awayK) { const s0 = hdrScore(ht[0].score), s1 = hdrScore(ht[1].score); if (s0 !== null && s1 !== null) { fh = s0; fa = s1; } }
-    else if (h0 === awayK && a0 === homeK) { const s0 = hdrScore(ht[1].score), s1 = hdrScore(ht[0].score); if (s0 !== null && s1 !== null) { fh = s0; fa = s1; } }
+    if (teamSame(h0, homeK) && teamSame(a0, awayK)) { const s0 = hdrScore(ht[0].score), s1 = hdrScore(ht[1].score); if (s0 !== null && s1 !== null) { fh = s0; fa = s1; } }
+    else if (teamSame(h0, awayK) && teamSame(a0, homeK)) { const s0 = hdrScore(ht[1].score), s1 = hdrScore(ht[0].score); if (s0 !== null && s1 !== null) { fh = s0; fa = s1; } }
   }
   const ltRaw = String(det?.header?.status?.liveTime?.short ?? det?.header?.status?.liveTime?.long ?? "").trim().toUpperCase();
   const finished = !!det?.header?.status?.finished;
@@ -2470,6 +2538,12 @@ function fmOrient(det, sc) { // FotMob header orientation (2026-11-27, F-wave P0
   if (h0 === awayK) return false;
   if (h1 === homeK) return false;
   if (h1 === awayK) return true;
+  // BL-04D E7: suffix-club header names (Deportivo Alavés vs feed Alaves)
+  // orient via teamSame — but a header team matching BOTH sides (bare
+  // "Manchester" vs City/United) is ambiguous and still holds (null).
+  const norm = teamSame(h0, homeK) || teamSame(h1, awayK), swap = teamSame(h0, awayK) || teamSame(h1, homeK);
+  if (norm && !swap) return true;
+  if (swap && !norm) return false;
   return null;
 }
 function fmSideK2(det, sc, isHome) { // credited-side team key for a FotMob event (isHome is the credited side, as in verifyGoalDecide). 2026-11-27 (F-wave P0-A): three-way fmOrient — null when the orientation is unresolvable; every caller compares against a team key, so null never matches and the item holds instead of attributing the event to the wrong side.
@@ -2539,7 +2613,7 @@ function verifyRedDecide(det, sc, min, player, team) { // PURE: FotMob must carr
   const minN = goalMin(min);
   const teamKk = team ? teamKey(team).k : null; // 2026-12-01 (fix-everything g24-F01): mirror verifyPenDecide — teamKey(null).k is "" and fmSideK2 never returns "", so an unnamed team could never confirm; the guard makes it match either side, like its siblings
   const reds = (det?.content?.matchFacts?.events?.events || []).filter((x) => x && x.type === "Card" && (x.card === "Red" || x.card === "YellowRed"));
-  const hit = reds.find((r) => Math.abs(fmEvMin(r) - minN) <= 1 && (!teamKk || fmSideK2(det, sc, r.isHome) === teamKk) && (!player || fmPlayerMatch(r.player?.name || "", player)));
+  const hit = reds.find((r) => Math.abs(fmEvMin(r) - minN) <= 1 && (!teamKk || teamSame(fmSideK2(det, sc, r.isHome), teamKk)) && (!player || fmPlayerMatch(r.player?.name || "", player)));
   if (hit) return { v: "confirmed", why: "C6-red-card" };
   if (!!det?.header?.status?.finished) return { v: "unknown", why: "U6-red-unlisted" }; // 2026-11-27 (F-wave P0-F): finished does NOT prove the list complete — FotMob's finished snapshot can predate the second half (ftAllNotLanded exists for exactly this lag), so an unlisted red HOLDS for re-check instead of dropping a real card + trust -10
   const clock = fmClock(det);
@@ -2551,7 +2625,7 @@ function verifyPenDecide(det, sc, min, player, team) { // PURE: FotMob must carr
   const minN = goalMin(min);
   const teamKk = team ? teamKey(team).k : null;
   const evs = det?.content?.matchFacts?.events?.events || [];
-  const hit = evs.find((x) => x && x.type === "MissedPenalty" && Math.abs(fmEvMin(x) - minN) <= 1 && (!teamKk || fmSideK2(det, sc, x.isHome) === teamKk) && (!player || fmPlayerMatch(x.player?.name || "", player)));
+  const hit = evs.find((x) => x && x.type === "MissedPenalty" && Math.abs(fmEvMin(x) - minN) <= 1 && (!teamKk || teamSame(fmSideK2(det, sc, x.isHome), teamKk)) && (!player || fmPlayerMatch(x.player?.name || "", player)));
   if (hit) return { v: "confirmed", why: "C6-pen-missed" };
   // 2026-11-27 (F-wave F-1): a SCORED penalty contradicts "missed" — a
   // bare Penalty event, or a Goal event carrying FotMob's penalty marker
@@ -2562,7 +2636,7 @@ function verifyPenDecide(det, sc, min, player, team) { // PURE: FotMob must carr
   // at the same minute confirms first (the hit above), so a two-penalty
   // minute still confirms the miss.
   const isPenGoal = (x) => x && x.type === "Goal" && (x.goalDescription === "Penalty" || x.suffix === "Pen");
-  const scored = evs.find((x) => x && Math.abs(fmEvMin(x) - minN) <= 1 && (!teamKk || fmSideK2(det, sc, x.isHome) === teamKk) && (x.type === "Penalty" || isPenGoal(x) || (player && x.type === "Goal" && fmPlayerMatch(x.player?.name || "", player))));
+  const scored = evs.find((x) => x && Math.abs(fmEvMin(x) - minN) <= 1 && (!teamKk || teamSame(fmSideK2(det, sc, x.isHome), teamKk)) && (x.type === "Penalty" || isPenGoal(x) || (player && x.type === "Goal" && fmPlayerMatch(x.player?.name || "", player))));
   if (scored) return { v: "contradicted", why: "P6-pen-scored" };
   if (!!det?.header?.status?.finished) return { v: "unknown", why: "U6-pen-unlisted" }; // 2026-11-27 (F-wave P0-F): finished does NOT prove the list complete — hold, never contradict on absence (same lag as P0-F red)
   const clock = fmClock(det);
@@ -2579,7 +2653,7 @@ function verifyVarDecide(det, sc, min, player, team) { // PURE: a VAR goal-disal
     if (Math.abs(fmEvMin(x) - minN) > 1) return false;
     const dk = ((x.VAR?.decision?.key || []).join(" ") + " " + (x.VAR?.decision?.value || []).join(" ")).toLowerCase();
     if (!/goal/.test(dk) || !/cancel|disallow|ruled out|overturn/.test(dk)) return false;
-    if (teamKkConfirm && fmSideK2(det, sc, x.isHome) !== teamKkConfirm) return false;
+    if (teamKkConfirm && !teamSame(fmSideK2(det, sc, x.isHome), teamKkConfirm)) return false;
     return !player || fmPlayerMatch(x.player?.name || "", player);
   });
   if (varEv) return { v: "confirmed", why: "C6-var-goal-cancelled" };
@@ -2598,7 +2672,7 @@ function verifyVarDecide(det, sc, min, player, team) { // PURE: a VAR goal-disal
   // here on any goal at the minute).
   const hasTeam = !!teamKk, hasPlayer = !!player;
   const stoodPlayerOk = (goalName) => !hasPlayer || (teamDerived ? playerKey(goalName || "") === playerKey(player) : fmPlayerMatch(goalName || "", player));
-  const stood = evs.find((x) => x && x.type === "Goal" && Math.abs(fmEvMin(x) - minN) <= 1 && (hasTeam || hasPlayer) && (!hasTeam || fmSideK2(det, sc, x.isHome) === teamKk) && stoodPlayerOk(x.player?.name));
+  const stood = evs.find((x) => x && x.type === "Goal" && Math.abs(fmEvMin(x) - minN) <= 1 && (hasTeam || hasPlayer) && (!hasTeam || teamSame(fmSideK2(det, sc, x.isHome), teamKk)) && stoodPlayerOk(x.player?.name));
   if (stood) return { v: "contradicted", why: "P6-var-goal-stood" };
   if (player) { const sq = fmSquadHas(det, player); if (sq === false) return { v: "contradicted", why: "P6-var-no-player" }; } // the named scorer never played in this match
   const clock = fmClock(det);
@@ -2669,8 +2743,8 @@ function fixtureTruthDecide(det, sc, nowMs) {
       if (ts.length < 2 || !sc) return null;
       const hs = +ts[0].score, as = +ts[1].score;
       if (Number.isNaN(hs) || Number.isNaN(as)) return null;
-      const firstIsHome = teamKey(ts[0].name || "").k === teamKey(sc.home || "").k;
-      const firstIsAway = teamKey(ts[0].name || "").k === teamKey(sc.away || "").k;
+      const firstIsHome = teamSame(ts[0].name || "", sc.home || "");
+      const firstIsAway = teamSame(ts[0].name || "", sc.away || "");
       if (firstIsHome) return { hs, as };
       if (firstIsAway) return { hs: as, as: hs };
       return { hs, as };
@@ -2744,8 +2818,8 @@ function liveTruthFor(sc, bundles, nowMs, opts) { // PURE: the live verdict for 
           if (fmId) { if (String(m.id) === fmId) cands.push(m); continue; }
           const mh = teamKey(m.home?.name || "").k.replace(/ /g, ""), ma = teamKey(m.away?.name || "").k.replace(/ /g, "");
           if (!mh || !ma) continue;
-          const pair = (mh.startsWith(hk) || hk.startsWith(mh)) && (ma.startsWith(ak) || ak.startsWith(ma));
-          const swap = (mh.startsWith(ak) || ak.startsWith(mh)) && (ma.startsWith(hk) || hk.startsWith(ma));
+          const pair = teamSame(m.home?.name || "", sc.home || "", true) && teamSame(m.away?.name || "", sc.away || "", true); // BL-04D E7: loose teamSame — legacy space-stripped prefix (Depor) plus suffix clubs (Alaves/Deportivo Alavés); unique-candidate guard below unchanged
+          const swap = teamSame(m.home?.name || "", sc.away || "", true) && teamSame(m.away?.name || "", sc.home || "", true);
           if (pair || swap) cands.push(m);
         }
       }
@@ -3412,10 +3486,10 @@ async function afFixtures(env, leagueId, date) { // per-tick cached fixtures arr
     return await env.__afFixtures.get(k);
   } catch { return null; }
 }
-function afTeamMatch(a, b) { // teamKey equality, with the alias map both ways
+function afTeamMatch(a, b) { // teamSame choke point, with the alias map both ways (BL-04D E7)
   const ka = teamKey(a || "").k, kb = teamKey(b || "").k;
   if (!ka || !kb) return false;
-  if (ka === kb) return true;
+  if (teamSame(a, b)) return true;
   return AF_ALIAS[ka] === kb || AF_ALIAS[kb] === ka;
 }
 async function afFindFixture(env, leagueId, sc) { // {fixture, date} or null — today, then yesterday (AF date window is today±1)
@@ -3444,7 +3518,7 @@ async function afLeagueForFm(env, sc) { // AF league id for a parsed score, from
         if (key !== "egy.1" && key !== "caf.champions") continue;
         for (const m of (lg.matches || [])) {
           const mh = teamKey(m.home?.name || "").k, ma = teamKey(m.away?.name || "").k;
-          if ((mh === hk && ma === ak) || (mh === ak && ma === hk)) return AF_LEAGUE[key];
+          if ((teamSame(mh, hk) && teamSame(ma, ak)) || (teamSame(mh, ak) && teamSame(ma, hk))) return AF_LEAGUE[key];
         }
       }
     }
@@ -3500,7 +3574,7 @@ async function espnScorersFallback(env, sc, posted) {
   let e = null;
   for (const d of [ymd(new Date()), ymdShift(ymd(new Date()), -1)]) {
     const evs = await espnEvents(env, lg, d);
-    e = (evs || []).find((x) => teamKey(x.home || "").k === teamKey(sc.home).k && teamKey(x.away || "").k === teamKey(sc.away).k) || (evs || []).find((x) => teamKey(x.home || "").k === teamKey(sc.away).k && teamKey(x.away || "").k === teamKey(sc.home).k);
+    e = (evs || []).find((x) => teamSame(x.home || "", sc.home) && teamSame(x.away || "", sc.away)) || (evs || []).find((x) => teamSame(x.home || "", sc.away) && teamSame(x.away || "", sc.home));
     if (e) break;
   }
   if (!e) return fotmobScorersByTeams(env, sc); // 2026-11-17: ESPN has no such event -> FotMob by teams, not null
@@ -3511,7 +3585,7 @@ async function espnScorersFallback(env, sc, posted) {
   const goals = det.filter((d) => d && d.clock && d.clock.displayValue && d.team && d.team.displayName && d.scoringPlay === true).map((d) => {
     let team = d.team.displayName;
     // P0-4 (2026-11-27): ESPN files an own goal under the CONCEDING (defender's) team — credit the OTHER side, keeping the (ع) marker. The FotMob path already does this via isHome-as-credited-side.
-    if (d.ownGoal === true) { const k = teamKey(team).k; team = k === teamKey(sc.home).k ? sc.away : k === teamKey(sc.away).k ? sc.home : team; }
+    if (d.ownGoal === true) { team = teamSame(team, sc.home) ? sc.away : teamSame(team, sc.away) ? sc.home : team; }
     return { min: String(d.clock.displayValue).replace(/'/g, ""), team, p: (d.participants || [])[0]?.athlete?.displayName || "", pen: d.penaltyKick === true, og: d.ownGoal === true };
   }); // 2026-11-15: a card in the details list must not break the 5-goal count; 2026-11-29 (Batch F Q3, trio 3/3): scoringPlay === true, like verifyEspnGoal/espnPressMinuteX — a missing field is NOT a goal; the exact-count gate below then falls back to FotMob (fail-safe). 2026-11-16 (radical): keep the scorer name (ESPN summary carries it) instead of minutes-only
   if (!goals.length || goals.length !== +sc.hs + +sc.as) return fotmobScorersByTeams(env, sc); // 2026-11-17: ESPN goals incomplete -> FotMob by teams, not null
@@ -3519,7 +3593,7 @@ async function espnScorersFallback(env, sc, posted) {
   applyPostedMinutes(goals, posted); // 2026-11-23 (item 1): posted minutes beat feed minutes
   const per = {};
   const lines = [sc.home, sc.away].map((team) => {
-    const gs = goals.filter((g) => teamKey(g.team).k === teamKey(team).k);
+    const gs = goals.filter((g) => teamSame(g.team, team));
     if (!gs.length) return null;
     const by = new Map();
     for (const g of gs) { const k = g.p || `هدف ${g.min}'`; if (!by.has(k)) by.set(k, []); by.get(k).push(`${g.min}'${g.pen ? " (ركلة جزاء)" : g.og ? " (ضد مرماه)" : ""}`); }
@@ -3550,14 +3624,14 @@ async function espnFinalCheck(env, sc, hs, as, day) { // 2026-11-27 (sports audi
         const cs = (e.competitions?.[0]?.competitors) || [];
         const h = cs.find((x) => x.homeAway === "home"), a = cs.find((x) => x.homeAway === "away");
         const hn = teamKey(h?.team?.displayName || "").k, an = teamKey(a?.team?.displayName || "").k;
-        if (!((hn === hk && an === ak) || (hn === ak && an === hk))) continue;
+        if (!((teamSame(hn, hk) && teamSame(an, ak)) || (teamSame(hn, ak) && teamSame(an, hk)))) continue;
         if (e.status?.type?.state !== "post") return false; // found the fixture, not final (pre/in/postponed) — no second date can change that
         const ehs = +(h?.score ?? NaN), eas = +(a?.score ?? NaN);
         if (Number.isNaN(ehs) || Number.isNaN(eas)) return false;
         // Scores are oriented by homeAway, not by team order: ESPN's home
         // score must equal the det's home score (teams[0]) and likewise away.
         // A venue/orientation disagreement fails closed (hold), never posts.
-        if (hn === hk) return ehs === wantH && eas === wantA;
+        if (teamSame(hn, hk)) return ehs === wantH && eas === wantA;
         return ehs === wantA && eas === wantH;
       }
     }
@@ -3583,7 +3657,7 @@ async function espnLiveCheck(env, sc, day) { // 2026-11-28 (cards radical fix #3
         const cs = (e.competitions?.[0]?.competitors) || [];
         const h = cs.find((x) => x.homeAway === "home"), a = cs.find((x) => x.homeAway === "away");
         const hn = teamKey(h?.team?.displayName || "").k, an = teamKey(a?.team?.displayName || "").k;
-        if (!((hn === hk && an === ak) || (hn === ak && an === hk))) continue;
+        if (!((teamSame(hn, hk) && teamSame(an, ak)) || (teamSame(hn, ak) && teamSame(an, hk)))) continue;
         if (e.status?.type?.state !== "in") return false; // found the fixture, not live (pre/post/postponed) — no second date can change that
         const detail = `${e.status?.type?.detail || ""} ${e.status?.type?.shortDetail || ""}`;
         if (/suspend|abandon|postpon|cancel|delay|interrupt|halt/i.test(detail)) return false; // 2026-12-01 (fix-everything g30-F02): delay/interrupt/halt wording also fails closed (hold) — a paused match must never corroborate a stale snapshot as live.
@@ -3607,7 +3681,7 @@ async function espnStatsFor(env, sc, kind) {
   try {
     const lg = ESPN_FALLBACK_LG(sc.league); if (!lg) return null;
     const evs = await espnEvents(env, lg, ymd(new Date()));
-    const e = (evs || []).find((x) => teamKey(x.home || "").k === teamKey(sc.home).k && teamKey(x.away || "").k === teamKey(sc.away).k) || (evs || []).find((x) => teamKey(x.home || "").k === teamKey(sc.away).k && teamKey(x.away || "").k === teamKey(sc.home).k);
+    const e = (evs || []).find((x) => teamSame(x.home || "", sc.home) && teamSame(x.away || "", sc.away)) || (evs || []).find((x) => teamSame(x.home || "", sc.away) && teamSame(x.away || "", sc.home));
     if (!e) return null;
     if (String(e.id).startsWith("fm")) { const det = await fmDetails(env, String(e.id).slice(2)); return det ? fmStatsFrom(det, kind, sc) : null; } // FotMob id IS the FotMob match id: HT stats from matchDetails — kind threads through so an FT reads Periods.All (2026-11-24 stale-stats fix); sc threads through so fmStatsFrom orients to sc (P1-6)
     runCtx(env).subN++; const r = await fetch(`https://site.api.espn.com/apis/site/v2/sports/soccer/${lg}/summary?event=${e.id}`, EH);
@@ -3624,15 +3698,15 @@ async function espnStatsFor(env, sc, kind) {
     if ([shots, onT, passes, corners].some((v) => v === null)) return null;
     return { poss: String(Math.round(poss)), shots, onTarget: onT, passes, passPct: String(Math.round(pass * 100)), corners };
   };
-  const h = teams.find((t) => t.homeAway === "home") || teams.find((t) => (t.team || {}).displayName && teamKey(t.team.displayName).k === teamKey(sc.home).k);
-  const a = teams.find((t) => t.homeAway === "away") || teams.find((t) => (t.team || {}).displayName && teamKey(t.team.displayName).k === teamKey(sc.away).k);
+  const h = teams.find((t) => t.homeAway === "home") || teams.find((t) => (t.team || {}).displayName && teamSame(t.team.displayName, sc.home));
+  const a = teams.find((t) => t.homeAway === "away") || teams.find((t) => (t.team || {}).displayName && teamSame(t.team.displayName, sc.away));
   if (!h || !a) return null;
   const hs = one(h), as = one(a); if (!hs || !as) return null;
   // P1-6 (2026-11-27): h/a were selected by ESPN's homeAway, not by sc.home —
   // on a swapped-orientation fixture the pair comes back inverted relative to
   // the card's columns. Orient by team (mirroring espnFinalCheck).
   const hk = teamKey(h?.team?.displayName || "").k, ak = teamKey(a?.team?.displayName || "").k;
-  if (hk === teamKey(sc.away).k && ak === teamKey(sc.home).k) return { home: as, away: hs };
+  if (teamSame(hk, sc.away) && teamSame(ak, sc.home)) return { home: as, away: hs };
   return { home: hs, away: as };
   } catch { return null; } // P0-5: never throw — the contract is null on failure
 }
@@ -3986,7 +4060,7 @@ function crestMatch(L, name) {
   // the Arabic-name arm, so an Arabic-dictionary collision (two entries, two
   // URLs) nulled an exact key hit and crestlessed both sides. Prefer the exact
   // key hit; fall back to the Arabic arm only when the key arm finds nothing.
-  const keyHit = L.filter((x) => x.n.some((n) => { const q = teamKey(n); return !q.women && !q.youth && q.k === t.k; }));
+  const keyHit = L.filter((x) => x.n.some((n) => { const q = teamKey(n); return !q.women && !q.youth && teamSame(n, name); })); // BL-04D E7: suffix club finds its crest entry
   const hit = keyHit.length ? keyHit : L.filter((x) => x.n.some((n) => { const q = teamKey(n); return !q.women && !q.youth && ar && teamLookup(n) === ar; }));
   const us = [...new Set(hit.map((x) => x.u))];
   return us.length === 1 ? us[0] : null;
@@ -4015,7 +4089,7 @@ async function fmBadgeId(env, name) {
     // across both days, so a Manchester-style ambiguity still returns null
     // instead of a wrong badge. Collected in the same single pass as the exact
     // match (no extra bundle fetch); the exact match still wins immediately.
-    const pref = (a, b) => a && b && (a === b || a.startsWith(b + " ") || b.startsWith(a + " "));
+    const pref = (a, b) => teamSame(a, b) || (!!a && !!b && (a.startsWith(b + " ") || b.startsWith(a + " "))); // BL-04D E7: strict teamSame OR legacy whole-word prefix, unique-candidate guard below unchanged
     const prefIds = new Set();
     for (const d of [today, ymdShift(today, -1)]) {
       const j = await fmBundleCached(env, d); if (!j) continue;
@@ -5669,7 +5743,7 @@ function uefaPotwParse(html) {
     // scoreline — a scoreline-based rejection would be wrong, because UEFA's
     // fan-voted POTW can go to a player whose team drew or lost.
     const cleanTeam = (s) => String(s || "").replace(/&nbsp;/gi, " ").replace(/\s+/g, " ").trim();
-    const sameTeam = (a, b) => { const ka = teamKey(cleanTeam(a)).k, kb = teamKey(cleanTeam(b)).k; if (ka && ka === kb) return true; const na = cleanTeam(a).toLowerCase(), nb = cleanTeam(b).toLowerCase(); return !!na && !!nb && (na.includes(nb) || nb.includes(na)); };
+    const sameTeam = (a, b) => { if (teamSame(cleanTeam(a), cleanTeam(b), true)) return true; const na = cleanTeam(a).toLowerCase(), nb = cleanTeam(b).toLowerCase(); return !!na && !!nb && (na.includes(nb) || nb.includes(na)); }; // BL-04D E7: loose teamSame (both-sides-match ambiguity guard below unchanged) + legacy containment
     const matchA = boldTeam !== "" && sameTeam(boldTeam, tA), matchB = boldTeam !== "" && sameTeam(boldTeam, tB);
     const winnerAway = matchB && !matchA;
     const winnerHome = matchA && !matchB;
@@ -6331,7 +6405,7 @@ function toArabic(raw, actor = "", opts = {}) {
     if (mangledTeam(m[3])) { badNameGuard("bad_name_goal", text, actor); return null; } // safety net: scorer's team mangled — never publish
     const pen = /\(pen(?:alty)?\)/i.test(text) ? " (ركلة جزاء)" : ""; // 2026-11-26 (sports audit): was /pen/i on the whole text — "Independiente" contains "pen", so Merentiel 53' open play was labelled a penalty. The real pen signal is the explicit " (pen)"/"(penalty)" marker the builders append.
     CARD.sub = `${pl(m[2], m[3])} (${tr(m[3])}) في الدقيقة ${m[1]}${pen}`;
-    CARD.goal = { min: m[1], player: pl(m[2], m[3]), team: tr(m[3]), teamEn: m[3], side: teamKey(m[3]).k === teamKey(sc.home).k ? "left" : "right", own: false }; // 2026-11-24 emerald: structured goal fields for the emerald goal card (emblem = scoring side)
+    CARD.goal = { min: m[1], player: pl(m[2], m[3]), team: tr(m[3]), teamEn: m[3], side: teamSame(m[3], sc.home) ? "left" : "right", own: false }; // 2026-11-24 emerald: structured goal fields for the emerald goal card (emblem = scoring side)
     return `⚽ هدف! ${pl(m[2], m[3])} يسجل لـ${tr(m[3])} في الدقيقة ${m[1]}${pen}\n\n${scoreLine(sc)}${tag}`;
   }
   if ((m = text.match(/^(.+?)\s([\d+]+)'\s—\sGoal for\s(.+?)(?<!\bSt)(?<!\b[A-Z][a-z]?)(?<!\b[A-Z](?:\.[A-Z])+)(?<!\b\d)\.\s/))) {
@@ -6339,7 +6413,7 @@ function toArabic(raw, actor = "", opts = {}) {
     if (mangledTeam(m[3])) { badNameGuard("bad_name_goal", text, actor); return null; } // safety net: scorer's team mangled — never publish
     const pen = /\(pen(?:alty)?\)/i.test(text) ? " (ركلة جزاء)" : ""; // 2026-11-26 (sports audit): was /pen/i on the whole text — "Independiente" contains "pen", so Merentiel 53' open play was labelled a penalty. The real pen signal is the explicit " (pen)"/"(penalty)" marker the builders append.
     CARD.sub = `${pl(m[1], m[3])} (${tr(m[3])}) في الدقيقة ${m[2]}${pen}`;
-    CARD.goal = { min: m[2], player: pl(m[1], m[3]), team: tr(m[3]), teamEn: m[3], side: teamKey(m[3]).k === teamKey(sc.home).k ? "left" : "right", own: false }; // 2026-11-24 emerald
+    CARD.goal = { min: m[2], player: pl(m[1], m[3]), team: tr(m[3]), teamEn: m[3], side: teamSame(m[3], sc.home) ? "left" : "right", own: false }; // 2026-11-24 emerald
     return `⚽ هدف! ${pl(m[1], m[3])} يسجل لـ${tr(m[3])} في الدقيقة ${m[2]}${pen}\n\n${scoreLine(sc)}${tag}`;
   }
   // 2026-11-23 (Momo order: Amputee WC no-scorer exception) — scorer-less goal
@@ -6353,7 +6427,7 @@ function toArabic(raw, actor = "", opts = {}) {
     if (sc.league !== "Amputee World Cup") return null;
     if (mangledTeam(m[2])) { badNameGuard("bad_name_goal", text, actor); return null; }
     CARD.sub = `هدف عكسي لصالح ${tr(m[2])} في الدقيقة ${m[1]}`;
-    CARD.goal = { min: m[1], player: "هدف عكسي", team: tr(m[2]), teamEn: m[2], side: teamKey(m[2]).k === teamKey(sc.home).k ? "left" : "right", own: true }; // 2026-11-24 emerald
+    CARD.goal = { min: m[1], player: "هدف عكسي", team: tr(m[2]), teamEn: m[2], side: teamSame(m[2], sc.home) ? "left" : "right", own: true }; // 2026-11-24 emerald
     return `⚽ هدف عكسي! هدف عكسي لصالح ${tr(m[2])} في الدقيقة ${m[1]}\n\n${scoreLine(sc)}${tag}`;
   }
   if ((m = text.match(/^GOAL!\s([\d+]+)'\s—\s(.+?)\sscores\.\s/))) {
@@ -6361,14 +6435,14 @@ function toArabic(raw, actor = "", opts = {}) {
     if (mangledTeam(m[2])) { badNameGuard("bad_name_goal", text, actor); return null; }
     const pen = /\(pen(?:alty)?\)/i.test(text) ? " (ركلة جزاء)" : ""; // 2026-11-26 (sports audit): was /pen/i on the whole text — "Independiente" contains "pen", so Merentiel 53' open play was labelled a penalty. The real pen signal is the explicit " (pen)"/"(penalty)" marker the builders append.
     CARD.sub = `${tr(m[2])} في الدقيقة ${m[1]}${pen}`;
-    CARD.goal = { min: m[1], player: "", team: tr(m[2]), teamEn: m[2], side: teamKey(m[2]).k === teamKey(sc.home).k ? "left" : "right", own: false }; // 2026-11-24 emerald (scorer-less: player layer skipped)
+    CARD.goal = { min: m[1], player: "", team: tr(m[2]), teamEn: m[2], side: teamSame(m[2], sc.home) ? "left" : "right", own: false }; // 2026-11-24 emerald (scorer-less: player layer skipped)
     return `⚽ هدف! ${tr(m[2])} يسجل في الدقيقة ${m[1]}${pen}\n\n${scoreLine(sc)}${tag}`;
   }
   if ((m = text.match(/^(.+?)\s([\d+]+)'\s—\sOwn goal, for\s(.+?)(?<!\bSt)(?<!\b[A-Z][a-z]?)(?<!\b[A-Z](?:\.[A-Z])+)(?<!\b\d)\.\s/))) {
     if (isBadScorer(m[1])) return null; // 2026-11-20 "تبد": placeholder scorer — bare alert in substance, the named post follows
     if (mangledTeam(m[3])) { badNameGuard("bad_name_goal", text, actor); return null; } // safety net: scorer's team mangled — never publish
     CARD.sub = `هدف عكسي — ${pl(m[1])} لصالح ${tr(m[3])} في الدقيقة ${m[2]}`;
-    CARD.goal = { min: m[2], player: pl(m[1]), team: tr(m[3]), teamEn: m[3], side: teamKey(m[3]).k === teamKey(sc.home).k ? "left" : "right", own: true }; // 2026-11-24 emerald
+    CARD.goal = { min: m[2], player: pl(m[1]), team: tr(m[3]), teamEn: m[3], side: teamSame(m[3], sc.home) ? "left" : "right", own: true }; // 2026-11-24 emerald
     return `⚽ هدف عكسي! ${pl(m[1])} يسجل خطأ في مرماه لصالح ${tr(m[3])} في الدقيقة ${m[2]}\n\n${scoreLine(sc)}${tag}`;
   }
   if ((m = text.match(/^GOAL!\s([\d+]+)'\s—\s(.+?)\.\s/))) {
@@ -6396,7 +6470,7 @@ function toArabic(raw, actor = "", opts = {}) {
     if (isBadScorer(m[2])) return null; // 2026-11-20 "تبد": placeholder player — skip, the named post follows
     if (mangledTeam(m[3])) { badNameGuard("bad_name_goal", text, actor); return null; } // safety net: team mangled — never publish
     CARD.sub = `${pl(m[2], m[3])} (${tr(m[3])}) في الدقيقة ${m[1]}`;
-    CARD.pen = { min: m[1], player: pl(m[2], m[3]), team: tr(m[3]), teamEn: m[3], side: teamKey(m[3]).k === teamKey(sc.home).k ? "left" : "right", label: "ضربة جزاء ضائعة" }; // BL-04E Q6: structured pen fields beside CARD.goal/red (label from penInfo's missed-pen reading)
+    CARD.pen = { min: m[1], player: pl(m[2], m[3]), team: tr(m[3]), teamEn: m[3], side: teamSame(m[3], sc.home) ? "left" : "right", label: "ضربة جزاء ضائعة" }; // BL-04E Q6: structured pen fields beside CARD.goal/red (label from penInfo's missed-pen reading)
     return `❌ ضربة جزاء ضائعة! ${pl(m[2], m[3])} يضيّع ركلة جزاء لـ${tr(m[3])} في الدقيقة ${m[1]}\n\n${scoreLine(sc)}${tag}`;
   }
   if (/^PENALTY MISSED!/.test(text)) { if ((m = text.match(/^PENALTY MISSED!\s([\d+]+)'/))) { CARD.sub = `ضربة جزاء ضائعة في الدقيقة ${m[1]}`; CARD.pen = { min: m[1], player: "", team: "", teamEn: "", side: "left", label: "ضربة جزاء ضائعة" }; } /* BL-04E Q6: unnamed form — minute + label only */ return `❌ ضربة جزاء ضائعة!\n\n${scoreLine(sc)}${tag}`; } // 2026-11-21 (O-76: "ضربة جزاء ضائعة لمن؟"): the unnamed fallback set NO sub, so the card showed only the score. The named form above already sets player+team+minute; here the minute is all the text carries — it now renders instead of a bare card. The team is unknowable from this wording (the named rendering follows from the other path, same as the v81 nameless-red skip).
@@ -7052,7 +7126,7 @@ async function run__0(env, dry = false) {
           if (pm) {
             const hKeys = new Set([teamCanon(sc0.home), teamKey(sc0.home).k]);
             const aKeys = new Set([teamCanon(sc0.away), teamKey(sc0.away).k]);
-            for (const [k, ms] of pm) { const tk = String(k).slice(0, String(k).indexOf(":")); const n = (ms || []).length; if (hKeys.has(tk)) postH += n; else if (aKeys.has(tk)) postA += n; else if (unmatched.length < 3 && !unmatched.includes(tk)) unmatched.push(tk); }
+            for (const [k, ms] of pm) { const tk = String(k).slice(0, String(k).indexOf(":")); const n = (ms || []).length; if (hKeys.has(tk) || teamSame(tk, sc0.home)) postH += n; else if (aKeys.has(tk) || teamSame(tk, sc0.away)) postA += n; else if (unmatched.length < 3 && !unmatched.includes(tk)) unmatched.push(tk); }
           }
         } catch {}
         // 2026-12-01 (g55 F1, CONTRACT C-KO-02 adjudicated IMPLEMENT): this block now runs BEFORE the suspect drop below, so a FotMob-confirmed score (fixtureOk) posts per the OR rule — the drop fires only on !nPosted && !fixtureOk.
@@ -9841,11 +9915,9 @@ async function espnEvents(env, lg, dates, ttl = 3600) {
         return { date: e.date, st: e.status?.type?.state, home: h?.team?.displayName, away: a?.team?.displayName, hid: h?.team?.id ?? null, aid: a?.team?.id ?? null }; }); // BL-04E Q4: ESPN team ids ride along
     } catch { espn = null; }
     if (espn) {
-      const byKey = new Map();
-      for (const f of espn) { const hk = teamKey(f.home || "").k, ak = teamKey(f.away || "").k; if (!hk || !ak) continue; byKey.set(hk + "|" + ak, f); byKey.set(ak + "|" + hk, f); }
       for (const e of ev) {
         if (!fmIsStaleLive(e, Date.now())) continue;
-        const f = byKey.get(teamKey(e.home || "").k + "|" + teamKey(e.away || "").k);
+        const f = espn.find((x) => (teamSame(x.home || "", e.home || "") && teamSame(x.away || "", e.away || "")) || (teamSame(x.home || "", e.away || "") && teamSame(x.away || "", e.home || ""))); // BL-04D E7: suffix-club ESPN twin corroborates
         if (f && f.st === "post") e.st = "post"; // ESPN agrees the match is finished — the FotMob "in" was stale
       }
     }
@@ -9882,7 +9954,7 @@ async function espnIdFor(env, lg, day, home, away) {
     for (const e of (j.events || [])) {
       const cs = e.competitions?.[0]?.competitors || [];
       const h = cs.find((x) => x.homeAway === "home")?.team?.displayName || "", a = cs.find((x) => x.homeAway === "away")?.team?.displayName || "";
-      if ((teamKey(h).k === hk && teamKey(a).k === ak) || (teamKey(h).k === ak && teamKey(a).k === hk)) { id = String(e.id); break; }
+      if ((teamSame(h, home) && teamSame(a, away)) || (teamSame(h, away) && teamSame(a, home))) { id = String(e.id); break; }
     }
   } catch {}
   // 2026-11-16: a transient scoreboard failure must NOT poison the cache for 6h (Greece-Serbia + Switzerland-Scotland lineups never posted). Cache "miss" only when the scoreboard was fetched but the match is absent, and only for 15 min so a late-appearing match is still found. On fetch failure, cache nothing (retry next tick).
@@ -10495,12 +10567,12 @@ function srcFbFotmobScorers(det, base) { // pure: matchDetails Goal events; same
     const homeK = teamKey(base.home).k, awayK = teamKey(base.away).k;
     let detHomeIsBaseHome = null;
     if (!h0 && !h1) detHomeIsBaseHome = true;
-    else if (h0 === homeK && h1 === awayK) detHomeIsBaseHome = true;
-    else if (h0 === awayK && h1 === homeK) detHomeIsBaseHome = false;
-    else if (h0 === homeK && !h1) detHomeIsBaseHome = true;
-    else if (h0 === awayK && !h1) detHomeIsBaseHome = false;
-    else if (!h0 && h1 === awayK) detHomeIsBaseHome = true; // first header team unnamed/unkeyable, second is the away side -> the first must be home
-    else if (!h0 && h1 === homeK) detHomeIsBaseHome = false; // ... second is the home side -> the first must be away
+    else if (teamSame(h0, homeK) && teamSame(h1, awayK)) detHomeIsBaseHome = true;
+    else if (teamSame(h0, awayK) && teamSame(h1, homeK)) detHomeIsBaseHome = false;
+    else if (teamSame(h0, homeK) && !h1) detHomeIsBaseHome = true;
+    else if (teamSame(h0, awayK) && !h1) detHomeIsBaseHome = false;
+    else if (!h0 && teamSame(h1, awayK)) detHomeIsBaseHome = true; // first header team unnamed/unkeyable, second is the away side -> the first must be home
+    else if (!h0 && teamSame(h1, homeK)) detHomeIsBaseHome = false; // ... second is the home side -> the first must be away
     if (detHomeIsBaseHome === null) return [];
     const goals = evs.map((x) => ({ name: x.player?.name || "", min: Number.isFinite(+x.time) ? Math.floor(+x.time) : null, team: (detHomeIsBaseHome ? x.isHome : !x.isHome) ? base.home : base.away }));
     const hg = goals.filter((x) => x.team === base.home).length, ag = goals.filter((x) => x.team === base.away).length;
@@ -11019,7 +11091,7 @@ async function kickoffTick(env, dry = false, token = null) { // poll today's pop
   if (token) { try { await renewLease(env, "tick:lock", token); } catch {} } // 2026-11-28 (tick_overlap PR 1): renewal (a) — the 28-league fetch burst is done; extend the 90 s lease before the per-event loop posts. Best-effort: a lost lease only shortens the window (the 90 s TTL still bounds it) — the post guards still hold, so the result is ignored.
   for (const { L, items } of _byLeague) {
     for (const { e, key } of items) {
-      if (e.st === "pre" && fmStarted.has(teamKey(e.home || "").k + "|" + teamKey(e.away || "").k)) e.st = "in"; // v86: FotMob says live — override ESPN's lagging "pre" so the KO fires now, not 5 min late
+      if (e.st === "pre" && teamPairIn(fmStarted, e.home || "", e.away || "")) e.st = "in"; // v86: FotMob says live — override ESPN's lagging "pre" so the KO fires now, not 5 min late
       let prev = null; try { prev = await env.STATE.get(key); } catch {}
       let d = koDecide(prev, e, now);
       if (!d.fire && d.why === "first_seen_in") { // lineup->coverage: the pre->in flip was missed (first seen already "in") but the lineup promised coverage — fire the kickoff anyway (applies in dry mode too, so dry-run previews live behaviour; the state claim and publish stay gated on !dry)
@@ -12568,7 +12640,7 @@ async function mcGoalIdxAppend(env, key, ttl) { // 2026-11-26 (KV LIST FIX): app
 async function feedGoalMark(env, mid, sc, gt, postScore = "") { // 2026-11-24 (feed retraction): write the match-keyed posted record for a FEED-posted goal, in mcgoal: format (mcGoalKey), so mcRetractCheck can retract it exactly like a mustCover-posted goal. Returns the key or "". Never throws. TTL 24h, like mcPublish's marker. Call ONLY on confirmed hand-off (Buffer true / AP / Make accepted) — never before the publish legs, or a failed post would be marked posted. 2026-11-27 (P2-30): postScore is the FotMob-verified POST-goal scoreline "H-A" (E1's goalScore) — the pre-goal score is derived inside (post minus 1 on the credited side) so an unnamed goal gets u<hs>-<as> like mustCover's mcGoalKey, instead of "?".
   try {
     if (!mid || !sc || !gt || !gt.min || !gt.team) return "";
-    const isHome = teamKey(gt.team).k === teamKey(sc.home).k; // 2026-11-27 (P2-30): the pre-goal score from the verified post-goal score — mustCover's mcGoalKey disambiguates unnamed goals by pre-goal score (u<hs>-<as>), so the feed marker must carry the same form, not "?"
+    const isHome = teamSame(gt.team, sc.home); // 2026-11-27 (P2-30): the pre-goal score from the verified post-goal score — mustCover's mcGoalKey disambiguates unnamed goals by pre-goal score (u<hs>-<as>), so the feed marker must carry the same form, not "?"
     let preH = null, preA = null;
     { const m = /^(\d+)-(\d+)$/.exec(String(postScore || "").trim()); if (m) { preH = +m[1] - (isHome ? 1 : 0); preA = +m[2] - (isHome ? 0 : 1); if (preH < 0 || preA < 0) { preH = null; preA = null; } } } // malformed/absent/impossible score fails open to today's "?"
     const key = mcGoalKey(mid, { timeStr: String(gt.min), time: goalMin(gt.min), isHome, player: { name: gt.p || "" }, ...(preH != null ? { homeScore: preH, awayScore: preA } : {}) }, sc.home, sc.away, null);
@@ -12620,7 +12692,7 @@ async function goalMinRecheck(env, fmId, postedMins, sc) { // 2026-11-29 (audit 
     const out = new Map();
     for (const [k, ms] of postedMins) out.set(k, [...(ms || [])]);
     for (const f of flat) {
-      const isHome = homeKeys.has(f.tk), isAway = awayKeys.has(f.tk);
+      const isHome = homeKeys.has(f.tk) || teamSame(f.tk, sc.home), isAway = awayKeys.has(f.tk) || teamSame(f.tk, sc.away);
       if (!isHome && !isAway) continue; // unknown side: no ordinal, no arbitration
       if (isHome) hC++; else aC++;
       const px = await espnPressMinuteX(env, { home: sc.home, away: sc.away, hs: hC, as: aC, league: sc.league }, f.m, isHome ? sc.home : sc.away);
@@ -12657,10 +12729,9 @@ function applyPostedMinutes(goals, posted) { // override each goal's display min
           const sur = postedSurname(g.p);
           if (sur.length >= 2) {
             // E3 surname scan, with BOTH team prefixes: the canonical (Arabic) form for post-deploy triples and the legacy Latin form for pre-deploy ones. (E3 as merged scanned only the Latin prefix — it would have missed every Arabic triple this PR writes; the dedupe keeps the scan from double-adding a stored key when teamCanon === teamKey.)
-            for (const tk of [...new Set([teamCanon(g.team) + ":", teamKey(g.team).k + ":"])]) {
-              for (const [sk, ms] of posted) {
-                if (!sk.startsWith(tk) || !ms || !ms.length) continue;
-                const pk = sk.slice(tk.length);
+            for (const [sk, ms] of posted) {
+              { const ci = sk.indexOf(":"); const stk = ci < 0 ? "" : sk.slice(0, ci); if (!ms || !ms.length || !(stk === teamCanon(g.team) || teamSame(stk, g.team))) continue; // BL-04D E7: stored suffix-club team component joins
+                const pk = sk.slice(ci + 1);
                 if (!/^[a-z][a-z]+$/.test(pk)) continue; // name pk only, never u<score>/u<idx>/?
                 if (pk.slice(1) === sur) sources.push([sk, ms]);
               }
@@ -12707,7 +12778,7 @@ function espnRescueGoals(j, sc) { // PURE (2026-12-01, must-cover outage fix): E
   const det = ((j.header || {}).competitions || [{}])[0].details || [];
   const goals = det.filter((d) => d && d.clock && d.clock.displayValue && d.team && d.team.displayName && d.scoringPlay === true).map((d) => {
     let team = d.team.displayName;
-    if (d.ownGoal === true) { const k = teamKey(team).k; team = k === teamKey(sc.home).k ? sc.away : k === teamKey(sc.away).k ? sc.home : team; }
+    if (d.ownGoal === true) { team = teamSame(team, sc.home) ? sc.away : teamSame(team, sc.away) ? sc.home : team; }
     return { min: String(d.clock.displayValue).replace(/'/g, ""), team, p: (d.participants || [])[0]?.athlete?.displayName || "", pen: d.penaltyKick === true, og: d.ownGoal === true };
   });
   goals.sort((a, b) => goalMin(a.min) - goalMin(b.min));
@@ -12732,7 +12803,7 @@ async function espnRescueEvent(env, rec, home, away, lgEn, day) { // 2026-12-01 
           const cs = (e.competitions?.[0]?.competitors) || [];
           const h = cs.find((x) => x.homeAway === "home"), a = cs.find((x) => x.homeAway === "away");
           const hn = teamKey(h?.team?.displayName || "").k, an = teamKey(a?.team?.displayName || "").k;
-          if ((hn === hk && an === ak) || (hn === ak && an === hk)) { boardEv = e; break; }
+          if ((teamSame(hn, hk) && teamSame(an, ak)) || (teamSame(hn, ak) && teamSame(an, hk))) { boardEv = e; break; }
         }
         if (boardEv) break;
       }
@@ -12789,7 +12860,7 @@ async function espnGoalFtRescue(env, rec, o) { // 2026-12-01 (must-cover outage 
       if (goals.length && goals.length === +hs + +as) { // scorers block only on the exact-count gate (same as espnScorersFallback); otherwise the plain FT caption posts, exactly like the FT branch without scorers
         const per = {};
         const lines = [home, away].map((team) => {
-          const gs = goals.filter((g) => teamKey(g.team).k === teamKey(team).k);
+          const gs = goals.filter((g) => teamSame(g.team, team));
           if (!gs.length) return null;
           const by = new Map();
           for (const g of gs) { const k = g.p || `هدف ${g.min}'`; if (!by.has(k)) by.set(k, []); by.get(k).push(`${g.min}'${g.pen ? " (ركلة جزاء)" : g.og ? " (ضد مرماه)" : ""}`); }
@@ -12806,7 +12877,7 @@ async function espnGoalFtRescue(env, rec, o) { // 2026-12-01 (must-cover outage 
       let h = 0, a = 0; // running score, accumulated in chronological order — ESPN details carry no pre-goal score, so the post-goal score is counted up to this goal
       for (let i = 0; i < ev0.goals.length; i++) {
         const g = ev0.goals[i];
-        const isHome = teamKey(g.team).k === teamKey(home).k;
+        const isHome = teamSame(g.team, home);
         const credited = isHome ? home : away;
         if (isHome) h++; else a++;
         const key = mcGoalKey(rec.fmId, { timeStr: g.min, isHome, player: { name: g.p }, homeScore: h - (isHome ? 1 : 0), awayScore: a - (isHome ? 0 : 1) }, home, away, i); // SAME key shape as the FotMob path (minute + credited team + scorer) — the claim dedupes across paths
@@ -13423,7 +13494,7 @@ async function mcRetractCheck(env, det, rec, home, away, lgEn, ev, top, isFinal,
     const fmMin = (g) => (+g.time || 0) + (+g.overloadTime || 0);
     const homeK = teamCanon(home), awayK = teamCanon(away); // 2026-11-27 (P2-29): teamCanon — the stored triples' team component is teamCanon (mcGoalKey), so the retraction comparison must use the same canonicalisation or every stored goal looks "not listed" (false VARX retractions)
     const homeKLegacy = teamKey(home).k, awayKLegacy = teamKey(away).k; // 2026-11-27 (P2-29 migration): the LEGACY Latin form of each side — triples written before this deploy carry it, and they must still count as listed for 24h (the index TTL) or every pre-deploy goal gets a false VARX retraction.
-    const sideMatches = (sk, stored) => stored === sk || (sk === homeK && stored === homeKLegacy) || (sk === awayK && stored === awayKLegacy); // a stored triple matches a side in either its canonical (Arabic) or its legacy (Latin) form
+    const sideMatches = (sk, stored) => stored === sk || (sk === homeK && (stored === homeKLegacy || teamSame(stored, home))) || (sk === awayK && (stored === awayKLegacy || teamSame(stored, away))); // BL-04D E7: stored suffix-club component still counts as listed // a stored triple matches a side in either its canonical (Arabic) or its legacy (Latin) form
     // F-WAVE chunk05 P1-9: orientation resolved POSITIVELY from both header teams (same pattern as fmScorersFrom) — the old `!detHomeK || detHomeK === homeK` defaulted to "not flipped" on any name variance, flipping sideK and publishing a false "❌ إلغاء الهدف" for a goal that stands (sealed by mccorr:). Unresolvable orientation returns out with no retraction. NOTE: a future consolidation with gb-verify PR #82's fmOrient helper is possible after #82 merges — this fix is standalone on base c9e25fff, where fmOrient does not exist.
     // 2026-11-29 (Batch F Q1, trio 3/3): the no-header case ALSO holds now (it
     // used to default to "not flipped"). fmOrient itself returns null for no
@@ -13435,10 +13506,10 @@ async function mcRetractCheck(env, det, rec, home, away, lgEn, ev, top, isFinal,
     const detAwayK = teamCanon(det?.header?.teams?.[1]?.name || "");
     let detHomeIsScHome = null;
     if (!detHomeK && !detAwayK) { try { await guardLog(env, "retract_hold", "mcRetractCheck: header carries no team names — orientation unresolvable (orient_unresolved), no retraction", ["mustcover", "orient_unresolved"]); } catch {} return out; }
-    else if (detHomeK === homeK && detAwayK === awayK) detHomeIsScHome = true;
-    else if (detHomeK === awayK && detAwayK === homeK) detHomeIsScHome = false;
-    else if (detHomeK === homeK && !detAwayK) detHomeIsScHome = true;
-    else if (detHomeK === awayK && !detAwayK) detHomeIsScHome = false;
+    else if (teamSame(detHomeK, homeK) && teamSame(detAwayK, awayK)) detHomeIsScHome = true;
+    else if (teamSame(detHomeK, awayK) && teamSame(detAwayK, homeK)) detHomeIsScHome = false;
+    else if (teamSame(detHomeK, homeK) && !detAwayK) detHomeIsScHome = true;
+    else if (teamSame(detHomeK, awayK) && !detAwayK) detHomeIsScHome = false;
     if (detHomeIsScHome === null) return out;
     const sideK = (g) => { const fmHome = !!g.isHome; return (detHomeIsScHome ? fmHome : !fmHome) ? homeK : awayK; };
     const pre = (g) => { const h = +(g.homeScore ?? 0), a = +(g.awayScore ?? 0); return detHomeIsScHome ? [h, a] : [a, h]; };
@@ -13446,8 +13517,8 @@ async function mcRetractCheck(env, det, rec, home, away, lgEn, ev, top, isFinal,
     let hh = null, ha = null;
     if (ht.length === 2) {
       const h0 = teamCanon(ht[0]?.name || ""), a0 = teamCanon(ht[1]?.name || ""); // 2026-11-27 (P2-29): teamCanon (see homeK above)
-      if (h0 === homeK && a0 === awayK) { hh = +ht[0].score || 0; ha = +ht[1].score || 0; }
-      else if (h0 === awayK && a0 === homeK) { hh = +ht[1].score || 0; ha = +ht[0].score || 0; }
+      if (teamSame(h0, homeK) && teamSame(a0, awayK)) { hh = +ht[0].score || 0; ha = +ht[1].score || 0; }
+      else if (teamSame(h0, awayK) && teamSame(a0, homeK)) { hh = +ht[1].score || 0; ha = +ht[0].score || 0; }
     }
     if (hh === null) { hh = goals.filter((g) => sideK(g) === homeK).length; ha = goals.filter((g) => sideK(g) === awayK).length; }
     let corrected = 0;
@@ -13461,7 +13532,7 @@ async function mcRetractCheck(env, det, rec, home, away, lgEn, ev, top, isFinal,
       try { if (await d1ClaimGetAny(env, corrKey)) continue; } catch { continue; } // F-WAVE P0-C (2026-11-27): the claim store is unreachable — hold this correction (a re-posted correction is worse than a late one). D1 claim first, then DO/KV (the mccorr: claim is D1-claimed by mcPublish when D1 is on)
       if (goals.some((g) => Math.abs(fmMin(g) - m) <= 2 && sideMatches(sideK(g), teamK))) continue; // still listed (minute ±2) — not retracted
       const n = goals.filter((g) => fmMin(g) <= m && sideMatches(sideK(g), teamK)).length; // FotMob goals for this team up to the claimed minute
-      const isHomeSide = teamK === homeK || teamK === homeKLegacy;
+      const isHomeSide = teamK === homeK || teamK === homeKLegacy || teamSame(teamK, home);
       let proven = false;
       for (const g of goals) { // (a) P1-style: a later goal's pre-score disproves the claimed goal
         if (fmMin(g) > m + 1) { const p = pre(g); if ((isHomeSide ? p[0] : p[1]) < n + 1) { proven = true; break; } }
@@ -14522,7 +14593,7 @@ async function fotmobReferee(env, home, away, dateYmd) { // -> {name, country, c
     for (const d of [dateYmd, ymdShift(dateYmd, 1), ymdShift(dateYmd, -1)]) {
       const j = await (await fmFetch(`https://www.fotmob.com/api/data/matches?date=${d}`, FMUA, env)).json(); // 2026-12-03 (fotmob-401 fix): x-mas
       let mid = null;
-      for (const lg of (j?.leagues || [])) { for (const m of (lg.matches || [])) { const mh = teamKey(m.home?.name || "").k, ma = teamKey(m.away?.name || "").k; if ((mh === hk && ma === ak) || (mh === ak && ma === hk)) { mid = m.id; break; } } if (mid) break; } // either orientation (a source may list home/away swapped)
+      for (const lg of (j?.leagues || [])) { for (const m of (lg.matches || [])) { const mh = teamKey(m.home?.name || "").k, ma = teamKey(m.away?.name || "").k; if ((teamSame(mh, hk) && teamSame(ma, ak)) || (teamSame(mh, ak) && teamSame(ma, hk))) { mid = m.id; break; } } if (mid) break; } // either orientation (a source may list home/away swapped)
       if (!mid) continue;
       const det = await (await fmFetch(`https://www.fotmob.com/api/data/matchDetails?matchId=${mid}`, FMUA, env)).json(); // 2026-12-03 (fotmob-401 fix): x-mas
       const r = det?.content?.matchFacts?.infoBox?.Referee;
@@ -14861,7 +14932,8 @@ function stRoundGate(ev, now, played) { // pure: events [{date, st}] -> {ok, las
 function stIsSameRoundFixture(e, played) { // true = this future fixture could still belong to the round being completed: either team unlisted (unknown — fail closed) or still owing this round's game (games < rnd). Both teams at >= rnd games played means the fixture is round rnd+1 (a team plays once per round).
   const hk = teamKey(e.home || "").k, ak = teamKey(e.away || "").k;
   if (!hk || !ak) return true;
-  const hg = played.byTeam[hk], ag = played.byTeam[ak];
+  const gOf = (k, raw) => played.byTeam[k] ?? Object.entries(played.byTeam).find(([tk]) => teamSame(tk, raw || ""))?.[1]; // BL-04D E7: suffix-club table row
+  const hg = gOf(hk, e.home), ag = gOf(ak, e.away);
   if (hg == null || ag == null) return true;
   return hg < played.rnd || ag < played.rnd;
 }
@@ -14974,7 +15046,7 @@ async function stNextRoundCheck(env, L, ev, now) { // P1-15: table-aware re-chec
     if (!zones || !zones.length) return { ok: false };
     // The gate runs PER ZONE: a future fixture is judged against ITS OWN zone's table, and EVERY zone must pass. A fixture stays in a zone's run when either team plays in that zone, or when either team's name is unknown anywhere (fail closed); it is excluded from a zone's run ONLY when BOTH teams are known in some zone's table and neither plays in this zone (it belongs to another zone). (2026-11-27 fix to the first draft of this hunk: the draft's filter returned true on every branch — a no-op — so cross-group fixtures still blocked every zone; the global known-teams set is what makes the partition real.)
     const knownTeams = new Set(zones.flatMap((z) => Object.keys(z.byTeam)));
-    return { ok: zones.every((z) => { const evZ = ev.filter((e) => { const hk = teamKey(e.home || "").k, ak = teamKey(e.away || "").k; if (!hk || !ak) return true; if (z.byTeam[hk] != null || z.byTeam[ak] != null) return true; return !(knownTeams.has(hk) && knownTeams.has(ak)); }); return !!stRoundGate(evZ, now, z).ok; }) };
+    return { ok: zones.every((z) => { const evZ = ev.filter((e) => { const hk = teamKey(e.home || "").k, ak = teamKey(e.away || "").k; if (!hk || !ak) return true; const inZ = (k, raw) => z.byTeam[k] != null || Object.keys(z.byTeam).some((tk) => teamSame(tk, raw || "")); if (inZ(hk, e.home) || inZ(ak, e.away)) return true; const known = (k, raw) => knownTeams.has(k) || [...knownTeams].some((tk) => teamSame(tk, raw || "")); return !(known(hk, e.home) && known(ak, e.away)); }); return !!stRoundGate(evZ, now, z).ok; }) }; // BL-04D E7: suffix-club zone membership
   } catch { return { ok: false }; }
 }
 async function stLogGateSkip(env, lg, skip) { // P1-15: one guard line per league+reason+day — the :05 slot discards standingsRun's out[], so without this the skip is invisible. Never throws. F-WAVE chunk05 P2-20: putBatched is RESERVED here deliberately — this is a log throttle; losing the key only duplicates one guard line, with no behavioural consequence. Load-bearing markers (ftSkippedMark P1-6, feedGoalMark) must NOT use putBatched. 2026-12-11 (Part 4): refactored onto guardLogOnce — identical key/line/TTL; the only change is fail-open visibility if the throttle store itself throws.
@@ -15653,7 +15725,7 @@ function tsdbMatchEvent(list, home, away, date) { // the entry whose dateEvent =
   for (const e of list || []) {
     if (String(e.dateEvent || "") !== date) continue;
     const eh = tsdbKey(e.strHomeTeam || ""), ea = tsdbKey(e.strAwayTeam || "");
-    if ((eh === hk && ea === ak) || (eh === ak && ea === hk)) return e;
+    if ((teamSame(eh, hk) && teamSame(ea, ak)) || (teamSame(eh, ak) && teamSame(ea, hk))) return e;
   }
   return null;
 }
@@ -15704,17 +15776,11 @@ async function fmKoCheck(env, lg, dates, evs) { // evs: espnEvents-shaped [{home
   let fb = null;
   try { fb = await fotmobEvents(env, lg, dates); } catch {}
   if (!fb || !fb.length) return { evs, fixed: 0 };
-  const byKey = new Map();
-  for (const f of fb) {
-    const hk = teamKey(f.home || "").k, ak = teamKey(f.away || "").k;
-    if (!hk || !ak) continue;
-    byKey.set(hk + "|" + ak, f); byKey.set(ak + "|" + hk, f); // either orientation (a source may list home/away swapped)
-  }
   let fixed = 0;
   for (const e of evs) {
     const hk = teamKey(e.home || "").k, ak = teamKey(e.away || "").k;
     if (!hk || !ak) continue;
-    const f = byKey.get(hk + "|" + ak); if (!f || !f.date) continue;
+    const f = fb.find((x) => (teamSame(x.home || "", e.home || "") && teamSame(x.away || "", e.away || "")) || (teamSame(x.home || "", e.away || "") && teamSame(x.away || "", e.home || ""))); if (!f || !f.date) continue; // BL-04D E7: suffix-club FotMob twin, either orientation
     const ek = Date.parse(e.date), fk = Date.parse(f.date);
     if (!ek || !fk || Math.abs(ek - fk) <= 5 * 60000) continue;
     e.date = f.date; fixed++;
@@ -15830,15 +15896,15 @@ const t2Terminal = (e) => e.st === "dead" || e.done || /POSTPONED|CANCELED|CANCE
 // there is zero verification signal at all: done matches exist but NONE resolved.
 function t2StaleUnresolved(doneT, T, snap) {
   if (!snap) return [];
-  const byName = Object.fromEntries(T.rows.map((r) => [teamKey(r.en || "").k, r.id]));
-  const idsOf = (e) => (e.teams && e.teams.length ? e.teams : [byName[teamKey(e.home || "").k], byName[teamKey(e.away || "").k]].filter(Boolean));
+  const idOf = (raw) => T.rows.find((r) => teamSame(r.en || "", raw || ""))?.id; // BL-04D E7: suffix-club table row
+  const idsOf = (e) => (e.teams && e.teams.length ? e.teams : [idOf(e.home), idOf(e.away)].filter(Boolean));
   return (doneT || []).filter((e) => !idsOf(e).length).map((e) => `${e.home || "?"}-${e.away || "?"}`);
 }
 function t2Stale(doneT, T, snap) {
   if (!snap) return false;
   const byId = Object.fromEntries(T.rows.map((r) => [r.id, r.P]));
-  const byName = Object.fromEntries(T.rows.map((r) => [teamKey(r.en || "").k, r.id]));
-  const idsOf = (e) => (e.teams && e.teams.length ? e.teams : [byName[teamKey(e.home || "").k], byName[teamKey(e.away || "").k]].filter(Boolean));
+  const idOf = (raw) => T.rows.find((r) => teamSame(r.en || "", raw || ""))?.id; // BL-04D E7: suffix-club table row
+  const idsOf = (e) => (e.teams && e.teams.length ? e.teams : [idOf(e.home), idOf(e.away)].filter(Boolean));
   let resolved = 0;
   const stale = (doneT || []).some((e) => { const ids = idsOf(e); if (!ids.length) return false; resolved++; return ids.some((id) => id && snap[id] != null && !(byId[id] > snap[id])); });
   if ((doneT || []).length && !resolved) return true; // zero verification signal — fail closed
@@ -16137,7 +16203,7 @@ async function t2EspnDone(env, lg, ymd) {
 const t2EspnKey = (e) => teamKey(e.home || "").k + "|" + teamKey(e.away || "").k;
 const t2NotPlayed = (e) => /POSTPONED|CANCELED|CANCELLED|ABANDONED|SUSPENDED/i.test(e.name || "");
 function t2RoundOver(evT, espnDone) {
-  const espnOk = (e) => !!(espnDone && espnDone.has(t2EspnKey(e)));
+  const espnOk = (e) => teamPairIn(espnDone, e.home || "", e.away || ""); // BL-04D E7: suffix-club ESPN-completed twin
   const isTerm = (e) => t2Terminal(e) || espnOk(e);
   const list = evT || [];
   return { allT: !!list.length && list.every(isTerm), doneT: list.filter((e) => espnOk(e) || (e.done && !e.stale && !t2NotPlayed(e))), live: list.filter((e) => !isTerm(e)) }; // F-WAVE chunk05 P1-14: the table's "actually finished" set requires done && !stale — a merely-old, not-started fixture (oldKo heuristic) is not a result. ESPN corroboration (espnOk) is the opt-in that still counts a stale-bundle finish.
@@ -16174,7 +16240,7 @@ async function table2Tick(env, o = {}) {
       let hist; try { hist = JSON.parse((await env.STATE.get(`t2hist:${C.lg}`)) || "[]"); } catch { hist = []; } if (!Array.isArray(hist)) hist = []; const last = hist[0]; // 2026-12-03 (Wave 6 G5-F6): a corrupt history reads as empty, never throws — the data branch below then reports "data-no-history" (same as a first sighting)
       const { allT, doneT, live } = t2RoundOver(evT, espnDone);
       // P2-8 (2026-11-27): log the ESPN corroboration hit/miss for this tick — a silent name-mismatch (FotMob/ESPN spelling drift) used to disable the PR #55 fix with no trace. "corr=h/t" + the missed pairs, rendered by t2TickSummary.
-      if (espnDone) { const pend = evT.filter((e) => e.ko <= now && !t2Terminal(e)); const miss = pend.filter((e) => !espnDone.has(t2EspnKey(e))); out.push({ lg: C.lg, kind: "espn-corr", corr: `${pend.length - miss.length}/${pend.length}` + (miss.length ? " miss=" + miss.map((e) => `${e.home || "?"}-${e.away || "?"}`).join(",") : "") }); }
+      if (espnDone) { const pend = evT.filter((e) => e.ko <= now && !t2Terminal(e)); const miss = pend.filter((e) => !teamPairIn(espnDone, e.home || "", e.away || "")); out.push({ lg: C.lg, kind: "espn-corr", corr: `${pend.length - miss.length}/${pend.length}` + (miss.length ? " miss=" + miss.map((e) => `${e.home || "?"}-${e.away || "?"}`).join(",") : "") }); }
       if (evT.length && allT && doneT.length) { // today's matches are over
         const dayKey = `t2day:${C.lg}:${today}`; if (await env.STATE.get(dayKey)) { out.push({ lg: C.lg, skip: "day-sealed" }); continue; } // P2-14 (2026-11-27): the sealed-day skip leaves a trace (was a silent continue — the tick log could not tell "sealed, correct" from "never evaluated")
         const evN = await t2Day(env, C.lg, tom, 10800); if (!evN) { out.push({ lg: C.lg, skip: "t2day null (tomorrow)" }); continue; }
@@ -16767,7 +16833,7 @@ async function cxFinalTick(env, F, now, dry, out, doPost) {
     if (!/^(FT|AET|PEN|AP|Match Finished)/i.test(e.strStatus || "") || e.intHomeScore == null || e.intHomeScore === "" || e.intAwayScore == null || e.intAwayScore === "") return ""; // 2026-11-30 (g132 F4): the away score was unchecked — a null away score posted as a fabricated 0 (+"null" is 0); same bar as the home score
     b = { t1: e.strHomeTeam, t2: e.strAwayTeam, s1: +e.intHomeScore, s2: +e.intAwayScore, p1: null, p2: null, ko, win: +e.intHomeScore > +e.intAwayScore ? "h" : +e.intHomeScore < +e.intAwayScore ? "a" : null };
     crests = { h: e.strHomeTeamBadge || "", a: e.strAwayTeamBadge || "" };
-    if (!b.win && F.wiki) { const W = await cxWikiBoxes(env, F.wiki, 600); const x = (W || []).find((y) => y.win && y.p1 != null); if (x && teamKey(x.t1).k === teamKey(b.t1).k && x.s1 === b.s1 && x.s2 === b.s2) { b.p1 = x.p1; b.p2 = x.p2; b.win = x.win; } }
+    if (!b.win && F.wiki) { const W = await cxWikiBoxes(env, F.wiki, 600); const x = (W || []).find((y) => y.win && y.p1 != null); if (x && teamSame(x.t1, b.t1) && x.s1 === b.s1 && x.s2 === b.s2) { b.p1 = x.p1; b.p2 = x.p2; b.win = x.win; } }
     if (!b.win) return ""; // draw without a reliable shootout result: never guess the winner (retries until KO+5h)
   } else {
     const B = await cxWikiBoxes(env, F.page, 600); if (!B) return "";
@@ -17920,7 +17986,7 @@ const ALG_SC_RE = /Algerian Super Cup/i;
 const ALG_BIG7 = ["MC Alger", "MC Algiers", "USM Alger", "USM Algiers", "CR Belouizdad",
   "JS Kabylie", "ES Setif", "ES Sétif", "CS Constantine", "MC Oran"];
 const ALG_BIG7_K = keySet(ALG_BIG7);
-const isAlgBig7 = (n) => { const t = teamKey(n || ""); return !!t.k && !t.women && !t.youth && ALG_BIG7_K.has(t.k); };
+const isAlgBig7 = (n) => { const t = teamKey(n || ""); return !!t.k && !t.women && !t.youth && teamKeyIn(t.k, ALG_BIG7_K); };
 // Is this an Algerian domestic match? "Ligue 1" alone is ambiguous with the
 // French league — the actor disambiguates (same pattern as line 989).
 // Cup / Super Cup league strings are distinct, so they match on name alone.
@@ -17965,7 +18031,7 @@ const SAU_BIG4 = ["Al-Hilal Saudi FC", "Al Hilal", "Al-Hilal", "Al Hilal SFC",
   "Al-Qadsiah", "Al Qadsiah", "Al Qadisiyah",
   "NEOM", "Neom SC", "Neom"]; // 2026-11-24 (radical fix, audit 24 Nov — APPROVED by Momo 4 Dec 2026): NEOM 8th in debut season 2025-26, 5th/6th in 2026-27 (22 pts) — same PIF-backed riser profile as Qadsiah when it was added. Caveat: ~140K followers, zero titles, zero history — sporting merit only.
 const SAU_BIG4_K = keySet(SAU_BIG4);
-const isSauBig = (n) => { const t = teamKey(n || ""); return !!t.k && !t.women && !t.youth && SAU_BIG4_K.has(t.k); };
+const isSauBig = (n) => { const t = teamKey(n || ""); return !!t.k && !t.women && !t.youth && teamKeyIn(t.k, SAU_BIG4_K); };
 // Keys on the LEAGUE STRING only — never on team names ("Al Ahli" collides with
 // Egyptian "Al Ahly" and "Al Ahli Tripoli"; "Al Hilal" with "Al Hilal Omdurman").
 // No actor check: the must-cover path carries actor "mustcover" and /manual
@@ -18000,7 +18066,7 @@ const BRA_BIG8 = ["Flamengo", "Corinthians", "Santos", "Palmeiras",
   "Cruzeiro", "Fluminense",
   "Bahia"]; // owner 2026-11-24 (Momo): Botafogo added — 2024 Brasileirão + Libertadores champions; BOT–SAO 2026-11-23 missed every live event without it. Cruzeiro/Fluminense added 2026-11-24 (radical fix, audit 24 Nov — APPROVED by Momo 4 Dec 2026): Cruzeiro 3rd in 2025 AND 2026, 11.1M followers (above the list's own ~7M cut); Fluminense 5th/4th, 10M followers, 2023 Libertadores winners. Bahia added 2026-12-04 (Momo: "إيه، زيدو" — finished 5th, 60 pts, beat Atlético-MG 2–1 in the finale). Name kept (now 12 clubs) to avoid churning every reference.
 const BRA_BIG8_K = keySet(BRA_BIG8);
-const isBraBig = (n) => { const t = teamKey(n || ""); return !!t.k && !t.women && !t.youth && BRA_BIG8_K.has(t.k); };
+const isBraBig = (n) => { const t = teamKey(n || ""); return !!t.k && !t.women && !t.youth && teamKeyIn(t.k, BRA_BIG8_K); };
 function isBraDomestic(league, actor) {
   const L = String(league || "");
   if (BRA_CUP_RE.test(L)) return "cup";
@@ -18031,7 +18097,7 @@ const ARG_BIG6 = ["River Plate", "Club Atlético River Plate",
   "Rosario Central", "Club Atlético Rosario Central",
   "Talleres", "Club Atlético Talleres", "Talleres de Córdoba"]; // 2026-11-24 (radical fix, audit 24 Nov — APPROVED by Momo 4 Dec 2026): Rosario Central 2025 aggregate champions (66 pts), 1.83M followers (more than listed Estudiantes); Talleres 2.44M followers, runners-up 2023 AND 2024. Name kept (now 8 clubs) to avoid churning every reference.
 const ARG_BIG6_K = keySet(ARG_BIG6);
-const isArgBig = (n) => { const t = teamKey(n || ""); return !!t.k && !t.women && !t.youth && ARG_BIG6_K.has(t.k); };
+const isArgBig = (n) => { const t = teamKey(n || ""); return !!t.k && !t.women && !t.youth && teamKeyIn(t.k, ARG_BIG6_K); };
 function isArgDomestic(league, actor) {
   const L = String(league || "");
   if (ARG_SC_RE.test(L)) return "supercup";
@@ -18076,7 +18142,7 @@ const EGY_CUP_RE = /Egypt(?:ian)? Cup|كأس مصر/i;
 const EGY_LG_RE = /^Egyptian Premier League$/i; // LG_EN form only — never bare "Premier League"
 const EGY_BIG3 = ["Al Ahly", "Al Ahly SC", "El Ahly SC", "Zamalek", "Zamalek SC", "Pyramids", "Pyramids FC"];
 const EGY_BIG3_K = keySet(EGY_BIG3);
-const isEgyBig = (n) => { const t = teamKey(n || ""); return !!t.k && !t.women && !t.youth && EGY_BIG3_K.has(t.k); };
+const isEgyBig = (n) => { const t = teamKey(n || ""); return !!t.k && !t.women && !t.youth && teamKeyIn(t.k, EGY_BIG3_K); };
 function isEgyDomestic(league, actor) {
   const L = String(league || "");
   if (EGY_CUP_RE.test(L)) return "cup";
@@ -18101,7 +18167,7 @@ const arSet = (L) => new Set(L.map((x) => teamLookup(x)).filter(Boolean));
 function teamIn(n, K, which) { // exact identity: normalized key, or the same dictionary Arabic name; women / youth / reserve sides never
   if (!n) return false; const t = teamKey(n); if (t.women || t.youth || !t.k) return false;
   if (/\b(ii|b|c|castilla|atletic|atletico b|next gen|primavera|reserves?|u\d\d)$/.test(t.k) && !K.has(t.k)) return false;
-  if (K.has(t.k)) return true;
+  if (teamKeyIn(t.k, K)) return true;
   if (which === "top") TOP_AR = TOP_AR || arSet(TOP_TEAMS); else if (which === "pop") POP_AR = POP_AR || arSet(POP_TEAMS); else ALGM_AR = ALGM_AR || arSet(ALG_MEGA);
   const a = teamLookup(n); return !!a && (which === "top" ? TOP_AR : which === "pop" ? POP_AR : ALGM_AR).has(a);
 }
@@ -18264,7 +18330,7 @@ async function fpReport(env) {
 
 export const setReach = (v) => { REACH_ON = !!v; };
 export const setAfViaRelay = (v) => { AF_VIA_RELAY = !!v; }; // test hook for the AF relay flip (2026-11-21) — live flip is the AF_VIA_RELAY const (flipped true 2026-11-23)
-export { tgNorm, tgChoose, tgRetag, tgSplit, tgIndex, tagsValidate, tagsSelftest, tagsLoad, tagsRoute, tagsState, tagsReset, tagsSet, TAGS_SEED, TG_LATIN_ALLOW, kvbReset, DIAG_DROPPED, luHoldLedger, luTally, kvbAllow, KVB_CRIT, KVB_HARD, KVB_SOFT, subReset, subCount, subBudgetOk, SUB_NONCRITICAL_STOP, runCtx, runReset, SUB_LIM, MC_BUDGET_RESERVE, mcBudgetLeft, mcBudgetGuard, mcCountedFetch, espnRescueGoals, espnRescueEvent, espnGoalFtRescue, hasBait, reachClean, kvFlush, kvFlushInner, guardFlush, guardLog, foRecord, foEvaluate, kvCacheClear, KV_LIMITS, KV_GW_RESERVE, CAF_LG, CAF_LG_NAMES, CAF_LOGO_KEYS, CAF_OFFICIAL, cafEmbL, cafMarkL, cafLayerId, cxLogoL, xl, xurlBig, csz, CARD_AR_F, CARD_COMP_F, isTopTeam, isTopMatch, isPopTeam, topLine, popular, leagueAr, capUndo, capDayKey, fpPlan, fpMegaFrom, fpFlush, fpNote, fpDaily, fpReport, fpQuiet, fpAlign, fpIsNU, FP, TOP_RE, send2, send2Ok, publishAlbum, albDrain, albQueue, ALB_MAX_TRIES, ALB_RETRY_MS, holdUntil, capAllowed, dayCap, threeClockOk, luKey, goalEvKey, goalEvKeyOld, claimGoalScoreKey, koPostedKey, koClaimKey, koClaimTake, koClaimRelease, koClaimMarkPosted, koSealedFor, koSealSource, hasInMatchPost, tickCommitOk, teamCanon, pruneClaimMem, t2Publish, markT2HistSnap, safeKvJson, t2Claim, t2SealOk, pubOff, t2RoundAlbum, scorersCapture, dzHM, asList, crestFor, crestWarm, crestMatch, crestList, crestInitials, crestFotmob, fmBadgeId, FM_BADGE_SEED, FM_BADGE_ALIAS, cardCrests, nmReview, crestLayers, NAT_ISO, sha16, canonJson, claimOnce, claimMany, unclaim, unclaimIf, unclaimAll, tickLockInfo, tickOutage, tickLockRead, TICK_LOCK_TTL_MS, renewLease, renewLeaseOrThrow, LEASE_LOST, TICK_LEASE_TTL, evKey, evClaimTtl, evGoalMinKey, evMinKey, minScorerKey, claimMinKeys, zernioFind, ytRun, ytParseTeams, fixturesRun, scorersRun, onThisDayRun, spHandle, spDecide, spFresh, postStory, storyDrain, ftStar, playerPk, ppLayers, portraitFor, getLastSc, SP, spDO, isBanned, uaeOk, uaeLive, uaeFor, wrapState, kcHandle, kvUsage, KV_ONLY, _setBanUae, run, bufferPost, bufferPost0, zernioPost, zernioAcctForHealth, zernioTestAccounts, zernioTestCreate, woopPost, shapelessPost, hermosoPost, classifyFbErr, pubHealth, cxSetBudget, cxFmCrest, cupsTick, cxCupJob, cxActive, cxGroupTick, cxRoundTick, cxFinalTick, cxFinalPost, cxRoundTies, cxMatchCard, cxMatchLayers, cxStandings, cxCards, cxGroupLayers, cxChain, cxNames, cxWikiBoxes, cxClinched, cxCrestPrep, cxPrep, cxPublish, cxComps, CX_SAUDI, CX_AFRICA, CX_GROUPS, CX_ROUNDS, CX_FINALS, CUPS_WIN, bracketRun, cupDay, cupRun, cupNote, cupSide, roundAr, table2Tick, standingsRun, stRoundGate, stTableSig, stPlayoffStage, stPlayoffKey, stPlayoffParseLeague, stPlayoffData, stZoneKey, t2Form, t2Standings, t2Layers, t2Render, t2Caption, t2EspnDone, t2RoundOver, t2TickSummary, t2Stale, t2StaleUnresolved, T2_COMPS, TEAMS, TEAMS_EXTRA, NM_DROP, teamKey, playerKey, toArabic, HT_RESUME_LINE, resolve, resolveCheap, EMERALD_ON, emeraldCardUrl, VAR_CARD, varCardUrl, emeraldStatsCardUrl, emeraldFixtureCard, emeraldLineupLayers, emFit, emGoalOf, emRedOf, emZone, emeraldLineupsUrl, emeraldEndroundCard, endroundZonesFromNotes, endroundZonesFor, guardLogOnce, ST_POST_MAX_AGE_MS, endroundPayload, endroundPayloadFromT2, endroundArNames, endroundForm, endroundCrest, t2LeagueGames, ENDROUND_RENDER_URL, ENDROUND_ZONES, ENDROUND_BASE, classifyRenderOutcome, prewarmRenderTable, ENDROUND_COOLDOWN_MEMO, ENDROUND_RETRY_DELAY_MS, endroundCooldownResetForTest, cardImageFor, xurlSplit, cardUrl, firstGoodImage, scorersBlock, goalInfo, espnScorersFallback, espnFinalCheck, espnLiveCheck, fotmobScorersByTeams, verifyFeedGoal, verifyEspnGoal, espnPressMinute, espnPressMinuteX, feedGoalMark, verifyGoalDecide, goalScorerRewrite, verifyFtDecide, verifyFeedFt, verifyHtDecide, verifyFeedHt, htGoalGate, countHeldGoalKeys, htGoalGateMc, verifyRedDecide, verifyPenDecide, verifyVarDecide, verifyFeedRed, verifyFeedPen, verifyFeedVar, redInfo, penInfo, varInfo, fmPlayerMatch, verifyFeedKo, verifyKoDecide, koDropKey, koDropMark, koDroppedFor, fixtureTruthDecide, fixtureTruth, liveTruthFor, koVerdict, mappingHealth, mappingHealthTick, COVERED_LG_PROBES, postFixtureRecord, phantomAudit, verifyAfGoal, afGoalDecide, afFindFixture, afLeagueForFm, afTeamMatch, afFetch, afFixtures, feedLeagueKey, fmFindMatch, fmClock, goalMin, fmMinStr, fmEventTime, parseScore, fmScorersFrom, fmShootout, tr, pl, teamLookup, playerLookup, guardText, guardImageUrl, translitName, phonOK, resolveNames, goodAr, NON_ARABIC_LETTERS, PLAYERS_AR, isBadScorer, tagify, bigTeam, coachOf, badCoachName, groupedLines, POSRANK, POSGRP_AR, ESPN_POS, koDtLine, espnStatsFor, fmStatsFrom, verifyFtStats, statsCardUrl, statsScorerLayout, fifaRankingFetch, fifaRankingFetchFifa, fifaRankingFetchWiki, fifaIsoDate, fotmobReferee, refereeLine, fmStartedSet, FM_LG, fmMatchLeagues, fmLgKey, fmLiveRecs, fmFinishedRecs, fmDetails, fmDayBundle, fmBundleFetchedAt, fmKoEvent, FM_FT_ONLY, fmMd5Hex, fmXmasFor, fmXmasForSet, fmFetch, fmXmasConsts, fmXmasResetForTest, fmXmasRederive, fmXmasParseChunk, fmXmasParseBuildId, fmXmasShapeOk, fmXmasRederiveCandidate, fmLoadConstants, fmValidateAndStore, fmXmasRefreshLast200, fmXmasKvRead, fmXmasSelectCandidate, fmLog, fmBundleFinished, rankingCardUrl, rankingCaption, rankingTick, rankingSeed, uefaPotwParse, uefaPotwFetch, fmTotwSlot, fmTotwPick, fmTotwFromDetails, awardsRound, AWARDS_CURSOR_KEY, AWARDS_BACKFILL_MAX, potwCaption, totwCaption, potwCardUrl, totwCardUrl, awardsTick, AWARDS_AR, fifaRowAr, fifaDateStr, kickoffTick, coldBurstPlan, SRC_FLOOR, BOARDS_CAP, koDecide, koGatePass, koArgPlayoff, PLAYOFF_KO_MAX_AGE_MS, KO_TRUTH_RESCUE_MS, koHeldKey, logTickSkips, lineupKoWatch, gateDropReason, koCaption, koFetchDay, t2Day, espnEvents, espnIdFor, fotmobDay, fotmobEvents, koKey, koSharedKey, koFmKey, koPublish, fmFindByTeams, fmUnavailableHit, fmIsStaleLive, FM_STALE_LIVE_MS, fmLineupsFrom, fmLineupType, fmLineupTypeEx, xiIndex, xiEntries, xiPair, jNum, lev1, sameXi, xiDelta, fmLineupsByTeams, fmUnavailableNames, lineupRun, lineupSkipOf, mustCoverTick, mcPublish, mcGoalKey, mcRedKey, isRedCard, isSecondYellow, postedGoalMinutes, applyPostedMinutes, goalMinRecheck, postedGoalKey, mcRetractCheck, mcGoalIdxAppend, mcGoalKeyParts, mcGoalScore, mcWrite, mcGet, mcDay, truthBlockKeyFm, truthBlockKeyPair, truthBlockWrite, isBlocked, trustGet, trustDec, trustBump, trustReset, TRUTH_BLOCK_TTL, TRUTH_TRUST_START, TRUTH_DROP_STATES, TRUTH_HOLD_STATES, concacafImportantNow, isSauDomestic, sauImportantMatch, isBraDomestic, braImportantMatch, isArgDomestic, argImportantMatch, isEgyDomestic, egyImportantMatch, isNewLeagueCup, isCupFinal, cupFinalRound, isEgyBig, isBraBig, isArgBig, isArgPlayoffRound, isAlgBig7, isSauBig, LG_EN, ESPN_LG, ESPN_FALLBACK_LG, ESPN_SLUG, espnSlug, makeAccept, extractFbPostId, bumpOkDay, refundMonthly, kcIncr, foPost, manualFtTick, manualRound, AMPUTEE_WC, NBA_AR, NBA_CARD_SUMMARY, NBA_CARD_MATCH, nbaFetchDay, nbaPhase, nbaSummaryTick, nbaGameTick, nbaCardUrl, nbaParseEvent, nbaSummaryCaption, nbaGameCaption, nbaSeriesLine, NBA_TEAMS, nbaResolveTri, nbaCanonicalId, nbaSameGame, nbaEtDate, nbaPreDispatchFailure, NBA_ID_LEGACY_UNTIL, NBA_SERIES_PHASES, nbaSeriesRecord, nbaPost, nbaClaimLeg, nbaSeriesId, cleanTeamAr, gemName, cleanAr, wdLabels, lev, LR, feedJob, feedSplitTick, feedSplitStart, feedSplitFinish, feedSelfUrl, feedCallSelf, feedCallVia, feedHasTransport, feedWatchdogStale, feedAuthOk, FEED_SPLIT_STALE_MS, FEED_SPLIT_TIMEOUT_MS, d1On, d1ClaimOne, d1ClaimMany, d1MarkGoal, d1MarkClaim, d1Unclaim, d1BlockDelete, d1BlockHas, d1ClaimGet, d1ClaimGetMany, d1PostedTriples, d1PostedTriplesAll, d1ClaimGetAny, claimHeld, claimHeldMany, claimHeldFb, d1RoundGet, d1RoundPut, d1RoundPutSafe, d1RoundPosted, d1SnapGet, d1GuardInsert, d1GuardRead, d1GuardReadFm, guardFilterFm, d1Cleanup, d1Reconcile, d1Backfill, d1NoteFallback, d1NoteFallbackMany, d1FbAdd, d1FbAddMany, d1FbList, d1FbLock, d1FbUnlock, d1FbClear, d1FbRemove, d1CancelFallbacks, d1MirrorAdd, d1MirrorList, d1MirrorRemove, d1MirrorReconcile, D1_MIRROR_KEY, guardBufRestore, kcPrune, D1_FB_KEY, guardLogRows, GUARD_LOG_KEEP_ROWS, stNextRoundCheck, stFmTableRows, stFmStandingsParse, stFmStandingsTables, FM_STANDINGS, stWikiRowsFromText, ftSkippedMark, bannedDropLog, FEED_KO_MAX_AGE_MS, actorStaleCheck, COACH_OVERRIDES, coachOverrideFor, nameFits, skelH, nameOK, bareFirstName, FIRST_N, PLAYERS_TEAM, PLAYERS_AR_VALUES, bareNameOverride, BARE_NAME_OVERRIDES, plc, NM_W, NICK, f_isRepost, tsdbParseKo , penCardUrl, CHOSEN_BASE, nbaNightCardUrl, nbaMatchCardUrl, emeraldScorersCardUrl, albumCoverCardUrl, albumSlideCardUrl , LU_CARD_RESERVE , luCardAttempts }
+export { tgNorm, tgChoose, tgRetag, tgSplit, tgIndex, tagsValidate, tagsSelftest, tagsLoad, tagsRoute, tagsState, tagsReset, tagsSet, TAGS_SEED, TG_LATIN_ALLOW, kvbReset, DIAG_DROPPED, luHoldLedger, luTally, kvbAllow, KVB_CRIT, KVB_HARD, KVB_SOFT, subReset, subCount, subBudgetOk, SUB_NONCRITICAL_STOP, runCtx, runReset, SUB_LIM, MC_BUDGET_RESERVE, mcBudgetLeft, mcBudgetGuard, mcCountedFetch, espnRescueGoals, espnRescueEvent, espnGoalFtRescue, hasBait, reachClean, kvFlush, kvFlushInner, guardFlush, guardLog, foRecord, foEvaluate, kvCacheClear, KV_LIMITS, KV_GW_RESERVE, CAF_LG, CAF_LG_NAMES, CAF_LOGO_KEYS, CAF_OFFICIAL, cafEmbL, cafMarkL, cafLayerId, cxLogoL, xl, xurlBig, csz, CARD_AR_F, CARD_COMP_F, isTopTeam, isTopMatch, isPopTeam, topLine, popular, leagueAr, capUndo, capDayKey, fpPlan, fpMegaFrom, fpFlush, fpNote, fpDaily, fpReport, fpQuiet, fpAlign, fpIsNU, FP, TOP_RE, send2, send2Ok, publishAlbum, albDrain, albQueue, ALB_MAX_TRIES, ALB_RETRY_MS, holdUntil, capAllowed, dayCap, threeClockOk, luKey, goalEvKey, goalEvKeyOld, claimGoalScoreKey, koPostedKey, koClaimKey, koClaimTake, koClaimRelease, koClaimMarkPosted, koSealedFor, koSealSource, hasInMatchPost, tickCommitOk, teamCanon, pruneClaimMem, t2Publish, markT2HistSnap, safeKvJson, t2Claim, t2SealOk, pubOff, t2RoundAlbum, scorersCapture, dzHM, asList, crestFor, crestWarm, crestMatch, crestList, crestInitials, crestFotmob, fmBadgeId, FM_BADGE_SEED, FM_BADGE_ALIAS, cardCrests, nmReview, crestLayers, NAT_ISO, sha16, canonJson, claimOnce, claimMany, unclaim, unclaimIf, unclaimAll, tickLockInfo, tickOutage, tickLockRead, TICK_LOCK_TTL_MS, renewLease, renewLeaseOrThrow, LEASE_LOST, TICK_LEASE_TTL, evKey, evClaimTtl, evGoalMinKey, evMinKey, minScorerKey, claimMinKeys, zernioFind, ytRun, ytParseTeams, fixturesRun, scorersRun, onThisDayRun, spHandle, spDecide, spFresh, postStory, storyDrain, ftStar, playerPk, ppLayers, portraitFor, getLastSc, SP, spDO, isBanned, uaeOk, uaeLive, uaeFor, wrapState, kcHandle, kvUsage, KV_ONLY, _setBanUae, run, bufferPost, bufferPost0, zernioPost, zernioAcctForHealth, zernioTestAccounts, zernioTestCreate, woopPost, shapelessPost, hermosoPost, classifyFbErr, pubHealth, cxSetBudget, cxFmCrest, cupsTick, cxCupJob, cxActive, cxGroupTick, cxRoundTick, cxFinalTick, cxFinalPost, cxRoundTies, cxMatchCard, cxMatchLayers, cxStandings, cxCards, cxGroupLayers, cxChain, cxNames, cxWikiBoxes, cxClinched, cxCrestPrep, cxPrep, cxPublish, cxComps, CX_SAUDI, CX_AFRICA, CX_GROUPS, CX_ROUNDS, CX_FINALS, CUPS_WIN, bracketRun, cupDay, cupRun, cupNote, cupSide, roundAr, table2Tick, standingsRun, stRoundGate, stTableSig, stPlayoffStage, stPlayoffKey, stPlayoffParseLeague, stPlayoffData, stZoneKey, t2Form, t2Standings, t2Layers, t2Render, t2Caption, t2EspnDone, t2RoundOver, t2TickSummary, t2Stale, t2StaleUnresolved, T2_COMPS, TEAMS, TEAMS_EXTRA, NM_DROP, teamKey, teamSame, playerKey, toArabic, HT_RESUME_LINE, resolve, resolveCheap, EMERALD_ON, emeraldCardUrl, VAR_CARD, varCardUrl, emeraldStatsCardUrl, emeraldFixtureCard, emeraldLineupLayers, emFit, emGoalOf, emRedOf, emZone, emeraldLineupsUrl, emeraldEndroundCard, endroundZonesFromNotes, endroundZonesFor, guardLogOnce, ST_POST_MAX_AGE_MS, endroundPayload, endroundPayloadFromT2, endroundArNames, endroundForm, endroundCrest, t2LeagueGames, ENDROUND_RENDER_URL, ENDROUND_ZONES, ENDROUND_BASE, classifyRenderOutcome, prewarmRenderTable, ENDROUND_COOLDOWN_MEMO, ENDROUND_RETRY_DELAY_MS, endroundCooldownResetForTest, cardImageFor, xurlSplit, cardUrl, firstGoodImage, scorersBlock, goalInfo, espnScorersFallback, espnFinalCheck, espnLiveCheck, fotmobScorersByTeams, verifyFeedGoal, verifyEspnGoal, espnPressMinute, espnPressMinuteX, feedGoalMark, verifyGoalDecide, goalScorerRewrite, verifyFtDecide, verifyFeedFt, verifyHtDecide, verifyFeedHt, htGoalGate, countHeldGoalKeys, htGoalGateMc, verifyRedDecide, verifyPenDecide, verifyVarDecide, verifyFeedRed, verifyFeedPen, verifyFeedVar, redInfo, penInfo, varInfo, fmPlayerMatch, verifyFeedKo, verifyKoDecide, koDropKey, koDropMark, koDroppedFor, fixtureTruthDecide, fixtureTruth, liveTruthFor, koVerdict, mappingHealth, mappingHealthTick, COVERED_LG_PROBES, postFixtureRecord, phantomAudit, verifyAfGoal, afGoalDecide, afFindFixture, afLeagueForFm, afTeamMatch, afFetch, afFixtures, feedLeagueKey, fmFindMatch, fmClock, goalMin, fmMinStr, fmEventTime, parseScore, fmScorersFrom, fmShootout, tr, pl, teamLookup, playerLookup, guardText, guardImageUrl, translitName, phonOK, resolveNames, goodAr, NON_ARABIC_LETTERS, PLAYERS_AR, isBadScorer, tagify, bigTeam, coachOf, badCoachName, groupedLines, POSRANK, POSGRP_AR, ESPN_POS, koDtLine, espnStatsFor, fmStatsFrom, verifyFtStats, statsCardUrl, statsScorerLayout, fifaRankingFetch, fifaRankingFetchFifa, fifaRankingFetchWiki, fifaIsoDate, fotmobReferee, refereeLine, fmStartedSet, FM_LG, fmMatchLeagues, fmLgKey, fmLiveRecs, fmFinishedRecs, fmDetails, fmDayBundle, fmBundleFetchedAt, fmKoEvent, FM_FT_ONLY, fmMd5Hex, fmXmasFor, fmXmasForSet, fmFetch, fmXmasConsts, fmXmasResetForTest, fmXmasRederive, fmXmasParseChunk, fmXmasParseBuildId, fmXmasShapeOk, fmXmasRederiveCandidate, fmLoadConstants, fmValidateAndStore, fmXmasRefreshLast200, fmXmasKvRead, fmXmasSelectCandidate, fmLog, fmBundleFinished, rankingCardUrl, rankingCaption, rankingTick, rankingSeed, uefaPotwParse, uefaPotwFetch, fmTotwSlot, fmTotwPick, fmTotwFromDetails, awardsRound, AWARDS_CURSOR_KEY, AWARDS_BACKFILL_MAX, potwCaption, totwCaption, potwCardUrl, totwCardUrl, awardsTick, AWARDS_AR, fifaRowAr, fifaDateStr, kickoffTick, coldBurstPlan, SRC_FLOOR, BOARDS_CAP, koDecide, koGatePass, koArgPlayoff, PLAYOFF_KO_MAX_AGE_MS, KO_TRUTH_RESCUE_MS, koHeldKey, logTickSkips, lineupKoWatch, gateDropReason, koCaption, koFetchDay, t2Day, espnEvents, espnIdFor, fotmobDay, fotmobEvents, koKey, koSharedKey, koFmKey, koPublish, fmFindByTeams, fmUnavailableHit, fmIsStaleLive, FM_STALE_LIVE_MS, fmLineupsFrom, fmLineupType, fmLineupTypeEx, xiIndex, xiEntries, xiPair, jNum, lev1, sameXi, xiDelta, fmLineupsByTeams, fmUnavailableNames, lineupRun, lineupSkipOf, mustCoverTick, mcPublish, mcGoalKey, mcRedKey, isRedCard, isSecondYellow, postedGoalMinutes, applyPostedMinutes, goalMinRecheck, postedGoalKey, mcRetractCheck, mcGoalIdxAppend, mcGoalKeyParts, mcGoalScore, mcWrite, mcGet, mcDay, truthBlockKeyFm, truthBlockKeyPair, truthBlockWrite, isBlocked, trustGet, trustDec, trustBump, trustReset, TRUTH_BLOCK_TTL, TRUTH_TRUST_START, TRUTH_DROP_STATES, TRUTH_HOLD_STATES, concacafImportantNow, isSauDomestic, sauImportantMatch, isBraDomestic, braImportantMatch, isArgDomestic, argImportantMatch, isEgyDomestic, egyImportantMatch, isNewLeagueCup, isCupFinal, cupFinalRound, isEgyBig, isBraBig, isArgBig, isArgPlayoffRound, isAlgBig7, isSauBig, LG_EN, ESPN_LG, ESPN_FALLBACK_LG, ESPN_SLUG, espnSlug, makeAccept, extractFbPostId, bumpOkDay, refundMonthly, kcIncr, foPost, manualFtTick, manualRound, AMPUTEE_WC, NBA_AR, NBA_CARD_SUMMARY, NBA_CARD_MATCH, nbaFetchDay, nbaPhase, nbaSummaryTick, nbaGameTick, nbaCardUrl, nbaParseEvent, nbaSummaryCaption, nbaGameCaption, nbaSeriesLine, NBA_TEAMS, nbaResolveTri, nbaCanonicalId, nbaSameGame, nbaEtDate, nbaPreDispatchFailure, NBA_ID_LEGACY_UNTIL, NBA_SERIES_PHASES, nbaSeriesRecord, nbaPost, nbaClaimLeg, nbaSeriesId, cleanTeamAr, gemName, cleanAr, wdLabels, lev, LR, feedJob, feedSplitTick, feedSplitStart, feedSplitFinish, feedSelfUrl, feedCallSelf, feedCallVia, feedHasTransport, feedWatchdogStale, feedAuthOk, FEED_SPLIT_STALE_MS, FEED_SPLIT_TIMEOUT_MS, d1On, d1ClaimOne, d1ClaimMany, d1MarkGoal, d1MarkClaim, d1Unclaim, d1BlockDelete, d1BlockHas, d1ClaimGet, d1ClaimGetMany, d1PostedTriples, d1PostedTriplesAll, d1ClaimGetAny, claimHeld, claimHeldMany, claimHeldFb, d1RoundGet, d1RoundPut, d1RoundPutSafe, d1RoundPosted, d1SnapGet, d1GuardInsert, d1GuardRead, d1GuardReadFm, guardFilterFm, d1Cleanup, d1Reconcile, d1Backfill, d1NoteFallback, d1NoteFallbackMany, d1FbAdd, d1FbAddMany, d1FbList, d1FbLock, d1FbUnlock, d1FbClear, d1FbRemove, d1CancelFallbacks, d1MirrorAdd, d1MirrorList, d1MirrorRemove, d1MirrorReconcile, D1_MIRROR_KEY, guardBufRestore, kcPrune, D1_FB_KEY, guardLogRows, GUARD_LOG_KEEP_ROWS, stNextRoundCheck, stFmTableRows, stFmStandingsParse, stFmStandingsTables, FM_STANDINGS, stWikiRowsFromText, ftSkippedMark, bannedDropLog, FEED_KO_MAX_AGE_MS, actorStaleCheck, COACH_OVERRIDES, coachOverrideFor, nameFits, skelH, nameOK, bareFirstName, FIRST_N, PLAYERS_TEAM, PLAYERS_AR_VALUES, bareNameOverride, BARE_NAME_OVERRIDES, plc, NM_W, NICK, f_isRepost, tsdbParseKo , penCardUrl, CHOSEN_BASE, nbaNightCardUrl, nbaMatchCardUrl, emeraldScorersCardUrl, albumCoverCardUrl, albumSlideCardUrl , LU_CARD_RESERVE , luCardAttempts }
 export const getCard = () => CARD;
 export const getKvLvl = () => KV_LVL;
 export const setDoQPct = (v) => { DO_Q_PCT = +v || 0; DO_Q_AT = Date.now(); }; // DO RADICAL (2026-11-19): test hook — set the DO-usage signal directly
