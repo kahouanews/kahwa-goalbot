@@ -799,7 +799,10 @@ console.log("== C-TTL-02 / C-TTL-03 ==");
     await runFeed(env, false);
     check("C-TTL-02 feed: 41-min-old HT posts nothing", posted.length - m0 === 0);
     const g = await readGuardLog();
-    check("C-TTL-02 feed: 41-min-old HT is stale_dropped", g.some((x) => x.what === "stale_drop"), JSON.stringify(g.map((x) => x.what).slice(-6)));
+    // BL-04D E7 PR-2: a 41-min-old HT whose match is still AT half-time
+    // recovers (clock-ht) instead of stale_drop; it still posts nothing
+    // here (KO-order hold — no KO sealed in this env).
+    check("C-TTL-02 feed: 41-min-old HT at HT clock recovers, not stale_dropped", g.some((x) => x.what === "ht_late_recovery") && !g.some((x) => x.what === "stale_drop"), JSON.stringify(g.map((x) => x.what).slice(-6)));
   }
   {
     bsky = new Map([[SAUDI, [{ uri: "g-old", at: iso(37), text: GOAL_RON }]]]);
