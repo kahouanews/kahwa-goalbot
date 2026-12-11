@@ -1,6 +1,6 @@
 // Contract tests — CONTRACT.md §14 items 3+6(b), 11 Dec 2026 (owner order;
 // adjudicated by agents without the trio, Infinall down).
-// Clauses covered: C-KO-08, C-KO-09 (OPEN-14 closed), C-D1-06 (OPEN-28
+// Clauses covered: C-KO-08, C-KO-09, C-KO-10, C-KO-11 (OPEN-14 closed), C-D1-06 (OPEN-28
 // closed), C-INV-07, C-KO-05, C-DO-04, C-GATE-04, C-GATE-08, C-PUB-01
 // (make_failed ruled in). Evidence: worker.js at 54277a8c; appendix A §A.11.
 // Run: node contract/test-contract-s14-items36-2026-12-11.mjs (repo root).
@@ -101,7 +101,9 @@ const fnBody = (name) => {
 
 // ---- C-GATE-04 / C-GATE-08 pins (behaviour asserted in remainder-static) ----
 {
-  for (const n of ["MC Algiers", "USM Algiers", "Czech Republic", "Czechia"])
+  for (const n of ["MC Algiers", "USM Algiers", "Czech Republic", "Czechia",
+                   "Man Utd", "Bayern", "Dortmund", "Paris SG", "Inter Milan",
+                   "Internazionale", "Olympique Marseille", "Tottenham Hotspur", "Spurs"])
     ok(`C-GATE-04 BIG holds "${n}"`, src.includes(`"${n}"`));
   ok("C-GATE-08 clause states 6 clubs / 9 keys",
     contract.includes("six** clubs") && contract.includes("**nine** distinct"));
@@ -113,6 +115,14 @@ const fnBody = (name) => {
   ok("C-PUB-01 make_failed returned as why (send2)", src.includes('why: "make_failed"'));
   ok("C-PUB-01 make_failed in caller failure sets",
     (src.match(/via === "make_failed"/g) || []).length >= 3);
+}
+
+// ---- C-KO-10 / C-KO-11: caller bounds + memoisation ----
+{
+  ok("C-KO-10 mustCover ko_order_release exists", src.includes('"ko_order_release"'));
+  ok("C-KO-10 lone FT does not self-seal (log-only counter)", src.includes('"seal_terminal_would_fire"'));
+  ok("C-KO-11 memo key is fmId:day", src.includes('o.fmId ? String(o.fmId)') && src.includes("__koSealMemo.set(memoK, src)"));
+  ok("C-PUB-14 make_failed via-object documented", contract.includes('{via: "make_failed"}'));
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);

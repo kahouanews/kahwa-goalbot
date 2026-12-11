@@ -262,7 +262,10 @@ L844 (now L1019), is NOT about KO sealing. It is a comment inside
 check for them stays as-is" — "them" = the legacy standings keys,
 "seal check" = the standings round-seal check. There is NO KO
 seal-source order in the evidence because L844 never described one.
-What the code DOES have is a KO DECISION chain (below): the detector
+CORRECTION (11 Dec 2026, items 3+6(b)): that premise was wrong — the
+extractor missed the Auxerre choke point `koSealSource`/`koSealedFor`/
+`hasInMatchPost`; see §A.11, which supersedes this section. What the code
+DOES have is a KO DECISION chain (below): the detector
 (`kickoffTick`, ESPN + FotMob + 365Scores) and the feed verifier
 (`verifyFeedKo` → `fixtureTruth` → FotMob matchDetails), gated by
 `koDecide` (pre→in flip), `koGatePass` (league/both-big gates) and
