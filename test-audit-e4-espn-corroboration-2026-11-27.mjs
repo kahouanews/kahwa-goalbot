@@ -334,7 +334,9 @@ console.log("== C. mustCoverTick end-to-end (26 Nov: Juventus + Celtic FTs land)
   const env = makeEnv(BASE_ENV);
   await seedMcDayEmpty(env); // NO lineup seed — the records come from the finished-records sweep, as on 26 Nov
   const mark0 = posted.length;
-  const out = await mustCoverTick(env, false);
+  const out1 = await mustCoverTick(env, false); // BL-04D E10 Q3: scorers not landed -> scorer_defer, no 45s sleep
+  checkBool("C0 first tick defers both FTs (scorer_defer, nothing posted)", out1.filter((o) => o.skip === "scorer_defer").length === 2 && posted.length === mark0, JSON.stringify(out1.map((o) => [o.fmId, o.kind, o.skip || o.posted])));
+  const out = await mustCoverTick(env, false); // next tick: one defer spent, FTs post
   const ftJ = out.find((o) => o.kind === "ft" && String(o.fmId) === "6112252");
   const ftC = out.find((o) => o.kind === "ft" && String(o.fmId) === "6112359");
   checkBool("C1 Juventus FT posts via ESPN corroboration (stale det, bundle finished)", ftJ && ftJ.posted === true, JSON.stringify(out.map((o) => [o.fmId, o.kind, o.skip || o.posted])));
@@ -345,9 +347,9 @@ console.log("== C. mustCoverTick end-to-end (26 Nov: Juventus + Celtic FTs land)
   checkBool("C6 mcft: markers set (no re-post next tick)", (await env.STATE.get("mcft:6112252")) === "1" && (await env.STATE.get("mcft:6112359")) === "1");
   checkBool("C7 NO block written for either fixture", !(await isBlocked(env, { fmId: 6112252, home: "Juventus", away: "Omonia Nicosia", day: TODAY })) && !(await isBlocked(env, { fmId: 6112359, home: "Torreense", away: "Celtic", day: TODAY })));
   const g = await readGuardLog();
-  checkBool("C8 guard log records truth_postponed-late-espn x2 (the override is visible)", g.filter((x) => x.what === "truth_postponed-late-espn").length === 2, JSON.stringify(g.map((x) => x.what)));
+  checkBool("C8 guard log records truth_postponed-late-espn x4 (both ticks, the override is visible)", g.filter((x) => x.what === "truth_postponed-late-espn").length === 4, JSON.stringify(g.map((x) => x.what)));
   checkBool("C9 no truth_postponed-late hold logged for either fixture", !g.some((x) => x.what === "truth_postponed-late"), JSON.stringify(g.map((x) => x.what)));
-  checkBool("C10 2 FTs queued (<3): the 45 s sleeps still fire (2 x 45000 recorded)", sleepDelays.filter((d) => d === 45000).length === 2, JSON.stringify(sleepDelays));
+  checkBool("C10 BL-04D E10 Q3: ZERO 45000 sleeps (defer/requeue instead of sleeping)", !sleepDelays.includes(45000), JSON.stringify(sleepDelays));
 }
 
 // ---------- (D) CRB pre-KO postponed still DROPs ----------
@@ -419,13 +421,15 @@ console.log("== G. >=3 FTs queued -> 45 s sleep skipped ==");
   const env = makeEnv(BASE_ENV);
   await seedMcDayEmpty(env);
   const mark0 = posted.length;
+  const out1 = await mustCoverTick(env, false); // BL-04D E10 Q3: first tick scorer_defer x3
+  checkBool("G0 first tick defers all 3 FTs (scorer_defer)", out1.filter((o) => o.skip === "scorer_defer").length === 3, JSON.stringify(out1.map((o) => [o.fmId, o.kind, o.skip || o.posted])));
   const out = await mustCoverTick(env, false);
   const fts = out.filter((o) => o.kind === "ft" && o.posted === true);
   checkBool("G1 all 3 FTs post (Marseille, Olympiacos–Milan, Feyenoord–PSV)", fts.length === 3, JSON.stringify(out.map((o) => [o.fmId, o.kind, o.skip || o.posted])));
   checkBool("G2 exactly 3 posts went out", posted.length - mark0 === 3, JSON.stringify(posted.map((t) => t.slice(0, 60))));
   checkBool("G3 ZERO 45000 sleeps recorded (straight to ESPN fallback)", !sleepDelays.includes(45000), JSON.stringify(sleepDelays));
   const g = await readGuardLog();
-  checkBool("G4 guard log records truth_postponed-late-espn x3", g.filter((x) => x.what === "truth_postponed-late-espn").length === 3, JSON.stringify(g.map((x) => x.what)));
+  checkBool("G4 guard log records truth_postponed-late-espn x6 (both ticks)", g.filter((x) => x.what === "truth_postponed-late-espn").length === 6, JSON.stringify(g.map((x) => x.what)));
 }
 
 // ---------- (H) ESPN reports postponed (pre) -> hold; sibling still posts ----------
@@ -436,6 +440,7 @@ console.log("== H. ESPN pre/postponed -> hold, sibling posts ==");
   const env = makeEnv(BASE_ENV);
   await seedMcDayEmpty(env);
   const mark0 = posted.length;
+  await mustCoverTick(env, false); // BL-04D E10 Q3: Plzen scorer_defer first tick, posts next
   const out = await mustCoverTick(env, false);
   const ftLyon = out.find((o) => String(o.fmId) === "6112509");
   const ftPlzen = out.find((o) => o.kind === "ft" && String(o.fmId) === "6112507");
