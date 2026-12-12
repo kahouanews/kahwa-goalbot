@@ -33,6 +33,10 @@ globalThis.fetch = async (url, opts) => {
     if (scen && (scen.mode === "badimage" || scen.mode === "pen-missing")) return new Response("<html>not an image</html>", { status: 200, headers: { "content-type": "text/html" } });
     return new Response(new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d]), { status: 200, headers: { "content-type": "image/png" } });
   }
+  // LOW-7 (2026-12-12): crest id-arm validates the constructed URL — serve
+  // ESPN CDN logos + FotMob badges as real PNGs in this stub.
+  if (u.includes("a.espncdn.com/i/teamlogos/") || u.includes("images.fotmob.com/image_resources/logo/teamlogo/"))
+    return new Response(new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d]), { status: 200, headers: { "content-type": "image/png" } });
   if (u.includes("fotmob.com/api/data/matches")) {
     if (!scen) return { ok: true, status: 200, json: async () => ({ leagues: [] }) };
     return { ok: true, status: 200, json: async () => ({ leagues: [{ name: "CAF Champions League", ccode: "INT", primaryId: 12, matches: [{ id: FM_ID, home: { name: HOME, id: 80591 }, away: { name: AWAY, id: 102102 }, status: { utcTime: new Date(scen.koMs).toISOString(), started: false, ongoing: false, finished: false } }] }] }) };
@@ -133,14 +137,16 @@ check("reserve constant is 8", LU_CARD_RESERVE === 8, String(LU_CARD_RESERVE));
   const gl = await guardWhats(env);
   check("D card_validate_budget logged", gl.some((l) => l.what === "card_validate_budget"), JSON.stringify(gl.map((l) => l.what)));
 }
-// E. crest by number: zero fetches, crest:src positive written
+// E. crest by number: LOW-7 (2026-12-12) — the constructed URL is validated
+// (one fetch, no list scan) before return/cache; crest:src positive written
 {
   const env = fakeEnv();
-  scen = { mode: "throw" }; fetchCalls = [];
+  scen = { mode: "goodimage" }; fetchCalls = [];
   const h = await crestFor(env, "Real Madrid", "", { espnId: 86 });
   const a = await crestFor(env, "Barcelona", "", { fmId: 8634 });
-  check("E espnId zero-fetch ESPN CDN url", !!h && h.u === "https://a.espncdn.com/i/teamlogos/soccer/500/86.png" && h.src === "espn-id" && fetchCalls.length === 0, JSON.stringify({ h, n: fetchCalls.length }));
-  check("E fmId zero-fetch FotMob badge url", !!a && a.u === "https://images.fotmob.com/image_resources/logo/teamlogo/8634.png" && a.src === "fotmob-id" && fetchCalls.length === 0, JSON.stringify({ a, n: fetchCalls.length }));
+  check("E espnId validated ESPN CDN url", !!h && h.u === "https://a.espncdn.com/i/teamlogos/soccer/500/86.png" && h.src === "espn-id", JSON.stringify({ h, n: fetchCalls.length }));
+  check("E fmId validated FotMob badge url", !!a && a.u === "https://images.fotmob.com/image_resources/logo/teamlogo/8634.png" && a.src === "fotmob-id", JSON.stringify({ a, n: fetchCalls.length }));
+  check("E id-arm spends exactly 2 validation fetches, no list scan", fetchCalls.length === 2 && !fetchCalls.some((u) => u.includes("/teams")), JSON.stringify(fetchCalls));
   const rec = JSON.parse((await env.STATE.get("crest:src:" + teamKey("Real Madrid").k)) || "null");
   check("E crest:src positive written on id-hit", !!rec && rec.u.includes("86.png") && rec.src === "espn-id", JSON.stringify(rec));
   scen = null;
