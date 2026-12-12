@@ -4392,28 +4392,62 @@ async function crestFotmob(env, name) { // FotMob badge URL, or null — the uni
   const id = await fmBadgeId(env, name);
   return id ? { u: `https://images.fotmob.com/image_resources/logo/teamlogo/${id}.png` } : null;
 }
+// LOW-7 (2026-12-12): is this crest URL a REAL image right now? Same honest
+// check as firstGoodImage (ok + image content-type + magic bytes), subN-counted
+// and budget-guarded: when the non-critical budget is spent the URL is
+// UNVERIFIED (false) — never returned or cached on trust.
+async function crestUrlAlive(env, u) {
+  if (!u || !subBudgetOk(false, env)) return false;
+  try {
+    runCtx(env).subN++;
+    const r = await fetch(u, { signal: AbortSignal.timeout(8000) });
+    if (!r.ok || !/image/.test(r.headers.get("content-type") || "")) return false;
+    const b = new Uint8Array(await r.arrayBuffer());
+    return b.length > 8 && ((b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) || (b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47) || (b.length > 11 && b[0] === 0x52 && b[1] === 0x49 && b[2] === 0x46 && b[3] === 0x46 && b[8] === 0x57 && b[9] === 0x45 && b[10] === 0x42 && b[11] === 0x50) || (b.length > 11 && b[4] === 0x66 && b[5] === 0x74 && b[6] === 0x79 && b[7] === 0x70 && b[8] === 0x61 && b[9] === 0x76 && b[10] === 0x69 && (b[11] === 0x66 || b[11] === 0x73)));
+  } catch { return false; }
+}
 async function crestFor(env, name, actor = "", ids = {}) {
   const t = teamKey(name || ""); if (!t.k || t.women || t.youth) return null;
   const iso = NAT_ISO[t.k]; if (iso) return { u: `https://flagcdn.com/w320/${iso}.png`, flag: true, src: "flag" }; // a country name is never a club name in these feeds
   // BL-04E Q4: lookup BY NUMBER — a source-native team id resolves the crest
-  // URL immediately, ZERO fetches, no name scan. ESPN id -> ESPN CDN logo;
-  // FotMob id -> FotMob badge. Source-native canonical: an ESPN id is only
-  // ever used on the ESPN CDN, a FotMob id only on FotMob — never cross-mapped.
-  // The hit is written positive to crest:src: so later name-only calls are KV hits.
+  // URL, no name scan. ESPN id -> ESPN CDN logo; FotMob id -> FotMob badge.
+  // Source-native canonical: an ESPN id is only ever used on the ESPN CDN, a
+  // FotMob id only on FotMob — never cross-mapped. The hit is written positive
+  // to crest:src: so later name-only calls are KV hits.
+  // LOW-7 (2026-12-12): the constructed URL is VALIDATED before return/cache.
+  // ESPN ids with logos: [] (CR Belouizdad 20853, Red Arrows 8062 — CDN 404)
+  // used to return + positive-cache a dead URL for 7 days, bypassing the
+  // FotMob seed. On 404/miss/budget-refusal: fall through to the chain below
+  // (KV -> ESPN lists by name -> FotMob seed/alias/bundle), and the dead URL
+  // is never returned by that fall-through either.
   const espnId = ids && /^\d+$/.test(String(ids.espnId ?? "")) ? String(ids.espnId) : "";
   const fmId = ids && /^\d+$/.test(String(ids.fmId ?? "")) ? String(ids.fmId) : "";
+  let deadUrl = "";
   if (espnId || fmId) {
     const u = espnId ? `https://a.espncdn.com/i/teamlogos/soccer/500/${espnId}.png` : `https://images.fotmob.com/image_resources/logo/teamlogo/${fmId}.png`;
     const src = espnId ? "espn-id" : "fotmob-id";
-    try { await env.STATE.put("crest:src:" + t.k, JSON.stringify({ u, src, t: Date.now() }), { expirationTtl: 7 * 86400 }); } catch {}
-    return { u, src };
+    if (await crestUrlAlive(env, u)) {
+      try { await env.STATE.put("crest:src:" + t.k, JSON.stringify({ u, src, t: Date.now(), v: 1 }), { expirationTtl: 7 * 86400 }); } catch {}
+      return { u, src };
+    }
+    deadUrl = u;
   }
   // 2026-11-28 (cards radical fix #9, assetWarm): KV-first — a warmed crest URL
   // returns with ZERO fetches (src "kv"); a warmed NEGATIVE (u "") skips the ESPN
   // lists (up to 13 scoreboard fetches for a CAF team with no ESPN logo) and goes
   // straight to FotMob — the negative only skips ESPN, never FotMob. 7-day TTL.
   // A FotMob hit on the negative path self-heals the record (rewrites it positive).
-  try { const c = await env.STATE.get("crest:src:" + t.k); if (c) { const r = JSON.parse(c); if (r && r.u) return { u: r.u, src: "kv" }; if (r && r.u === "") { const f = await crestFotmob(env, name); if (f) { try { await env.STATE.put("crest:src:" + t.k, JSON.stringify({ u: f.u, src: "fotmob", t: Date.now() }), { expirationTtl: 7 * 86400 }); } catch {} return { ...f, src: "fotmob" }; } return null; } } } catch {}
+  try { const c = await env.STATE.get("crest:src:" + t.k); if (c) { const r = JSON.parse(c); if (r && r.u) {
+    // LOW-7 poison healing: a positive entry written by the old unverified
+    // id-arm (src espn-id/fotmob-id without the verified mark) is validated
+    // before being returned; a dead one falls through to the chain, which
+    // overwrites it. Verified/other-src entries keep the zero-fetch fast path.
+    if (r.u === deadUrl) { /* proven dead above — chain below */ }
+    else if ((r.src === "espn-id" || r.src === "fotmob-id") && !r.v) {
+      if (await crestUrlAlive(env, r.u)) { try { await env.STATE.put("crest:src:" + t.k, JSON.stringify({ ...r, t: Date.now(), v: 1 }), { expirationTtl: 7 * 86400 }); } catch {} return { u: r.u, src: "kv" }; }
+      deadUrl = r.u;
+    } else return { u: r.u, src: "kv" };
+  } else if (r && r.u === "") { const f = await crestFotmob(env, name); if (f && f.u !== deadUrl) { try { await env.STATE.put("crest:src:" + t.k, JSON.stringify({ u: f.u, src: "fotmob", t: Date.now() }), { expirationTtl: 7 * 86400 }); } catch {} return { ...f, src: "fotmob" }; } return null; } } } catch {}
   // 2026-11-25 (crestless-cards fix): the old `if (NAT_ACTORS.test(actor)) return null`
   // blanket kill is REMOVED. It fired for every non-national name arriving via a
   // national-team actor (uefa/conmebol/afc/concacaf/worldcup.goalbot.dev) — so any club
@@ -4430,8 +4464,10 @@ async function crestFor(env, name, actor = "", ids = {}) {
   // ESPN stays first where it works.
   const own = CREST_LG[actor] || [], srcs = [...own, ...CREST_ALL.filter((x) => !own.includes(x))];
   for (const s of srcs) {
-    const L = await crestList(env, s); if (!L) continue; const u = crestMatch(L, name); if (u) return { u, src: "espn" }; }
-  const f = await crestFotmob(env, name); return f ? { ...f, src: "fotmob" } : null;
+    const L = await crestList(env, s); if (!L) continue; const u = crestMatch(L, name); if (u && u !== deadUrl) { if (deadUrl) { try { await env.STATE.put("crest:src:" + t.k, JSON.stringify({ u, src: "espn", t: Date.now() }), { expirationTtl: 7 * 86400 }); } catch {} } return { u, src: "espn" }; } }
+  const f = await crestFotmob(env, name);
+  if (f && f.u !== deadUrl) { if (deadUrl) { try { await env.STATE.put("crest:src:" + t.k, JSON.stringify({ u: f.u, src: "fotmob", t: Date.now() }), { expirationTtl: 7 * 86400 }); } catch {} } return { ...f, src: "fotmob" }; }
+  return null;
 }
 async function crestWarm(env, homeEn, awayEn, actor = "", ids = {}) { // BL-04E Q7: ids = {home:{espnId,fmId}, away:{...}} when the fixture carries them (warm by number, zero fetches) // 2026-11-28 (cards radical fix #9, assetWarm): resolve BOTH crests NOW (quiet tick) and record the outcome in KV crest:src:<teamKey> = {u, src, t} (7-day TTL), so the busy KO tick reads them with zero fetches (crestFor KV-first). Called from lineupRun__0 after the mcWrite seeding — the fixture is ingested, KO ~60 min away. Never throws. Returns {h, a} (the crestFor results, or null per side).
   const out = { h: null, a: null };
@@ -4440,7 +4476,7 @@ async function crestWarm(env, homeEn, awayEn, actor = "", ids = {}) { // BL-04E 
     out.h = h; out.a = a;
     for (const [nm, c] of [[homeEn, h], [awayEn, a]]) {
       const k = teamKey(nm || "").k; if (!k) continue;
-      try { await env.STATE.put("crest:src:" + k, JSON.stringify({ u: (c && c.u) || "", src: (c && c.src) || "none", t: Date.now() }), { expirationTtl: (c && c.u) ? 7 * 86400 : 6 * 3600 }); } catch {} // BL-04E Q7: TTL split — positive 7d, NEGATIVE 6h (a warmed miss must not crestless a club for a week)
+      try { await env.STATE.put("crest:src:" + k, JSON.stringify({ u: (c && c.u) || "", src: (c && c.src) || "none", t: Date.now(), ...((c && (c.src === "espn-id" || c.src === "fotmob-id")) ? { v: 1 } : {}) }), { expirationTtl: (c && c.u) ? 7 * 86400 : 6 * 3600 }); } catch {} // BL-04E Q7: TTL split — positive 7d, NEGATIVE 6h (a warmed miss must not crestless a club for a week); LOW-7: an id-arm hit was validated inside crestFor, keep its verified mark
     }
     try { await guardLog(env, "crest_warm", (homeEn || "?") + " vs " + (awayEn || "?") + " — h=" + ((h && h.src) || "none") + " a=" + ((a && a.src) || "none"), ["crest"]); } catch {}
   } catch {}
